@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readLedger,stateFor,transition} from '../lib/piece-calibration.mjs';
+import {expires,readLedger,stateFor,transition} from '../lib/piece-calibration.mjs';
 import {resetIntent,applyReset} from '../lib/piece-calibration-reset.mjs';
 
 function model(){
@@ -52,4 +52,24 @@ test('a pending master date amendment fences both Reset scopes for the same piec
  assert.throws(()=>m.preview(plan),/BASELINE_UNVERIFIED/);
  m.master.workflow.pendingId=null;m.master.workflow.cases[0].status=pending.status='withdrawn';
  assert.equal(m.preview(plan).preview.pieces[0].id,'a');
+});
+
+test('approved cycles use exact labels and trim matching bilingual values only',()=>{
+ const m=model(),row=m.master.versions[0].equipment[0];
+ for(const [raw,code] of [
+  [' 每週一次／Hằng tuần ','weekly'],[' Hàng tháng ','monthly'],['每季','quarterly'],
+  ['每半年一次 / Mỗi nửa năm','halfyear'],['每年一次 / Hằng năm','yearly'],[' yearly ','yearly'],
+ ]){
+  row.calibrationCycle=raw;
+  assert(m.facts('a').selectable,raw);
+  assert.equal(expires('2024-02-29',raw),expires('2024-02-29',code));
+  assert.equal(row.calibrationCycle,raw);
+ }
+ assert.equal(expires('2024-02-29','每年一次'),'2025-02-28');
+ for(const raw of ['', '  ', undefined,null,{}, 'custom','自訂','Tùy chỉnh','每年兩次','每年一次（視需要）',
+  '每年一次 / Hằng tháng','每年 /','custom / Hằng năm','每年/每年/每年']){
+  row.calibrationCycle=raw;
+  assert(!m.facts('a').selectable);assert(m.facts('a').missing.includes('cycle'));
+  assert.throws(()=>expires('2024-02-29',raw),/CYCLE/);
+ }
 });
