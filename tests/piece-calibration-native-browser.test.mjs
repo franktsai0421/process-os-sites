@@ -246,3 +246,97 @@ test('equipment editor locks both date inputs for an active plan or retired piec
   await verifyEnabledAndOff();
  }finally{await browser?.close();await f.close();}
 });
+
+for(const [scope,language,width] of [['round','zh',1280],['all','vi',390]]){
+ test('legacy annual external piece completes a report and '+scope+' Reset from the calibration page',async t=>{
+  const legacy=' 每年一次 / Hằng năm ';
+  const f=await setup('1','1',{transfer:false,externalTarget:true,legacyMethods:true,legacyAnnualTarget:true});
+  let browser;
+  try{
+   const master=async()=>(await f.json('/api/routine-equipment?caseMetadata=1','frank')).control;
+   const baseline=await master();
+   assert.equal(baseline.versions.find(v=>v.id===baseline.activeVersionId).equipment.find(r=>r.id==='target').calibrationCycle,legacy);
+   const target=async()=>(await f.state()).items.find(r=>r.id==='target');
+   const original=await target();assert.equal(original.method,'external');assert(original.selectable);
+   const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE');
+   const ledger=async()=>{
+    const row=await f.db.prepare('SELECT "values" FROM shared_state WHERE id=1').first();
+    const {values}=await f.load('lib/state-records.ts').decodeRecordValues(bucket,JSON.parse(row.values));
+    return JSON.parse(values.pieceCalibrationLedger);
+   };
+   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
+   const page=await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
+   const origin=f.url.origin,url=origin+'/process/index.html?system=quality&view=quality-inspections&rfModule=calibration';
+   await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+   await page.addInitScript(lang=>localStorage.setItem('processUILanguage',lang),language);
+   const login=await page.request.post(origin+'/api/platform-login',{headers:{origin},data:{id:'frank',password:f.password}});
+   assert.equal(login.status(),200);
+   async function action(selector,name){
+    const [res]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname==='/api/piece-calibration'&&res.request().postDataJSON().action===name),page.locator(selector).click()]);
+    assert.equal(res.status(),200);return res.json();
+   }
+   const equipment=origin+'/process/index.html?system=quality&view=data&dataTab=quality-routine-equipment';
+   const review=origin+'/process/index.html?system=quality&view=approval&approvalTab=routine&rfModule=calibration';
+   const before={calibratedAt:'2025-08-12',expiresAt:'2026-08-12'};
+   const after={calibratedAt:'2026-09-17',expiresAt:'2027-09-17'};
+   async function verifyDates(stage,expected){
+    await page.goto(url);
+    const detail=page.locator('[data-expand="target"]');await detail.locator('summary').click();
+    const field=async(root,label,sibling)=>{
+     const value=root.getByText(label,{exact:true}).locator(sibling);await value.waitFor({state:'visible'});return value.innerText();
+    };
+    const zh=language==='zh';
+    const calibration={
+     calibratedAt:await field(detail,zh?'最近校準日':'Lần hiệu chuẩn gần nhất','+ dd'),
+     expiresAt:await field(detail,zh?'有效期限':'Ngày hết hạn','+ dd')
+    };
+    assert.deepEqual(calibration,expected,stage+' calibration detail');
+    await page.goto(equipment);await page.locator('#routine-search').fill('SYN-X-1');
+    await page.locator('[data-equipment-view="target"]').click();
+    const grid=page.locator('.routine-view-grid');
+    const equipmentDates={
+     calibratedAt:await field(grid,zh?'最近校正日期':'Ngày hiệu chuẩn','+ span'),
+     expiresAt:await field(grid,zh?'校正有效期限':'Hạn hiệu chuẩn','+ span')
+    };
+    assert.deepEqual(equipmentDates,expected,stage+' equipment detail');
+    assert.deepEqual((await target()).dates,expected,stage+' calibration API');
+    const effective=(await f.json('/api/routine-equipment?catalog=effective','frank')).control.versions[0];
+    const {calibratedAt,expiresAt}=effective.equipment.find(r=>r.id==='target');
+    assert.deepEqual({calibratedAt,expiresAt},expected,stage+' approved catalog API');
+    t.diagnostic(stage+' '+scope+' '+language+' calibration and equipment details / APIs: '+calibratedAt+' / '+expiresAt);
+   }
+   await verifyDates('baseline',before);
+   await page.goto(url);await page.locator('[data-id="target"]').check();
+   const {doc}=await action('[data-create]','newPlan');
+   const promote=async doc=>{await f.send('operator',{action:'submit',doc});await f.send('reviewer',{action:'approve',doc});};
+   const date='2026-09-17';
+   await f.send('operator',{action:'save',doc,start:date,end:date});await promote(doc);
+   assert.equal((await ledger()).plans.at(-1).pieces[0].cycle,'yearly');
+   const report=(await f.state()).docs.find(d=>d.kind==='initial').id;
+   const photo=await f.request(photoEndpoint,'operator','PUT',photoBytes,{'content-type':'image/png'});assert.equal(photo.status,200);
+   await f.send('operator',{action:'save',doc:report,rows:[{id:'target',outcome:'pass',date,photos:[(await photo.json()).id]}]});
+   await f.send('operator',{action:'submit',doc:report});
+   assert.equal((await f.state()).docs.find(d=>d.id===report).status,'pending');
+   await verifyDates('report pending',before);
+   await page.goto(review);await page.locator('[data-open="'+report+'"]').click();
+   await page.locator('[data-act="approve"]').click();await action('[data-confirm-approve]','approve');
+   await verifyDates('report approved',after);
+   const judged=await target();
+   assert(judged.locked);assert.deepEqual(judged.dates,{calibratedAt:date,expiresAt:'2027-09-17'});
+   assert.deepEqual((await master()).versions,baseline.versions);
+   await page.goto(url);
+   if(scope==='round')await page.locator('[data-piece-record="target"]').click();
+   const preview=await action(scope==='round'?'[data-reset-plan]':'[data-reset]','resetPreview');
+   const piece=preview.pieces.find(p=>p.id==='target');
+   assert.equal(preview.scope,scope);assert.deepEqual(piece.restore,original.dates);
+   assert.equal(piece.status,original.status);assert.equal(piece.locked,false);
+   await action('[data-reset-confirm]','reset');
+   const live=await target();
+   assert.deepEqual(live.dates,piece.restore);assert.equal(live.status,piece.status);assert.equal(live.locked,piece.locked);
+   assert(live.selectable);assert.deepEqual(await master(),baseline);
+   const audit=(await ledger()).audit.at(-1);
+   assert.equal(audit.scope,scope);assert.match(audit.checkpoint,/^[a-f0-9]{64}$/);
+   assert(await bucket.head('piece-calibration/recovery/v1/'+audit.checkpoint+'.json'));
+  }finally{await browser?.close();await f.close();}
+ });
+}

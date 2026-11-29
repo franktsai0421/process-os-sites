@@ -12,7 +12,7 @@ export function pixel(red=77){
  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',Buffer.concat([word(1),word(1),Buffer.from([8,2,0,0,0])])),chunk('IDAT',deflateSync(Buffer.from([0,red,99,80]))),chunk('IEND',Buffer.alloc(0))]);
 }
 export const photoBytes=pixel();
-export async function setup(enabled='1',reset='1',{transfer=true,restartable=false,externalTarget=false,legacyMethods=false,sparePiece=false}={}){
+export async function setup(enabled='1',reset='1',{transfer=true,restartable=false,externalTarget=false,legacyMethods=false,legacyAnnualTarget=false,sparePiece=false}={}){
  const secret=randomBytes(32).toString('hex'),password=randomBytes(24).toString('hex'),salt=randomBytes(24);
  const passwordHash='scrypt$32768$8$3$'+salt.toString('hex')+'$'+scryptSync(password,salt,64,{N:32768,r:8,p:3,maxmem:64*1024*1024}).toString('hex');
  const settings={restartable,syntheticBindings:{PROCESS_SESSION_SECRET:secret,PROCESS_IMPORT_ENABLED:'0',PIECE_CALIBRATION_ENABLED:enabled,PIECE_CALIBRATION_RESET_ENABLED:reset}};
@@ -30,10 +30,13 @@ export async function setup(enabled='1',reset='1',{transfer=true,restartable=fal
   try{
    const source=(await seed.core.readState()).values;
    for(const key of ['masterDataControl','processMasterData','routineEquipmentControl',...(transfer?['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl']:[])])values[key]=source[key];
-   if(legacyMethods){
+   if(legacyMethods||legacyAnnualTarget){
     const control=JSON.parse(values.routineEquipmentControl);
     const approved=control.versions.find(version=>version.id===control.activeVersionId);
-    for(const row of approved.equipment)row.calibrationMethod=row.id==='source'?'內部校正':'Hiệu chuẩn bên ngoài';
+    if(legacyMethods)for(const row of approved.equipment)row.calibrationMethod=row.id==='source'?'內部校正':'Hiệu chuẩn bên ngoài';
+    if(legacyAnnualTarget)Object.assign(approved.equipment.find(row=>row.id==='target'),{
+     calibrationCycle:' 每年一次 / Hằng năm ',calibratedAt:'2025-08-12',expiresAt:'2026-08-12'
+    });
     values.routineEquipmentControl=JSON.stringify(control);
    }
    for(const [key,bytes] of seed.objects){
