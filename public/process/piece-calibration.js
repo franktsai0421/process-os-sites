@@ -369,7 +369,8 @@ function tell(text){
  message.textContent=text;
  const local=get('[data-draft-notice]');if(local)local.textContent=text;
 }
-async function upload(file){
+const replacementSiblings=new WeakMap();
+async function upload(file,input){
  let type=file.type;
  if(!type||type==='application/octet-stream'){
    const head=new Uint8Array(await file.slice(0,12).arrayBuffer());
@@ -378,9 +379,18 @@ async function upload(file){
  }
  const format=t('請使用 JPG、PNG、WebP 或 GIF 照片。','Hãy dùng ảnh JPG, PNG, WebP hoặc GIF.');
  if(!['image/png','image/jpeg','image/webp','image/gif'].includes(type))throw Error(format);
- const r=await fetch(photoPath,{method:'PUT',headers:{'content-type':type},body:file});
- if(!r.ok)throw Error(r.status===403?t('沒有上傳照片的權限。','Không có quyền tải ảnh.'):r.status===413?t('每張照片最多 5 MB。','Mỗi ảnh tối đa 5 MB.'):r.status===415||r.status===422?format:t('照片上傳未確認；草稿尚未送出。','Chưa xác nhận tải ảnh. Bản nháp chưa được gửi.'));
- return (await r.json()).id;
+ const unknown=t('照片上傳未確認；草稿尚未送出。','Chưa xác nhận tải ảnh. Bản nháp chưa được gửi.');
+ let r;
+ try{r=await fetch(photoPath,{method:'PUT',headers:{'content-type':type},body:file});}
+ catch{throw Error(unknown);}
+ if(r.status===409&&(await r.json().catch(()=>null))?.error==='PHOTO_REVOKED'){
+   replacementSiblings.set(input,Array.from(input.files).filter(selected=>selected!==file));
+   throw Error(t('「'+file.name+'」的存取已撤銷。請在同一欄選擇其他照片取代，再儲存草稿。其他選取會保留。','Quyền truy cập ảnh “'+file.name+'” đã bị thu hồi. Hãy chọn ảnh khác trong cùng ô rồi lưu lại bản nháp. Các lựa chọn khác sẽ được giữ nguyên.'));
+ }
+ if(!r.ok)throw Error(r.status===403?t('沒有上傳照片的權限。','Không có quyền tải ảnh.'):r.status===413?t('每張照片最多 5 MB。','Mỗi ảnh tối đa 5 MB.'):r.status===415||r.status===422?format:unknown);
+ const reply=await r.json().catch(()=>null);
+ if(!/^[a-f0-9]{64}$/.test(reply?.id||''))throw Error(unknown);
+ return reply.id;
 }
 async function api(cmd){
  const r=await fetch(apiPath,cmd?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:state.revision,...cmd})}:{cache:'no-store'});
@@ -443,7 +453,8 @@ async function act(button){
    if(cmd.action==='save'&&['initial','retest'].includes(d.kind)){
      cmd.rows=[];for(const f of block.querySelectorAll('[data-row]')){
        const id=f.dataset.row,photos=[...(d.rows.find(r=>r.id===id)?.photos||[])];
-       for(const file of f.querySelector('[name=photos]').files)photos.push(await upload(file));
+       const input=f.querySelector('[name=photos]');
+       for(const file of input.files)photos.push(await upload(file,input));
        cmd.rows.push({id,date:f.querySelector('[name=day]').value,outcome:f.querySelector('[name=outcome]').value,photos});
      }
    }else if(cmd.action==='save'&&d.kind==='plan'){cmd.start=block.querySelector('[name=start]').value;cmd.end=block.querySelector('[name=end]').value;}
@@ -541,6 +552,10 @@ function shellMarkup(){return `
           <button class="rf-btn" data-clear>${t('清除選取','Bỏ chọn')}</button>
         </div><section data-selection-details hidden><b data-selected-label></b><div data-selected-list class="cal-pieces"></div></section><div data-results class="rf-calendar-groups"></div><details data-archived hidden><summary></summary><div data-archived-list></div></details>
       </section>
+      <dialog data-photo-dialog class="cal-record-dialog" aria-labelledby="cal-photo-title">
+        <header><h3 id="cal-photo-title"></h3><form method="dialog"><button class="rf-btn" type="submit" data-close-photo></button></form></header>
+        <p role="status"></p><div data-photo-content></div>
+      </dialog>
       <dialog data-reset-dialog class="cal-record-dialog" aria-labelledby="cal-reset-title"></dialog>
       <dialog data-piece-dialog class="cal-record-dialog" aria-labelledby="cal-record-title">
       <header><div><h3 id="cal-record-title">${t('單件校準紀錄','Hồ sơ hiệu chuẩn từng thiết bị')}</h3><b data-record-identity></b></div><button class="rf-btn" type="button" data-close-record>${t('關閉','Đóng')}</button></header>
@@ -557,6 +572,20 @@ function shellMarkup(){return `
 pane.innerHTML=shellMarkup();
 filters=get('form');results=get('[data-results]');documents=get('[data-docs]');summary=get('[data-summary]');message=get('.rf-notice');
 paintStage();
+const photoDialog=get('[data-photo-dialog]');
+const photoContent=photoDialog.querySelector('[data-photo-content]');
+photoDialog.addEventListener('close',()=>{if(!photoDialog.open)photoContent.replaceChildren();});
+function viewPhoto(link){
+ const label=link.textContent.trim(),image=new Image(),status=photoDialog.querySelector('[role=status]');
+ photoDialog.querySelector('h3').textContent=label;
+ photoDialog.querySelector('[data-close-photo]').textContent=t('關閉','Đóng');
+ status.textContent=t('正在載入照片…','Đang tải ảnh…');
+ image.alt=label;image.hidden=true;
+ image.onload=()=>{if(image.parentElement===photoContent){image.hidden=false;status.textContent='';}};
+ image.onerror=()=>{if(image.parentElement===photoContent)status.textContent=t('目前無法開啟這張照片。請關閉後重新整理紀錄。','Hiện không thể mở ảnh này. Hãy đóng và tải lại hồ sơ.');};
+ photoContent.replaceChildren(image);
+ link.focus({preventScroll:true});photoDialog.showModal();image.src=link.href;
+}
 const recordDialog=get('[data-piece-dialog]');
 recordDialog.addEventListener('close',()=>{const trigger=recordButton?.isConnected?recordButton:[...pane.querySelectorAll('[data-piece-record]')].find(b=>b.dataset.pieceRecord===recordPiece?.id);recordPiece=null;cycles=[];trigger?.focus({preventScroll:true});recordButton=null;});
 get('[data-record-search]').oninput=renderCycles;
@@ -572,6 +601,12 @@ get('[data-reset-dialog]').addEventListener('cancel',e=>{if(busy)e.preventDefaul
 let dirty=false,needsRead=false;
 function draftChanged(e){
  if(!get('[data-doc-detail]').contains(e.target))return;
+ const input=e.target;
+ if(e.type==='change'&&replacementSiblings.has(input)&&input.files.length){
+   const files=new DataTransfer();
+   for(const file of [...replacementSiblings.get(input),...input.files])files.items.add(file);
+   input.files=files.files;replacementSiblings.delete(input);
+ }
  dirty=true;updateDraftControls();tell('');
 }
 pane.addEventListener('input',draftChanged);pane.addEventListener('change',draftChanged);
@@ -580,6 +615,10 @@ function mayDiscard(){
  dirty=false;return true;
 }
 pane.onclick=async e=>{
+ const photo=e.target.closest('a.cal-evidence, [data-doc] a.rf-photo');
+ if(photo&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&context.current()){
+   e.preventDefault();viewPhoto(photo);return;
+ }
  const b=e.target.closest('button');if(!b||busy||!context.current())return;
  if(b.hasAttribute('data-reset-close')){get('[data-reset-dialog]').close();return;}
  if(b.hasAttribute('data-reset-confirm')){await confirmReset(b);return;}

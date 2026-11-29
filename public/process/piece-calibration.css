@@ -44,7 +44,8 @@
 .piece-cal .cal-feedback button{margin-inline-start:.6rem}
 @media(max-width:640px){.piece-cal .cal-confirm button,.piece-cal [data-doc] button,.piece-cal .cal-piece-summary summary{min-height:44px}.piece-cal .cal-confirm button{flex:1 1 auto}.piece-cal .cal-feedback button{display:block;margin:.4rem 0 0}.piece-cal [data-doc]{min-width:0}}
 
-.piece-cal .cal-submit{display:grid;gap:.3rem;max-inline-size:100%;align-self:end}
+.piece-cal [data-doc]>.rf-actions>:is([data-act=save],[data-act=discard],.cal-submit){align-self:flex-start}
+.piece-cal .cal-submit{display:grid;gap:.3rem;max-inline-size:100%}
 .piece-cal .cal-submit small,.piece-cal [data-new-photos]{display:block;color:#435b66;overflow-wrap:anywhere}
 .piece-cal .cal-draft-notice:not(:empty){margin:.6rem 0;padding:.6rem .8rem;background:#eef6f7;color:#183e48;border-inline-start:3px solid #67949a}
 .piece-cal [data-doc] fieldset,.piece-cal [data-doc] fieldset label{min-inline-size:0;max-inline-size:100%;box-sizing:border-box}
@@ -67,6 +68,8 @@
 .piece-cal .cal-row-actions>button{min-height:30px;line-height:1.35;padding:3px 9px;color:#21566e;font-weight:600}
 .piece-cal .cal-row-actions details summary{min-height:30px;padding:4px 0;cursor:pointer;color:#466372;font-size:.85rem}
 .piece-cal .cal-record-dialog{box-sizing:border-box;width:min(38rem,calc(100% - 24px));max-height:85dvh;overflow:auto;overscroll-behavior:contain;border:1px solid #acc6d3;border-radius:12px;padding:18px;color:#203744;background:#fff}
+.piece-cal [data-photo-dialog] img{display:block;max-width:100%;max-height:65dvh;margin:.5rem auto;object-fit:contain}
+.piece-cal [data-photo-dialog] button{min-height:44px;min-width:44px}
 .piece-cal .cal-record-dialog::backdrop{background:#152c3e75}
 .piece-cal .cal-record-dialog header{display:flex;justify-content:space-between;align-items:start;gap:1rem}
 .piece-cal .cal-record-dialog :is(h3,h4,p){margin:.25rem 0 .55rem}
@@ -74,10 +77,10 @@
 .piece-cal .cal-record-dialog input{display:block;width:100%;padding:.6rem;border:1px solid #a7bbc6;border-radius:5px}
 .piece-cal .cal-cycle{border:1px solid #cbdce5;border-radius:7px;margin:.5rem 0;overflow-wrap:anywhere}
 .piece-cal .cal-cycle summary{padding:.6rem;cursor:pointer;background:#f3f7fa}
-.piece-cal .cal-cycle summary span{margin-inline-start:.6rem;color:#456575}
+.piece-cal .cal-cycle summary>span{display:block;margin-block-start:.25rem;color:#456575}
 .piece-cal .cal-cycle>div{padding:.7rem}.piece-cal .cal-cycle code{word-break:break-all}
 .piece-cal .cal-cycle :is(ol,ul){padding-inline-start:1.6rem}
-.piece-cal .cal-cycle li{padding:.35rem 0}.piece-cal .cal-evidence{display:inline-flex;align-items:center;min-height:40px;margin-inline-end:1rem}
+.piece-cal .cal-cycle li{padding:.35rem 0}.piece-cal .cal-evidence{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin-inline-end:.5rem;text-decoration:underline}
 @media(max-width:820px){.piece-cal .cal-route-main{grid-template-columns:minmax(0,1fr);gap:4px}.piece-cal .cal-route-arrow{justify-self:end;margin-inline-end:13%;font-size:0}.piece-cal .cal-route-arrow::before{content:'↓';font-size:1rem}.piece-cal [data-outcomes]{grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr)}}
 @media(max-width:600px){.piece-cal .cal-route{padding:10px}.piece-cal .cal-route [data-steps]{gap:3px}.piece-cal .cal-route [data-steps] button{flex-wrap:wrap;padding:6px 3px;font-size:.87rem}.piece-cal [data-outcomes]>div{gap:4px;padding:.3rem;align-items:baseline;flex-wrap:wrap}.piece-cal .cal-row-actions>button,.piece-cal .cal-row-actions details summary{min-height:44px}.piece-cal article.cal-item{padding-block:9px}}
 /* Keep calibration eligibility separate from equipment status and read-only actions. */
