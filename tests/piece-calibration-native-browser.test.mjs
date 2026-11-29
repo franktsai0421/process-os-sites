@@ -149,6 +149,12 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   const piece=page.locator('[data-id="source"]');
   await piece.check();await page.locator('[data-id="target"]').check();
   const created=await act('[data-create]','newPlan');
+  const draftButtons=page.locator('.cal-draft-actions button');
+  await draftButtons.last().waitFor();
+  const bounds=await draftButtons.evaluateAll(buttons=>buttons.map(button=>button.getBoundingClientRect().toJSON()));
+  assert.equal(bounds.length,3);
+  if(width>640)assert(bounds.every(button=>Math.abs(button.top-bounds[0].top)<1));
+  else assert(bounds.every((button,i)=>button.width===bounds[0].width&&button.height>=44&&(!i||button.top>=bounds[i-1].bottom)));
   await page.locator('[name=start]').fill('2026-09-01');await page.locator('[name=end]').fill(today);
   await act('[data-act=save]','save');await act('[data-act=submit]','submit');
   await calApprove(created.doc);
@@ -186,8 +192,8 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   if(language==='zh')await changeAndApprove('Synthetic unrelated note');
   await page.goto(main);await page.locator('[data-piece-record="source"]').click();
   const history=page.locator('[data-piece-dialog]');assert(await history.locator('a[href*="/api/piece-calibration/photo"]').count()>0);
-  const link=history.locator('a.cal-evidence').first(),bounds=await link.boundingBox();
-  assert(bounds.width>=44&&bounds.height>=44);
+  const link=history.locator('a.cal-evidence').first(),photoBounds=await link.boundingBox();
+  assert(photoBounds.width>=44&&photoBounds.height>=44);
   await link.focus();await page.keyboard.press('Enter');
   const viewer=page.locator('[data-photo-dialog][open]');
   await viewer.locator('img').waitFor();
