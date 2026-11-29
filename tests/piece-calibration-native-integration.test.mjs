@@ -74,7 +74,10 @@ test('compiled actual shared rounds, draft permissions, photo scope, backup rest
   const all=await f.send('frank',{action:'resetPreview',id:null});
   assert.equal(all.counts.plans,1);await f.send('frank',{action:'reset',id:null,confirm:'RESET all',revision:all.revision,token:all.token});
   assert.equal((await f.state()).docs.length,0);assert.equal((await photo(shared)).status,404);
-  const master=await f.json(equipment,'frank');assert.deepEqual(master.control,rawMaster);assert(!master.calibrationFacts.target.locked);assert.equal(master.calibrationFacts.target.dates.calibratedAt,'2025-12-12');
+  const master=await f.json(equipment,'frank');
+  const {calibrationApprovedDates,...originalMaster}=rawMaster;
+  assert.equal(calibrationApprovedDates.target.calibratedAt,'2026-10-16');
+  assert.deepEqual(master.control,originalMaster);assert(!master.calibrationFacts.target.locked);assert.equal(master.calibrationFacts.target.dates.calibratedAt,'2025-12-12');
  }finally{await f.close();}
 });
 
@@ -110,7 +113,7 @@ test('compiled external pass, failed internal retest, missing photo recovery and
   await f.send('reviewer',{action:'approve',doc:first},422,'PHOTO_MISSING');
   assert.equal((await f.state()).revision,before.revision);assert.equal((await f.state()).docs.find(d=>d.id===first).status,'pending');
   await f.restart();assert.equal(await upload(),photo);await review(first);
-  let facts=(await f.json(equipment,'frank')).calibrationFacts;assert(facts.source.locked);assert.equal(facts.source.status,'failed');
+  let facts=(await f.json(equipment,'frank')).calibrationFacts;assert.equal(facts.source.locked,false);assert.equal(facts.source.dateEditDeniedReason,'active-plan');assert.equal(facts.source.status,'failed');
   const choose=async kind=>{
    const failed=(await f.state()).docs.findLast(d=>d.kind==='failure'&&d.status==='draft');
    await f.send('operator',{action:'branch',doc:failed.id,kind});
@@ -130,5 +133,133 @@ test('compiled external pass, failed internal retest, missing photo recovery and
   await f.send('frank',{action:'reset',id:null,confirm:'RESET all',token:preview.token});
   assert.deepEqual(await methods(),[['source','內部校正'],['target','Hiệu chuẩn bên ngoài']]);
   assert.equal((await catalog()).enabled,true);assert(!(await f.json(equipment,'frank')).calibrationFacts.source.locked);
+ }finally{await f.close();}
+});
+
+test('never-passed active and retired pieces retain V14 lock semantics and reject date writes with both switches off',async()=>{
+ const f=await setup('1','1',{transfer:false,restartable:true});
+ try{
+  const {doc}=await f.send('operator',{action:'newPlan',ids:['source']});
+  const today=(await f.state()).today;
+  const url='/api/routine-equipment/workflow?caseMetadata=1';
+  const raw=async body=>f.request(url,'frank','POST',body,{'X-Process-Expected-Actor':'frank'});
+  assert.equal((await raw({action:'begin'})).status,200);
+  const promote=async doc=>{
+   await f.send('operator',{action:'submit',doc});
+   await f.send('reviewer',{action:'approve',doc});
+  };
+  async function checkProtection(reason){
+   const info=await f.json('/api/routine-equipment?caseMetadata=1','frank');
+   const facts=info.calibrationFacts.source;
+   assert.equal(facts.locked,false);
+   assert.equal(facts.dateEditDeniedReason,reason);
+   const before=await f.json(url,'frank'),flow=before.control.workflow;
+   const source=flow.working.equipment.find(row=>row.id==='source');
+   for(const field of ['calibratedAt','expiresAt']){
+    const loc=['equipment',{id:'source'},field];
+    const response=await raw({command:{action:'apply',operationId:crypto.randomUUID(),clientId:'date-protection',sequence:1,generation:flow.generation,expectedRevision:flow.revision,input:{stateRevision:before.revision},patches:[{op:'set',path:loc,value:'2028-01-01'}],guards:[{path:loc,value:source[field]}]}});
+    assert.equal(response.status,422);
+    assert.match(JSON.stringify(await response.json()),/CALIBRATION_DATES_LOCKED/);
+   }
+   const after=await f.json(url,'frank');
+   assert.equal(after.revision,before.revision);
+   assert.deepEqual(after.control.workflow,flow);
+  }
+  async function verifyBoth(reason){
+   await checkProtection(reason);
+   await f.restart({PIECE_CALIBRATION_ENABLED:'0',PIECE_CALIBRATION_RESET_ENABLED:'0'});
+   await f.json(endpoint,'frank',404);
+   await checkProtection(reason);
+   await f.restart();
+  }
+  await verifyBoth('active-plan');
+  await f.send('operator',{action:'save',doc,start:today,end:today});await promote(doc);
+  const report=(await f.state()).docs.find(d=>d.kind==='initial');
+  const response=await f.request(photoEndpoint,'operator','PUT',pixel(62),{'content-type':'image/png'});
+  assert.equal(response.status,200);
+  await f.send('operator',{action:'save',doc:report.id,rows:[{id:'source',date:today,outcome:'fail',photos:[(await response.json()).id]}]});await promote(report.id);
+  const failure=(await f.state()).docs.find(d=>d.kind==='failure');
+  await f.send('operator',{action:'branch',doc:failure.id,kind:'scrapRequest'});
+  const scrap=(await f.state()).docs.find(d=>d.kind==='scrapRequest');
+  await f.send('operator',{action:'save',doc:scrap.id,reason:'Synthetic retirement'});await promote(scrap.id);
+  await verifyBoth('retired');
+ }finally{await f.close();}
+});
+
+for(const action of ['submit','approve'])test('equipment '+action+' rechecks a date saved before an active plan even with calibration paused',async()=>{
+ const f=await setup('1','1',{transfer:false,restartable:true});
+ try{
+  const url='/api/routine-equipment/workflow?caseMetadata=1';
+  const raw=async body=>f.request(url,'frank','POST',body,{'X-Process-Expected-Actor':'frank'});
+  assert.equal((await raw({action:'begin'})).status,200);
+  const read=()=>f.json(url,'frank');
+  let sequence=0;
+  async function command(action,fields={}){
+   const dto=await read(),flow=dto.control.workflow;
+   const res=await raw({command:{action,operationId:crypto.randomUUID(),clientId:'saved-date-check',sequence:++sequence,generation:flow.generation,expectedRevision:flow.revision,input:{stateRevision:dto.revision},...fields}});
+   return {status:res.status,body:await res.json()};
+  }
+  const initial=(await read()).control.workflow.working.equipment.find(row=>row.id==='source');
+  const path=['equipment',{id:'source'},'expiresAt'];
+  const apply=await command('apply',{patches:[{op:'set',path,value:'2029-12-12'}],guards:[{path,value:initial.expiresAt}]});assert.equal(apply.status,200,JSON.stringify(apply.body));
+  const save=await command('save');assert.equal(save.status,200,JSON.stringify(save.body));const savedId=save.body.receipt.savedId;
+  const submission={savedId,reason:'Synthetic equipment date change'};
+  if(action==='approve'){const result=await command('submit',submission);assert.equal(result.status,200,JSON.stringify(result.body));}
+  await f.send('operator',{action:'newPlan',ids:['source']});
+  await f.restart({PIECE_CALIBRATION_ENABLED:'0',PIECE_CALIBRATION_RESET_ENABLED:'0'});
+  const previous=await read();
+  const result=await command(action,action==='submit'?submission:{caseId:previous.control.workflow.pendingId,selfReviewConfirmed:true});
+  assert.equal(result.status,422,JSON.stringify(result.body));
+  assert.match(JSON.stringify(result.body),/CALIBRATION_DATES_LOCKED/);
+  const current=await read();assert.equal(current.revision,previous.revision);
+  assert.deepEqual(current.control.workflow,previous.control.workflow);
+  const directory=await f.json('/api/routine-equipment?catalog=effective','frank');
+  assert.equal(directory.control.versions[0].equipment.find(row=>row.id==='source').expiresAt,initial.expiresAt);
+ }finally{await f.close();}
+});
+
+test('a submitted equipment date change survives both refused Reset scopes until withdrawal',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  const url='/api/routine-equipment/workflow?caseMetadata=1';
+  const read=()=>f.json(url,'frank');
+  const post=async body=>{
+   const r=await f.request(url,'frank','POST',body,{'X-Process-Expected-Actor':'frank'});
+   const reply=await r.json();assert.equal(r.status,200,JSON.stringify(reply));return reply;
+  };
+  let sequence=0;
+  const command=async(action,fields={})=>{
+   const dto=await read(),flow=dto.control.workflow;
+   return post({command:{action,operationId:crypto.randomUUID(),clientId:'pending-date-reset',sequence:++sequence,
+    generation:flow.generation,expectedRevision:flow.revision,input:{stateRevision:dto.revision},...fields}});
+  };
+  await post({action:'begin'});
+  const row=(await read()).control.workflow.working.equipment.find(r=>r.id==='source');
+  const path=['equipment',{id:row.id},'expiresAt'];
+  await command('apply',{patches:[{op:'set',path,value:'2029-12-12'}],guards:[{path,value:row.expiresAt}]});
+  const saved=await command('save');
+  const pending=await command('submit',{savedId:saved.receipt.savedId,reason:'Synthetic date review'});
+  const {doc}=await f.send('operator',{action:'newPlan',ids:[row.id]});
+  const today=(await f.state()).today;
+  await f.send('operator',{action:'save',doc,start:today,end:today});
+  const promote=async doc=>{await f.send('operator',{action:'submit',doc});await f.send('reviewer',{action:'approve',doc});};
+  await promote(doc);
+  const report=(await f.state()).docs.find(d=>d.kind==='initial');
+  const photo=await f.request(photoEndpoint,'operator','PUT',pixel(),{'content-type':'image/png'});
+  assert.equal(photo.status,200);
+  await f.send('operator',{action:'save',doc:report.id,rows:[{id:row.id,date:today,outcome:'pass',photos:[(await photo.json()).id]}]});
+  await promote(report.id);
+  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE');
+  const archive=async()=>(await bucket.list({prefix:'piece-calibration/recovery/'})).objects.map(o=>[o.key,o.etag]);
+  const before=await read(),objects=await archive();
+  for(const [confirm,params] of [['RESET round',{planId:report.plan}],['RESET all',{id:null}]]){
+   await f.send('frank',{action:'resetPreview',...params},422,'DATE_AMENDMENT_PENDING');
+   await f.send('frank',{action:'reset',...params,confirm,token:'unconfirmed'},422,'DATE_AMENDMENT_PENDING');
+  }
+  const after=await read();
+  assert.equal(after.revision,before.revision);assert.deepEqual(after.control.workflow,before.control.workflow);
+  assert.deepEqual(await archive(),objects);
+  await command('withdraw',{caseId:pending.receipt.caseId,reason:'Synthetic withdrawal'});
+  for(const params of [{planId:report.plan},{id:null}])assert((await f.send('frank',{action:'resetPreview',...params})).token);
  }finally{await f.close();}
 });

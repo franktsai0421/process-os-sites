@@ -183,3 +183,66 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   t.diagnostic('Authorized platform login, shared plan and photo report, approval, master detail and shared reset via Chromium '+language+' '+width);
  }finally{await browser?.close();await f.close();}
 });
+
+test('existing routine approval tab opens calibration while ordinary FQC is disabled',async()=>{
+ const f=await setup('1','0',{transfer:false});let browser;
+ try{
+  const doc=(await f.send('operator',{action:'newPlan',ids:['source']})).doc;
+  const date=(await f.state()).today;
+  await f.send('operator',{action:'save',doc,start:date,end:date});await f.send('operator',{action:'submit',doc});
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
+  const page=await browser.newPage({serviceWorkers:'block'}),origin=f.url.origin;
+  await page.context().route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  await page.context().addCookies([{name:'process_demo',value:f.cookie('frank'),url:origin}]);
+  await page.goto(origin+'/process/index.html?system=quality&view=approval');
+  await page.waitForFunction(()=>Number(document.querySelector('#approval-tab-routine .approval-tab-count')?.textContent)===1);
+  await page.locator('#approval-tab-routine').click();
+  const entry=page.locator('[data-review-module="3"]:visible');await entry.waitFor();assert.equal(await entry.count(),1);
+  await entry.click();await page.locator('[data-open="'+doc+'"]').click();
+  assert(await page.locator('[data-act="approve"]').isVisible());
+  assert.equal((await f.state()).docs.find(d=>d.id===doc).status,'pending');
+ }finally{await browser?.close();await f.close();}
+});
+
+test('equipment editor locks both date inputs for an active plan or retired piece even after feature shutdown',async()=>{
+ const f=await setup('1','1',{transfer:false,restartable:true});
+ let browser;
+ try{
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
+  const plan=(await f.send('operator',{action:'newPlan',ids:['source']})).doc;
+  const today=(await f.state()).today;
+  const post=(action,doc,fields={})=>f.send('operator',{action,doc,...fields});
+  const approve=async doc=>{await post('submit',doc);await f.send('reviewer',{action:'approve',doc});};
+  async function verifyEditor(){
+   const origin=f.url.origin,context=await browser.newContext({serviceWorkers:'block'});
+   try{
+    await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+    await context.addCookies([{name:'process_demo',value:f.cookie('frank'),url:origin}]);
+    const page=await context.newPage();page.setDefaultTimeout(8000);
+    await page.goto(origin+'/process/?system=quality&view=data&dataTab=quality-routine-equipment');
+    await page.locator('#routine-search').fill('SYN-X-0');
+    await page.locator('[data-equipment-edit="source"]').click();
+    for(const field of ['calibratedAt','expiresAt']){
+     const input=page.locator('#routine-editor [data-field="'+field+'"]');
+     await input.waitFor({state:'visible'});assert(await input.isDisabled());
+    }
+   }finally{await context.close();}
+  }
+  const begin=await f.request('/api/routine-equipment/workflow?caseMetadata=1','frank','POST',{action:'begin'},{'X-Process-Expected-Actor':'frank'});
+  assert.equal(begin.status,200);
+  async function verifyEnabledAndOff(){
+   await verifyEditor();
+   await f.restart({PIECE_CALIBRATION_ENABLED:'0',PIECE_CALIBRATION_RESET_ENABLED:'0'});
+   await verifyEditor();await f.restart();
+  }
+  await verifyEnabledAndOff();
+  await post('save',plan,{start:today,end:today});await approve(plan);
+  const idOf=async kind=>(await f.state()).docs.find(doc=>doc.kind===kind).id;
+  const upload=await f.request(photoEndpoint,'operator','PUT',photoBytes,{'content-type':'image/png'});assert.equal(upload.status,200);
+  const report=await idOf('initial');
+  await post('save',report,{rows:[{id:'source',date:today,outcome:'fail',photos:[(await upload.json()).id]}]});await approve(report);
+  await post('branch',await idOf('failure'),{kind:'scrapRequest'});
+  const scrap=await idOf('scrapRequest');await post('save',scrap,{reason:'Synthetic retirement'});await approve(scrap);
+  await verifyEnabledAndOff();
+ }finally{await browser?.close();await f.close();}
+});

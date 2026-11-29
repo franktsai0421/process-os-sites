@@ -33,3 +33,23 @@ test('unverifiable baseline rejects reset without changing the ledger',()=>{
  delete m.ledger.plans[0].pieces[0].baseline;const before=structuredClone(m.ledger);
  assert.throws(()=>m.preview(),/BASELINE_UNVERIFIED/);assert.deepEqual(before,m.ledger);
 });
+
+test('a pending master date amendment fences both Reset scopes for the same piece only',()=>{
+ const m=model(),plan=m.round(['a'],'2026-09-25');
+ const before=m.master.versions[0].equipment;
+ before[1].assetCode=before[0].assetCode;
+ const proposed=structuredClone(before);
+ const pending={id:'case',status:'pending',equipment:proposed};
+ m.master.versions.push(pending);
+ for(const shared of [false,true]){
+  if(shared)m.master.workflow={pendingId:pending.id,cases:[{id:pending.id,status:'pending',before:{equipment:before},content:{equipment:proposed}}]};
+  proposed[0].expiresAt='2030-12-13';
+  for(const scope of [undefined,plan])assert.throws(()=>m.preview(scope),/DATE_AMENDMENT_PENDING/);
+  proposed[0].expiresAt=before[0].expiresAt;proposed[0].notes='Other field';proposed[1].expiresAt='2030-12-13';
+  for(const scope of [undefined,plan])assert.equal(m.preview(scope).preview.pieces[0].id,'a');
+ }
+ m.master.workflow.cases[0].content={equipment:[]};
+ assert.throws(()=>m.preview(plan),/BASELINE_UNVERIFIED/);
+ m.master.workflow.pendingId=null;m.master.workflow.cases[0].status=pending.status='withdrawn';
+ assert.equal(m.preview(plan).preview.pieces[0].id,'a');
+});

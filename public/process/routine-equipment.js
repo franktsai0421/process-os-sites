@@ -862,11 +862,9 @@
 
   function itemUse(item, version) {
     const fact=version?.status!=='superseded'&&calibrationFacts[item.id];
-    if(fact?.locked){
-      if(fact.status==='retired')return t('已報廢','Đã thanh lý');
-      if(['failed','suspended'].includes(fact.status))return t('不合格','Không đạt');
-      item={...item,...fact.dates};
-    }
+    if(fact?.status==='retired')return t('已報廢','Đã thanh lý');
+    if(['failed','suspended'].includes(fact?.status))return t('不合格','Không đạt');
+    if(fact?.locked)item={...item,...fact.dates};
     const estimated = version?.status !== 'approved' && version?.status !== 'superseded';
     const show = value => estimated ? `${t('預估：', 'Dự kiến: ')}${value}` : value;
     if (!item.enabled) return show(t('未啟用', 'Chưa kích hoạt'));
@@ -967,10 +965,10 @@
           <input readonly data-field="customCycle" data-i18n-skip="true" type="text" class="${customProb ? 'has-error' : ''}" value="${h(item.customCycle || '')}" ${can ? '' : 'disabled'}>
         </label>` : ''}
       <label>${t('最近校正日期', 'Ngày hiệu chuẩn gần nhất')}${calProb ? `<span class="routine-field-error">⚠️ ${h(problemMessage(calProb).replace(/^.*?:\s*/, ''))}</span>` : ''}
-        <input data-field="calibratedAt" type="date" class="${calProb ? 'has-error' : ''}" value="${h(dates.calibratedAt || '')}" ${can && !calibrationFacts[item.id]?.locked ? '' : 'disabled'}>
+        <input data-field="calibratedAt" type="date" class="${calProb ? 'has-error' : ''}" value="${h(dates.calibratedAt || '')}" ${can && !calibrationFacts[item.id]?.dateEditDeniedReason ? '' : 'disabled'}>
       </label>
       <label>${t('校正有效期限（含當天有效）', 'Hạn hiệu chuẩn')}${expProb ? `<span class="routine-field-error">⚠️ ${h(problemMessage(expProb).replace(/^.*?:\s*/, ''))}</span>` : ''}
-        <input data-field="expiresAt" type="date" class="${expProb ? 'has-error' : ''}" value="${h(dates.expiresAt || '')}" ${can && !calibrationFacts[item.id]?.locked ? '' : 'disabled'}>
+        <input data-field="expiresAt" type="date" class="${expProb ? 'has-error' : ''}" value="${h(dates.expiresAt || '')}" ${can && !calibrationFacts[item.id]?.dateEditDeniedReason ? '' : 'disabled'}>
       </label>
     `;
   }
@@ -2003,9 +2001,9 @@
     const curMethod = host.querySelector('#routine-editor [data-select="calibrationMethod"]')?.value;
     if (curMethod && curMethod !== methodCode(formSnapshot.calibrationMethod)) return true;
     const curCalAt = host.querySelector('#routine-editor [data-field="calibratedAt"]')?.value;
-    if (!calibrationFacts[formSnapshot.id]?.locked && curCalAt !== undefined && curCalAt !== (formSnapshot.calibratedAt || '')) return true;
+    if (!calibrationFacts[formSnapshot.id]?.dateEditDeniedReason && curCalAt !== undefined && curCalAt !== (formSnapshot.calibratedAt || '')) return true;
     const curExpAt = host.querySelector('#routine-editor [data-field="expiresAt"]')?.value;
-    if (!calibrationFacts[formSnapshot.id]?.locked && curExpAt !== undefined && curExpAt !== (formSnapshot.expiresAt || '')) return true;
+    if (!calibrationFacts[formSnapshot.id]?.dateEditDeniedReason && curExpAt !== undefined && curExpAt !== (formSnapshot.expiresAt || '')) return true;
     const curSpec = host.querySelector('#routine-editor [data-field="spec"]')?.value;
     if (curSpec !== undefined && curSpec !== (formSnapshot.spec || '')) return true;
     const curNotes = host.querySelector('#routine-editor [data-field="notes"]')?.value;
@@ -2692,6 +2690,11 @@
     void loadTransferPreview();
   }
 
+  function eligibleTransferTargets(preview, sourceId) {
+    if (!Array.isArray(preview?.equipment)) return [];
+    return preview.equipment.filter(item => item?.id && item.id !== sourceId && item.enabled !== false);
+  }
+
   function transferPreviewItems(preview, moduleId) {
     const entry=preview?.modules?.find(row=>row?.moduleId===moduleId);
     return entry?.connected===true && Array.isArray(entry.items) ? entry.items : [];
@@ -2710,6 +2713,9 @@
       dialog.revisionChange=changedReferenceRevision(dialog.sourceId,data.revision);
       dialog.locator=null;dialog.locatorKind=null;
       dialog.preview = data;
+      if (dialog.targetEqId && !eligibleTransferTargets(data, dialog.sourceId).some(item => item.id === dialog.targetEqId)) {
+        dialog.targetEqId = '';
+      }
       dialog.previewError = '';
       if (firstPreview) for (const [uiKey, apiKey] of [['fqc','fqc'],['iqc','iqc'],['ipqcC','ipqc-c'],['ipqcAB','ipqc-ab']])
         {
@@ -3003,8 +3009,8 @@
     }
     if (!dialog.preview) return;
     const targetEqId = dialog.targetEqId;
-    const target = control?.versions.find(version => version.id === control.activeVersionId && version.status === 'approved')?.equipment.find(item => item.id === targetEqId && item.enabled !== false);
-    if (!target || targetEqId === dialog.sourceId) { dialog.moduleMessages[uiKey] = t('請重新選取目前生效且啟用的目標設備', 'Chọn lại thiết bị đích đang có hiệu lực và được bật'); render(); return; }
+    const target = eligibleTransferTargets(dialog.preview, dialog.sourceId).find(item => item.id === targetEqId);
+    if (!target) { dialog.moduleMessages[uiKey] = t('請重新選取目前生效且啟用的目標設備', 'Chọn lại thiết bị đích đang có hiệu lực và được bật'); render(); return; }
     const moduleId = uiKey === 'ipqcC' ? 'ipqc-c' : uiKey === 'ipqcAB' ? 'ipqc-ab' : uiKey;
     const requested = [...dialog.selection[uiKey]];
     const ids = requested;
@@ -3035,6 +3041,7 @@
       const entry=current.modules.find(m=>m.moduleId===moduleId);
       if(entry?.connected===true && !['ready','open-required'].includes(entry.transferDraft))throw Error(transferBlockMessage(entry.transferDraft,moduleId));
       if(!Number.isSafeInteger(dialog.openedRevision)||dialog.openedRevision!==current.revision)throw Error(transferBlockMessage('stale'));
+      if (!eligibleTransferTargets(current, dialog.sourceId).some(item => item.id === targetEqId)) throw Error(transferBlockMessage('stale'));
       if(entry?.connected!==true)throw Error('EQUIPMENT_REFERENCE_RESPONSE_INVALID');
       if(entry.referenceVisible!==false)effectiveRows(current,moduleId,dialog.sourceId);
       const latest=current.modules.find(row=>row.moduleId===moduleId)?.items || [];
@@ -3150,9 +3157,9 @@
     const sourceEq = allEq.find(e => e.id === sourceId) || (working?.equipment || []).find(e => e.id === sourceId);
     if (!sourceEq) return '';
 
-    const approvedVer = control?.versions?.find(v => v.id === control.activeVersionId && v.status === 'approved');
-    const availableTargets = (approvedVer?.equipment || []).filter(e => e.id !== sourceId && e.enabled !== false && !control.calibrationUnavailable?.includes(e.id) && (!transferDialog.targetCat || e.categoryId === transferDialog.targetCat || e.categoryCode === transferDialog.targetCat));
-    const targetEq = (approvedVer?.equipment || []).find(e => e.id === targetEqId);
+    const eligible = eligibleTransferTargets(transferDialog.preview, sourceId);
+    const availableTargets = eligible.filter(e => !transferDialog.targetCat || e.categoryId === transferDialog.targetCat || e.categoryCode === transferDialog.targetCat);
+    const targetEq = availableTargets.find(e => e.id === targetEqId);
 
     const previewItems = moduleId => transferPreviewItems(transferDialog.preview,moduleId);
     const summary = moduleId => {

@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {setup,endpoint,pixel,photoEndpoint} from './piece-calibration-native-fixture.mjs';
+
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const loader=createRequire(import.meta.url)('../scripts/ipqc-ab-import-harness.cjs');
+const snap=f=>f.db.prepare('SELECT revision,"values" FROM shared_state WHERE id=1').first();
+const rowWrite=(f,old,raw)=>f.db.prepare('UPDATE shared_state SET revision=revision+1,"values"=? WHERE revision=? AND id=1').bind(raw,old.revision).run();
+const kind=v=>v.__processRecords?'records':v.__processChunks?'chunks':v.__processR2?'snapshot':'inline';
+const other='syntheticMeasurement';
+async function snapshotEnvelope(bucket,values){
+ const body=JSON.stringify(values),sha256=hash(body),key='snapshots/'+sha256+'.json';
+ await bucket.put(key,body);return JSON.stringify({__processR2:{key,sha256},platformUsers:values.platformUsers});
+}
+async function decode(f,bucket,raw){
+ const v=JSON.parse(raw);
+ if(v.__processRecords)return (await f.load('lib/state-records.ts').decodeRecordValues(bucket,v)).values;
+ if(v.__processChunks)return (await f.load('lib/state-chunks.ts').decodeChunkedValues(bucket,v)).values;
+ if(v.__processR2){const body=await (await bucket.get(v.__processR2.key)).text();assert.equal(hash(body),v.__processR2.sha256);return JSON.parse(body);}
+ return v;
+}
+async function plan(f,outcome='pass'){
+ const {doc}=await f.send('operator',{action:'newPlan',ids:['source']});
+ const today=(await f.state()).today;
+ await f.send('operator',{action:'save',doc,start:today,end:today});
+ await f.send('operator',{action:'submit',doc});await f.send('reviewer',{action:'approve',doc});
+ const report=(await f.state()).docs.find(d=>d.kind==='initial');
+ const res=await f.request(photoEndpoint,'operator','PUT',pixel(73),{'content-type':'image/png'});assert.equal(res.status,200);
+ await f.send('operator',{action:'save',doc:report.id,rows:[{id:'source',date:today,outcome,photos:[(await res.json()).id]}]});
+ await f.send('operator',{action:'submit',doc:report.id});await f.send('reviewer',{action:'approve',doc:report.id});
+}
+for(const format of ['records','chunks','inline','snapshot']){
+ test('actual Reset retains unrelated stored values and references in '+format,async()=>{
+  const f=await setup('1','1',{transfer:false});
+  try{
+   await plan(f);
+   const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),seed=await snap(f),values=await decode(f,bucket,seed.values);
+   values[other]=JSON.stringify({text:' 越文 🧪 '+('z'.repeat(format==='snapshot'?560000:211))});
+   const input=format==='records'?await f.load('lib/state-records.ts').encodeRecordValues(bucket,values):
+    format==='chunks'?await f.load('lib/state-chunks.ts').encodeChunkedValues(bucket,values):
+    format==='inline'?JSON.stringify(values):await snapshotEnvelope(bucket,values);
+   assert.equal((await rowWrite(f,seed,input)).meta.changes,1);
+   const preview=await f.send('frank',{action:'resetPreview',id:null});
+   const cmd={action:'reset',id:null,confirm:'RESET all',token:preview.token,revision:preview.revision};
+   await f.send('frank',cmd);
+   const current=await snap(f),stored=JSON.parse(current.values),previous=JSON.parse(input);
+   assert.equal(kind(stored),format);assert.equal(current.revision,preview.revision+1);
+   const after=await decode(f,bucket,current.values),changed=new Set(['pieceCalibrationLedger','routineEquipmentControl']);
+   for(const k of Object.keys(values))if(!changed.has(k))assert.equal(after[k],values[k],k);
+   assert.deepEqual(Object.keys(after).sort(),Object.keys(values).sort());
+   const master=JSON.parse(after.routineEquipmentControl);assert.deepEqual(master.versions,JSON.parse(values.routineEquipmentControl).versions);
+   assert.equal(JSON.parse(after.pieceCalibrationLedger).audit.at(-1).action,'calibration-reset');
+   if(format==='records'){
+    const a=previous.__processRecords,b=stored.__processRecords;
+    for(const key of Object.keys(a.values))if(!changed.has(key))assert.deepEqual(b.values[key],a.values[key],key);
+    assert.deepEqual(b.allocations,a.allocations);assert.deepEqual(b.legacySources,a.legacySources);
+    const before=JSON.parse(await(await bucket.get(a.values.routineEquipmentControl.key)).text()),after=JSON.parse(await(await bucket.get(b.values.routineEquipmentControl.key)).text());
+    for(const key of Object.keys(before))if(!['calibrationUnavailable','calibrationApprovedDates'].includes(key))assert.deepEqual(after[key],before[key],key);
+   }
+   if(format==='chunks'){
+    const m=async v=>JSON.parse(await(await bucket.get(v.__processChunks.key)).text()),a=await m(previous),b=await m(stored);
+    for(const [key,entry] of Object.entries(a.values))if(!changed.has(key)){assert.deepEqual(b.values[key],entry);for(const id of entry.chunks)assert.deepEqual(b.blocks[id],a.blocks[id]);}
+   }
+   await f.send('frank',cmd);assert.deepEqual(await snap(f),current);
+  }finally{await f.close();}
+ });
+}
+function wrapped(f,bucket){
+ const route=loader({...f.settings.syntheticBindings,PROCESS_PROGRAM_COMMIT:process.env.PROCESS_PROGRAM_COMMIT,DB:f.db,STATE_ARCHIVE:bucket})('app/api/piece-calibration/route.ts');
+ return async(actor,cmd)=>route.POST(new Request(f.url.origin+endpoint,{method:'POST',headers:{origin:f.url.origin,cookie:'process_demo='+f.cookie(actor),'content-type':'application/json'},body:JSON.stringify(cmd)}));
+}
+for(const when of ['before-first-archive','after-first-archive']){
+ test('concurrent permitted save '+when+' preserves peer and rejects stale Reset',async()=>{
+  const f=await setup('1','1',{transfer:false});
+  try{
+   await plan(f);const preview=await f.send('frank',{action:'resetPreview',id:null});
+   const cmd={action:'reset',id:null,confirm:'RESET all',token:preview.token,revision:preview.revision};
+   const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE');let peer,puts=0;
+   const intervene=async()=>{if(!peer)peer=await f.send('operator',{action:'newPlan',ids:['target']});};
+   const store={head:k=>bucket.head(k),get:async(k,...opts)=>{
+    const result=await bucket.get(k,...opts);
+    if(when==='before-first-archive'&&k.startsWith('piece-calibration/photos/'))await intervene();
+    return result;
+   },put:async(k,...opts)=>{
+    const result=await bucket.put(k,...opts);
+    if(k.startsWith('piece-calibration/recovery/')){puts++;if(when==='after-first-archive')await intervene();}
+    return result;}};
+   const r=await wrapped(f,store)('frank',cmd);assert.equal(r.status,409);assert.equal((await r.json()).error,'REVISION');
+   assert(peer);assert.equal((await snap(f)).revision,preview.revision+1);assert((await f.state()).docs.some(d=>d.id===peer.doc));
+   const current=await decode(f,bucket,(await snap(f)).values);assert(!JSON.parse(current.pieceCalibrationLedger).audit.some(e=>e.action==='calibration-reset'));
+   if(when==='before-first-archive')assert.equal(puts,0);else assert(puts>0);
+  }finally{await f.close();}
+ });
+}
+test('selected inputs are verified, unrelated payload is not fetched, and a missing required object cannot be saved',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),seed=await snap(f),values=await decode(f,bucket,seed.values);
+  values[other]=JSON.stringify('u'.repeat(8_000_000));
+  const raw=await f.load('lib/state-records.ts').encodeRecordValues(bucket,values);
+  assert.equal((await rowWrite(f,seed,raw)).meta.changes,1);const before=await snap(f),refs=JSON.parse(raw).__processRecords.values;
+  const trace=[],writes=[];let missing=refs.routineEquipmentControl.key;
+  const r=wrapped(f,{head:k=>bucket.head(k),get:async(k,...args)=>{trace.push(k);return k===missing?null:bucket.get(k,...args);},put:(k,...args)=>{writes.push(k);return bucket.put(k,...args);}});
+  const cmd={action:'newPlan',ids:['source'],revision:before.revision};assert.equal((await r('operator',cmd)).status,503);
+  assert.equal(writes.length,0);assert.deepEqual(await snap(f),before);
+  missing=null;assert.equal((await r('viewer',cmd)).status,403);assert.equal(writes.length,0);
+  const ok=await r('operator',cmd);assert.equal(ok.status,200,JSON.stringify(await ok.json()));
+  assert(!trace.includes(refs[other].key));const current=await snap(f);
+  assert.deepEqual(JSON.parse(current.values).__processRecords.values[other],refs[other]);
+ }finally{await f.close();}
+});
+
+test('scrap approval verifies all four declared standard aggregates before committing',async()=>{
+ const f=await setup('1','1',{transfer:true});
+ try{
+  await plan(f,'fail');const failure=(await f.state()).docs.find(d=>d.kind==='failure');
+  await f.send('operator',{action:'branch',doc:failure.id,kind:'scrapRequest'});
+  const scrap=(await f.state()).docs.find(d=>d.kind==='scrapRequest');
+  await f.send('operator',{action:'save',doc:scrap.id,reason:'Synthetic retirement'});
+  await f.send('operator',{action:'submit',doc:scrap.id});
+  const before=await snap(f),refs=JSON.parse(before.values).__processRecords.values,bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),puts=[];
+  let missing;
+  const run=wrapped(f,{head:k=>bucket.head(k),get:(k,...opts)=>k===missing?null:bucket.get(k,...opts),put:(k,...opts)=>{puts.push(k);return bucket.put(k,...opts);}});
+  const cmd={action:'approve',doc:scrap.id,revision:before.revision};
+  for(const name of ['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl']){
+   missing=refs[name].key;assert.equal((await run('reviewer',cmd)).status,503,name);
+   assert.deepEqual(await snap(f),before);assert.equal(puts.length,0);
+  }
+  missing=null;const denied=await run('reviewer',cmd);assert.equal(denied.status,409);assert.equal((await denied.json()).error,'EQUIPMENT_STILL_REFERENCED');
+  assert.equal((await f.state()).docs.find(d=>d.id===scrap.id).status,'pending');
+ }finally{await f.close();}
+});
+test('exact envelope CAS refuses a changed envelope even if its numeric revision is reused',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),before=await snap(f),codec=f.load('lib/state-records.ts');
+  const {values,recordStorage}=await codec.decodeRecordValues(bucket,JSON.parse(before.values));
+  const peer=await codec.encodeRecordValues(bucket,{...values,[other]:JSON.stringify('synthetic newer value')},recordStorage);
+  let intervened=false;
+  const store={head:k=>bucket.head(k),get:(...args)=>bucket.get(...args),put:async(...args)=>{
+   if(!intervened){intervened=true;assert.equal((await f.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1 AND revision=?').bind(peer,before.revision).run()).meta.changes,1);}
+   return bucket.put(...args);
+  }};
+  const res=await wrapped(f,store)('operator',{action:'newPlan',ids:['source'],revision:before.revision});
+  assert(intervened);assert.equal(res.status,409);assert.equal((await res.json()).error,'REVISION');
+  const after=await snap(f);assert.equal(after.revision,before.revision);assert.equal(after.values,peer);
+ }finally{await f.close();}
+});
+test('revoked session epoch cannot create a draft or replay a previous Reset receipt',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  await plan(f);const prev=await f.send('frank',{action:'resetPreview',id:null});
+  const cmd={action:'reset',id:null,confirm:'RESET all',revision:prev.revision,token:prev.token};
+  await f.send('frank',cmd);
+  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),before=await snap(f),codec=f.load('lib/state-records.ts');
+  const {values,recordStorage}=await codec.decodeRecordValues(bucket,JSON.parse(before.values));
+  const users=JSON.parse(values.platformUsers);
+  for(const u of users)if(['frank','operator'].includes(u.id))u.authEpoch++;
+  const changed=await codec.encodeRecordValues(bucket,{...values,platformUsers:JSON.stringify(users)},recordStorage);
+  assert.equal((await rowWrite(f,before,changed)).meta.changes,1);const revoked=await snap(f);
+  assert.equal((await f.request(endpoint,'frank','POST',cmd)).status,403);
+  assert.equal((await f.request(endpoint,'operator','POST',{action:'newPlan',ids:['target'],revision:revoked.revision})).status,403);
+  assert.deepEqual(await snap(f),revoked);
+ }finally{await f.close();}
+});

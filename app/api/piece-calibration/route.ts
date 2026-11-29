@@ -1,6 +1,8 @@
 import {env} from 'cloudflare:workers';
-import {readState,identity,can,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
+import {readState,readSharedStateRow,stateRevisionIsCurrent,identity,can,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
+import {preparePieceCalibrationRecords} from '@/lib/state-records';
 import {archivedPieces,catalog,readLedger,effective,transition,stateFor} from '@/lib/piece-calibration.mjs';
+import {prepareResetCheckpoint} from '@/lib/piece-calibration-checkpoint.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
 import {blockingEquipmentStandards,ledgerKey} from '@/lib/piece-calibration-master';
 import {calibrationCode,vietnamToday} from '@/lib/routine-equipment';
@@ -12,7 +14,10 @@ async function handle(request:Request,write:boolean){
  if(flags.PIECE_CALIBRATION_ENABLED!=='1')return reply({error:'DISABLED'},404);
  if(write&&!sameOrigin(request))return reply({error:'ORIGIN'},403);
  try{
-  const state=await readState(),v=state.values,actor=await identity(request,state);
+  const row=await readSharedStateRow();
+  if(!row)throw Error('CALIBRATION_UNAVAILABLE');
+  const scoped=await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row);
+  const state=scoped?.state??await readState(),v=state.values,actor=await identity(request,state);
   if(!actor||!await can(request,state,'routine.view')||!await can(request,state,'equipment.view'))return reply({error:'FORBIDDEN'},403);
   async function allowed(action:string){
    if(!Object.hasOwn(rights,action))return false;
@@ -42,13 +47,14 @@ async function handle(request:Request,write:boolean){
    if(prior)return reply({revision,resetAppliedAtRevision:prior.resultRevision});
   }
   if(cmd.revision!==revision)return reply({error:'REVISION'},409);
-  let next,doc;
+  let next,doc,resetPreview;
   if(cmd.action.startsWith('reset')){
    if(!master)return reply({error:'EMPTY'},422);
    const intent=resetIntent({master:JSON.parse(v[masterKey]),ledger,revision},cmd.id,today,cmd.planId);
-   const token=await resetToken(intent.preview);
+   const token=await resetToken({...intent.preview,actorId:actor.id});
    if(cmd.action==='resetPreview')return reply({...intent.preview,token});
    if(cmd.confirm!==(all?'RESET all':'RESET round')||token!==cmd.token)return reply({error:'CONFIRM'},400);
+   resetPreview=intent.preview;
    next=applyReset(intent,{actorId:actor.id,at:now,token});
   }else{
    next=transition(ledger,master,cmd,{actor,now,today,uid:()=>crypto.randomUUID()});
@@ -57,23 +63,45 @@ async function handle(request:Request,write:boolean){
    if(target&&['save','submit','approve'].includes(cmd.action)){
     for(const id of new Set<string>(target.rows.flatMap((r:{photos:string[]})=>r.photos)))if(ledger.revokedPhotos?.includes(id)||!await env.STATE_ARCHIVE.head('piece-calibration/photos/'+id))return reply({error:'PHOTO_MISSING'},422);
     if(cmd.action==='approve'&&target.kind==='scrapRequest'){
-     const modules=blockingEquipmentStandards(v,target.ids[0]);
+     const modules=blockingEquipmentStandards(scoped?await scoped.standardValues():v,target.ids[0]);
      if(modules.length)return reply({error:'EQUIPMENT_STILL_REFERENCED',modules},409);
     }
    }
   }
   const full=JSON.parse(v[masterKey]),blocked=new Set<string>(next.retired.map((r:{id:string})=>r.id));
   for(const row of master?.equipment||[])if(['failed','suspended','retired'].includes(stateFor(next,row,today).status))blocked.add(row.id);
-  const index=[...blocked].sort(),values:Record<string,string>={...v,[ledgerKey]:JSON.stringify(next)};
+  const index=[...blocked].sort();
+  let masterChanged=false;
+  // Keep approved equipment versions immutable. The equipment master's effective
+  // directory owns the last approved pass for a piece, written in this same CAS.
+  const dates=Object.fromEntries(next.docs.filter((d:{status:string})=>d.status==='approved').flatMap((d:{rows:{id:string;outcome:string;date:string;expiresAt:string}[]})=>
+   d.rows.filter(r=>r.outcome==='pass').map(r=>[r.id,{calibratedAt:r.date,expiresAt:r.expiresAt}])));
+  if(JSON.stringify(full.calibrationApprovedDates||{})!==JSON.stringify(dates)){
+   if(Object.keys(dates).length)full.calibrationApprovedDates=dates;else delete full.calibrationApprovedDates;
+   masterChanged=true;
+  }
   if(JSON.stringify(full.calibrationUnavailable||[])!==JSON.stringify(index)){
    if(index.length)full.calibrationUnavailable=index;else delete full.calibrationUnavailable;
-   values[masterKey]=JSON.stringify(full);
+   masterChanged=true;
   }
-  const encoded=await encodeValues(values,state);
+  let confirmSources:(()=>Promise<void>)|undefined;
+  if(resetPreview){
+   const checkpoint=await prepareResetCheckpoint({bucket:env.STATE_ARCHIVE,before:ledger,after:next,master:JSON.parse(v[masterKey]),nextMaster:full,preview:resetPreview,today,
+    beforeArchiveWrite:async()=>{if(!await stateRevisionIsCurrent(state))throw Error('CALIBRATION_RESET_STALE');}});
+   next.audit.at(-1).checkpoint=checkpoint.id;
+   confirmSources=checkpoint.confirmSources;
+  }
+  const ledgerValue=JSON.stringify(next);
+  const encoded=scoped?await scoped.encode(ledgerValue,masterChanged?full:null):
+   await encodeValues({...v,[ledgerKey]:ledgerValue,...(masterChanged?{[masterKey]:JSON.stringify(full)}:{})},state);
   if(!await allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
-  const result=await env.DB.prepare('UPDATE shared_state SET revision=?, "values"=?, updated_at=? WHERE id=1 AND revision=?').bind(revision+1,encoded,now,revision).run();
+  await confirmSources?.();
+  const sql='UPDATE shared_state SET revision=?, "values"=?, updated_at=? WHERE id=1 AND revision=?';
+  const result=scoped?await env.DB.prepare(sql+' AND "values"=?').bind(revision+1,encoded,now,revision,row.values).run():
+   await env.DB.prepare(sql).bind(revision+1,encoded,now,revision).run();
   return result.meta.changes===1?reply({revision:revision+1,...(doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})}):reply({error:'REVISION'},409);
  }catch(e){
+  if(e instanceof Error&&e.message==='CALIBRATION_RESET_STALE')return reply({error:'REVISION'},409);
   if(e instanceof ResetConflict)return reply({error:e.message,blockers:e.blockers},409);
   const code=e instanceof Error?e.message:'';
   return /^[A-Z_]{2,40}$/.test(code)?reply({error:code},422):reply({error:'CALIBRATION_UNAVAILABLE'},503);

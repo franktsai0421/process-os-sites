@@ -12,7 +12,7 @@
 export PROCESS_PROGRAM_COMMIT="$(git rev-parse HEAD)"
 NODE_OPTIONS=--max-old-space-size=2048 npm run build
 export PROCESS_TEST_BUILD_DIR="$PWD/dist"
-node --test --test-concurrency=1 tests/piece-calibration-reset-model.test.mjs tests/piece-calibration-native-integration.test.mjs tests/piece-calibration-native-browser.test.mjs
+node --test --test-concurrency=1 tests/piece-calibration-*.test.mjs tests/equipment-transfer-retirement-race.test.mjs
 node --test --test-concurrency=1 tests/equipment-atomic-compiled.test.mjs tests/equipment-transfer-compiled.test.mjs tests/tooling-review-compiled.acceptance.mjs tests/tooling-write-compiled.acceptance.mjs
 ```
 
@@ -28,5 +28,15 @@ FQC、IQC、IPQC A/B、IPQC C 的現行引用或尚未結案的草稿會阻擋�
 
 1. 核對最新測試分支、單一校準 PR 的實際 head、GitHub checks、檔案清單與並行變更。維持 FQC 的必填不良原因代碼驗證。
 2. 核對測試站專案與既有託管清單，Worker 使用 `DB` 和 `STATE_ARCHIVE`。本變更沿用現有資料表、R2 和紀錄格式，沒有 SQL 遷移。部署前另行確認平台實際綁定與備份可還原。
-3. 經授權後，以同一完整候選部署測試站。對測試站同時開啟 `PIECE_CALIBRATION_ENABLED=1` 與 `PIECE_CALIBRATION_RESET_ENABLED=1`。未設定時關閉。重新核對一般帳號、核准帳號及管理者的入口與權限。
-4. 若須暫停作業，停用兩個開關並保留相容的 Worker，既有日期鎖及設備引用保護應繼續生效。若要退回尚未支援校準的二進位版本，先進入維護狀態、保全部署前後的完整 D1/R2，核對中途業務寫入與受影響設備後，再依授權採用經驗證的完整還原或資料相容方案。
+3. 發布前保持兩個開關關閉，分別核對候選與 TEST 的現行程式、設備替換、兩個遷移目錄、遷移 journal、綁定與環境。以內外校、繁中及越文驗證計畫、報告、照片、日期、權限、撤回、退回及核准。保留設備主檔及四模組各自的審核與回執。
+4. 校準與 Reset 分階段核准。啟用 Reset 前，以該次完整計畫及所有分件、文件、關聯照片驗證檢查點。單輪須為每個分件的最新輪次。全部須涵蓋當時草稿、待審、核准及關聯媒體。若修訂或摘要不符、照片無法驗證、超過整體容量，即中止該次重設。
+5. 以合成資料分別演練單輪及全部原位還原。在同一資料庫完成 Reset，經設備替換另存新草稿，再依該次 Reset 的稽核與檢查點驗證完整照片及業務基準。以現行修訂條件式寫回，保全其他模組、新草稿、Save 回執、兩次操作的稽核與原 Reset 回執。較新的校準異動、同欄衝突或新引用應阻擋還原。確認既有 TEST 的私有維運身分、作業授權、儲存綁定及可執行途徑後，才可啟用 Reset。維運不增加員工可見的入口。
+6. 有校準寫入後，暫停時關閉相關操作並保留相容程式，使既有日期與引用保護繼續生效。核對封存、還原及較新寫入後，依授權做局部修復。不得用較舊的整站備份覆蓋其他模組或員工的新資料。
+
+## 與預覽一致的業務規則
+
+- 實際校準日及週期決定報告核准後的有效期限。計畫期間保留於計畫。未有合格報告的分件，仍可能因計畫進行中或報廢而禁止編輯日期。核對各分件的穩定 ID，包含資產編號相同而分件不同的情形。
+- 共同計畫的單輪重設包括同計畫的全部分件；任一參與分件已有較新計畫時阻擋重設。全部重設使用當下完整帳本。保留原始主檔基準、未受影響的照片及共用照片。
+- 預覽專用的初始化、演員切換、練習儲存空間及範例素材留在預覽專案。TEST 使用實際資料主檔、權限與正常帳號的設備申請及核准。
+
+- 單輪或全部重設若將回寫一件檢具的日期，而且該分件另有待審日期異動，須先結束該異動的審核，再重新預覽。其他分件或同件非日期欄位的待審異動保留。待審資料無法核對時停止重設。

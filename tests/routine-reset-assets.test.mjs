@@ -129,6 +129,9 @@ void test('the proposed shell delta is confined to the four routine asset tags',
     assert.equal(expected.split(previous).length, 2, previous);
     expected = expected.replace(previous, previous.split('?')[0] + '?v=20261128-transfer-dialog');
   }
+  const transferTag = script('routine-equipment.js?v=20261128-transfer-dialog');
+  assert.equal(expected.split(transferTag).length, 2);
+  expected = expected.replace(transferTag, script('routine-equipment.js?v=20261128-calibration-transfer-dialog'));
   assert.equal(shell.replace(/\r\n/g,'\n'),expected.replace(/\r\n/g,'\n'));
 });
 
