@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright';
-import {setup,photoBytes,photoEndpoint} from './piece-calibration-native-fixture.mjs';
+import {setup,pixel,photoBytes,photoEndpoint} from './piece-calibration-native-fixture.mjs';
 
 // The same pending disposition must become approvable only after all four
 // producer workflows have approved the actual replacements from Equipment.
@@ -158,6 +158,25 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
    await row.locator('[name=day]').fill('2026-09-17');await row.locator('[name=outcome]').selectOption('pass');
    await row.locator('[type=file]').setInputFiles({name:'measurement.png',mimeType:'image/png',buffer:photoBytes});
   }
+  const firstRow=page.locator('fieldset[data-row]').first(),picker=firstRow.locator('[name=photos]');
+  const file=(name,red)=>({name,mimeType:'image/png',buffer:pixel(red)});
+  await picker.setInputFiles([file('keep.png',10),file('replace.png',11)]);
+  const uploadURL=origin+photoEndpoint;
+  await page.route(uploadURL,route=>route.fulfill({status:409,json:{error:'UNRELATED_CONFLICT'}}));
+  await page.locator('[data-act=save]').click();
+  const note=page.locator('[data-draft-notice]');
+  await note.filter({hasText:language==='zh'?'照片上傳未確認':'Chưa xác nhận tải ảnh'}).waitFor();
+  await page.unroute(uploadURL);
+  await page.route(uploadURL,route=>route.request().postDataBuffer()?.equals(pixel(11))
+   ?route.fulfill({status:409,json:{error:'PHOTO_REVOKED'}}):route.continue());
+  await page.locator('[data-act=save]').click();
+  await note.filter({hasText:'replace.png'}).waitFor();
+  assert.match(await note.innerText(),language==='zh'?/取代/:/chọn ảnh khác/);
+  assert.equal(await firstRow.locator('[name=day]').inputValue(),'2026-09-17');
+  assert.equal(await firstRow.locator('[name=outcome]').inputValue(),'pass');
+  await page.unroute(uploadURL);
+  await picker.setInputFiles(file('new.png',12));
+  assert.deepEqual(await picker.evaluate(el=>Array.from(el.files,f=>f.name)),['keep.png','new.png']);
   await act('[data-act=save]','save');await act('[data-act=submit]','submit');
   await calApprove(initial.id);await login();
   await page.goto(equipment);await selectSource();await page.locator('[data-equipment-view="source"]').click();
@@ -166,11 +185,25 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   if(language==='zh')await changeAndApprove('Synthetic unrelated note');
   await page.goto(main);await page.locator('[data-piece-record="source"]').click();
   const history=page.locator('[data-piece-dialog]');assert(await history.locator('a[href*="/api/piece-calibration/photo"]').count()>0);
+  const link=history.locator('a.cal-evidence').first(),bounds=await link.boundingBox();
+  assert(bounds.width>=44&&bounds.height>=44);
+  await link.focus();await page.keyboard.press('Enter');
+  const viewer=page.locator('[data-photo-dialog][open]');
+  await viewer.locator('img').waitFor();
+  assert.equal(await viewer.locator('img').evaluate(img=>img.naturalWidth),1);
+  await page.keyboard.press('Escape');
+  assert(await link.evaluate(el=>el===document.activeElement));
+  const stale=await page.context().newPage();
+  await stale.goto(main);await stale.locator('[data-piece-record="source"]').click();
   const resetButton=history.locator('[data-reset-plan]');await resetButton.click();
   const box=page.locator('[data-reset-dialog]');await box.locator('[data-reset-confirm]').waitFor();
   assert.equal(await box.locator('h4 + ul li').count(),2);
   await act('[data-reset-confirm]','reset');
   assert.equal((await f.state()).docs.length,0);
+  await stale.locator('a.cal-evidence').first().click();
+  const unavailable=stale.locator('[data-photo-dialog][open] [role=status]');
+  await unavailable.filter({hasText:language==='zh'?'目前無法開啟':'Hiện không thể mở'}).waitFor();
+  await stale.close();
   if(language==='zh')await changeAndApprove('Synthetic manual dates',{calibratedAt:'2026-10-01',expiresAt:'2027-10-01'});
   else{
     await page.goto(main);assert.match(await page.locator('[data-reset]').innerText(),/Đặt lại toàn bộ/);
