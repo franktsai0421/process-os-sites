@@ -24,38 +24,87 @@ export function lockedDateChanges(master:Row[],incoming:Row[],raw?:string){
   return !candidate||(r.calibratedAt??'')!==(candidate.calibratedAt??'')||(r.expiresAt??'')!==(candidate.expiresAt??'');
  }).map(r=>r.id);
 }
-type Standard={equipmentId?:string;deleted?:boolean;isDeleted?:boolean};
-type Snapshot={items:Standard[]};
-type Library<T=Snapshot>={activeVersionId?:string;versions:{id:string;status:string;snapshot:T}[];workflow?:{working?:T;saved?:{content:T}}};
-const isOpen=(version:{status:string})=>['draft','pending','pending-test'].includes(version.status);
-function openSnapshots<T>(lib:Library<T>){
- const opened=lib.versions.filter(isOpen);
- const snapshots=opened.map(v=>v.snapshot);
- if(opened.length&&lib.workflow?.working)snapshots.push(lib.workflow.working);
- if(opened.length&&lib.workflow?.saved)snapshots.push(lib.workflow.saved.content);
- return snapshots;
+type Snapshot={items:{equipmentId?:string;deleted?:boolean;isDeleted?:boolean}[]};
+type Library={
+ activeVersionId?:string;
+ versions:{id:string;status:string;snapshot:unknown}[];
+ workflow?:{working?:unknown;saved?:{content:unknown};pendingId?:string;cases?:{id:string;status:string;content:unknown}[]};
+};
+export const standardKeys=['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl'] as const;
+type StandardKey=typeof standardKeys[number];
+function unverified():never{throw Error('EQUIPMENT_REFERENCES_UNVERIFIED');}
+function* liveSnapshots(lib:Library,includeActive=true){
+ if(!Array.isArray(lib?.versions))unverified();
+ if(includeActive&&lib.activeVersionId){
+  const active=lib.versions.filter(v=>v.id===lib.activeVersionId&&v.status==='approved');
+  if(active.length!==1)unverified();
+  yield active[0].snapshot;
+ }
+ const opened=lib.versions.filter(v=>['draft','pending','pending-test'].includes(v.status));
+ for(const v of opened)yield v.snapshot;
+ const flow=lib.workflow;
+ if(!flow)return;
+ const pending=(flow.cases??[]).filter(c=>c.status==='pending');
+ if(flow.pendingId&&!pending.some(c=>c.id===flow.pendingId))unverified();
+ for(const c of pending)yield c.content;
+ if(opened.length||pending.length){
+  if('working' in flow)yield flow.working;
+  if(flow.saved)yield flow.saved.content;
+ }
+}
+function* sources(key:StandardKey,raw:string){
+ const root=JSON.parse(raw);
+ if(key==='qualityMasterControl'){
+  for(const [name,lib] of Object.entries<Library>(root.libraries))
+   for(const body of liveSnapshots(lib))yield {name:name.toUpperCase(),body,whole:false};
+ }else if(key==='ipqcABMasterControl'){
+  for(const [scope,lib] of Object.entries<Library>(root.scopes))
+   for(const body of liveSnapshots(lib))yield {name:'IPQC-AB '+scope,body,whole:false};
+  if(root.moduleDraft)for(const body of liveSnapshots(root.moduleDraft,false))yield {name:'IPQC-AB ',body,whole:true};
+ }else{
+  for(const body of liveSnapshots(root))yield {name:key==='iqcMasterControl'?'IQC':'IPQC-C',body,whole:false};
+ }
+}
+function matchingScopes(body:unknown,whole:boolean,id:string):string[]{
+ const result:string[]=[];
+ const inspect=(scope:string,snapshot:Snapshot)=>{
+  if(!Array.isArray(snapshot?.items))unverified();
+  if(snapshot.items.some(r=>!r.isDeleted&&!r.deleted&&r.equipmentId===id))result.push(scope);
+ };
+ if(whole){
+  const scopes=(body as {scopes?:Record<string,Snapshot>})?.scopes;
+  if(!scopes||typeof scopes!=='object'||Array.isArray(scopes))unverified();
+  for(const [scope,snapshot] of Object.entries(scopes))inspect(scope,snapshot);
+ }else inspect('',body as Snapshot);
+ return result;
 }
 export function blockingEquipmentStandards(values:Record<string,string>,id:string){
  const blocked=new Set<string>();
- function inspect(name:string,s:Snapshot){
-  if(!Array.isArray(s?.items))throw Error('EQUIPMENT_REFERENCES_UNVERIFIED');
-  if(s.items.some(r=>!r.isDeleted&&!r.deleted&&r.equipmentId===id))blocked.add(name);
+ for(const key of standardKeys)if(values[key]!==undefined){
+  for(const {name,body,whole} of sources(key,values[key]))
+   for(const scope of matchingScopes(body,whole,id))blocked.add(name+scope);
  }
- function inspectLibrary(name:string,lib:Library){
-  const active=lib.versions.find(v=>v.id===lib.activeVersionId&&v.status==='approved');
-  if(lib.activeVersionId&&!active)throw Error('EQUIPMENT_REFERENCES_UNVERIFIED');
-  if(active)inspect(name,active.snapshot);
-  for(const snapshot of openSnapshots(lib))inspect(name,snapshot);
- }
- if(values.qualityMasterControl)for(const [name,lib] of Object.entries<Library>(JSON.parse(values.qualityMasterControl).libraries))inspectLibrary(name.toUpperCase(),lib);
- for(const [key,name] of [['iqcMasterControl','IQC'],['ipqcCMasterControl','IPQC-C']])if(values[key])inspectLibrary(name,JSON.parse(values[key]));
- if(values.ipqcABMasterControl){
-  const root=JSON.parse(values.ipqcABMasterControl);
-  for(const [scope,lib] of Object.entries<Library>(root.scopes))inspectLibrary('IPQC-AB '+scope,lib);
-  // An open whole-module Save can retain a choice after a group's working copy changed again.
-  if(root.moduleDraft)for(const snapshot of openSnapshots<{scopes:Record<string,Snapshot>}>(root.moduleDraft)){
-   if(!snapshot?.scopes||typeof snapshot.scopes!=='object'||Array.isArray(snapshot.scopes))throw Error('EQUIPMENT_REFERENCES_UNVERIFIED');
-   for(const [scope,section] of Object.entries(snapshot.scopes))inspect('IPQC-AB '+scope,section);
+ return [...blocked];
+}
+type StandardRef={sha256:string;key:string};
+export async function blockingStoredEquipmentStandards(
+ id:string,readAggregate:(key:StandardKey)=>Promise<string|undefined>,
+ getRef:(body:unknown)=>StandardRef|undefined,readBody:(ref:StandardRef)=>Promise<string>,
+){
+ const blocked=new Set<string>();
+ // Retain only matches for verified aliases. Hydrated snapshots are released between reads.
+ const cache=new Map<string,string[]>();
+ for(const key of standardKeys){
+  const raw=await readAggregate(key);
+  if(raw===undefined)continue;
+  for(const {name,body,whole} of sources(key,raw)){
+   const ref=getRef(body),cacheKey=ref&&((whole?'module:':'group:')+ref.sha256);
+   let matches=cacheKey?cache.get(cacheKey):undefined;
+   if(!matches){
+    matches=matchingScopes(ref?JSON.parse(await readBody(ref)):body,whole,id);
+    if(cacheKey)cache.set(cacheKey,matches);
+   }
+   for(const scope of matches)blocked.add(name+scope);
   }
  }
  return [...blocked];

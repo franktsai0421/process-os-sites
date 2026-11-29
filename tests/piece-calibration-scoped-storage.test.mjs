@@ -165,3 +165,35 @@ test('revoked session epoch cannot create a draft or replay a previous Reset rec
   assert.deepEqual(await snap(f),revoked);
  }finally{await f.close();}
 });
+
+test('scrap checks hidden live rows, pending cases and open saved selections without expanding closed history',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  await plan(f,'fail');
+  const failure=(await f.state()).docs.find(d=>d.kind==='failure');
+  await f.send('operator',{action:'branch',doc:failure.id,kind:'scrapRequest'});
+  const scrap=(await f.state()).docs.find(d=>d.kind==='scrapRequest');
+  await f.send('operator',{action:'save',doc:scrap.id,reason:'Synthetic retirement'});await f.send('operator',{action:'submit',doc:scrap.id});
+  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),seed=await snap(f),codec=f.load('lib/state-records.ts');
+  const {values}=await codec.decodeRecordValues(bucket,JSON.parse(seed.values));
+  const empty={items:[]},hidden={items:[{equipmentId:'source',hidden:true}]},historical={items:[{equipmentId:'source',note:'closed'}]};
+  const versions=[{id:'old',status:'superseded',snapshot:historical},{id:'active',status:'approved',snapshot:empty}];
+  const active={activeVersionId:'active',versions},open={...active,versions:[...versions,{id:'draft',status:'draft',snapshot:empty}]};
+  values.qualityMasterControl=JSON.stringify({libraries:{fqc:{...active,versions:[versions[0],{...versions[1],snapshot:hidden}]}}});
+  values.iqcMasterControl=JSON.stringify({...open,workflow:{working:empty,pendingId:'p',cases:[{id:'p',status:'pending',content:hidden}]}});
+  values.ipqcCMasterControl=JSON.stringify({...open,workflow:{working:hidden,saved:{content:empty}}});
+  values.ipqcABMasterControl=JSON.stringify({scopes:{'A:HIDDEN':active},moduleDraft:{
+   versions:[{id:'draft',status:'draft',snapshot:{scopes:{}}}],workflow:{working:{scopes:{}},saved:{content:{scopes:{'A:HIDDEN':hidden}}}}
+  }});
+  const raw=await codec.encodeRecordValues(bucket,values);assert.equal((await rowWrite(f,seed,raw)).meta.changes,1);
+  const before=await snap(f),readKeys=[],puts=[];
+  const stored={head:k=>bucket.head(k),get:k=>{readKeys.push(k);return bucket.get(k);},put:(k,...args)=>{puts.push(k);return bucket.put(k,...args);}};
+  const getKey=value=>'state-records/v1/'+hash(JSON.stringify(value))+'.json';
+  await bucket.delete(getKey(historical));
+  const cmd={action:'approve',doc:scrap.id,revision:before.revision},run=wrapped(f,stored);
+  const denied=await run('reviewer',cmd);assert.equal(denied.status,409);assert.deepEqual((await denied.json()).modules.sort(),['FQC','IPQC-AB A:HIDDEN','IPQC-C','IQC']);
+  assert(!readKeys.includes(getKey(historical)));assert.equal(readKeys.filter(k=>k===getKey(hidden)).length,1);
+  await bucket.delete(getKey(hidden));assert.equal((await run('reviewer',cmd)).status,503);
+  assert.deepEqual(await snap(f),before);assert.deepEqual(puts,[]);
+ }finally{await f.close();}
+});

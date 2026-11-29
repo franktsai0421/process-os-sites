@@ -1,10 +1,10 @@
 import {env} from 'cloudflare:workers';
 import {readState,readSharedStateRow,stateRevisionIsCurrent,identity,can,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
-import {preparePieceCalibrationRecords} from '@/lib/state-records';
+import {preparePieceCalibrationRecords,isImmutableRecordBody,readImmutableRecord} from '@/lib/state-records';
 import {archivedPieces,catalog,readLedger,effective,transition,stateFor} from '@/lib/piece-calibration.mjs';
 import {prepareResetCheckpoint} from '@/lib/piece-calibration-checkpoint.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
-import {blockingEquipmentStandards,ledgerKey} from '@/lib/piece-calibration-master';
+import {blockingEquipmentStandards,blockingStoredEquipmentStandards,ledgerKey} from '@/lib/piece-calibration-master';
 import {calibrationCode,vietnamToday} from '@/lib/routine-equipment';
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:responseHeaders});
 const masterKey='routineEquipmentControl';
@@ -13,6 +13,7 @@ async function handle(request:Request,write:boolean){
  const flags=env as unknown as Record<string,string>;
  if(flags.PIECE_CALIBRATION_ENABLED!=='1')return reply({error:'DISABLED'},404);
  if(write&&!sameOrigin(request))return reply({error:'ORIGIN'},403);
+ let checkingScrapReferences=false;
  try{
   const row=await readSharedStateRow();
   if(!row)throw Error('CALIBRATION_UNAVAILABLE');
@@ -63,7 +64,12 @@ async function handle(request:Request,write:boolean){
    if(target&&['save','submit','approve'].includes(cmd.action)){
     for(const id of new Set<string>(target.rows.flatMap((r:{photos:string[]})=>r.photos)))if(ledger.revokedPhotos?.includes(id)||!await env.STATE_ARCHIVE.head('piece-calibration/photos/'+id))return reply({error:'PHOTO_MISSING'},422);
     if(cmd.action==='approve'&&target.kind==='scrapRequest'){
-     const modules=blockingEquipmentStandards(scoped?await scoped.standardValues():v,target.ids[0]);
+     checkingScrapReferences=true;
+     const id=target.ids[0];
+     const modules=scoped?await blockingStoredEquipmentStandards(id,scoped.standardAggregate,
+      body=>isImmutableRecordBody(body)?body.__immutableBody:undefined,
+      ref=>readImmutableRecord(env.STATE_ARCHIVE,ref)):blockingEquipmentStandards(v,id);
+     checkingScrapReferences=false;
      if(modules.length)return reply({error:'EQUIPMENT_STILL_REFERENCED',modules},409);
     }
    }
@@ -104,6 +110,11 @@ async function handle(request:Request,write:boolean){
   if(e instanceof Error&&e.message==='CALIBRATION_RESET_STALE')return reply({error:'REVISION'},409);
   if(e instanceof ResetConflict)return reply({error:e.message,blockers:e.blockers},409);
   const code=e instanceof Error?e.message:'';
+  if(checkingScrapReferences){
+   const reason=code==='Immutable record missing'?'missing-record':code==='Immutable record corrupt'?'digest-mismatch':
+    e instanceof SyntaxError?'invalid-json':code==='EQUIPMENT_REFERENCES_UNVERIFIED'?'invalid-standard':'read-failed';
+   console.warn('calibration-scrap-reference-check',reason);
+  }
   return /^[A-Z_]{2,40}$/.test(code)?reply({error:code},422):reply({error:'CALIBRATION_UNAVAILABLE'},503);
  }
 }

@@ -368,8 +368,9 @@ export async function preparePieceCalibrationRecords(bucket:Bucket,row:{revision
  let consumed=false;
  return {
   state:{revision:row.revision,values:selected.values},
-  async standardValues(){
-   return (await decodeRecordValuesCore(bucket,original,{keys:['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl']})).values;
+  async standardAggregate(key:'qualityMasterControl'|'iqcMasterControl'|'ipqcCMasterControl'|'ipqcABMasterControl'){
+   const ref=manifest.values[key];
+   return ref?read(bucket,ref):undefined;
   },
   async encode(ledger:string,fields:{calibrationApprovedDates?:unknown;calibrationUnavailable?:unknown}|null){
    if(consumed)throw Error('Calibration write already consumed');
