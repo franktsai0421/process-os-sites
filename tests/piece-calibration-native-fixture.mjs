@@ -12,7 +12,7 @@ export function pixel(red=77){
  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',Buffer.concat([word(1),word(1),Buffer.from([8,2,0,0,0])])),chunk('IDAT',deflateSync(Buffer.from([0,red,99,80]))),chunk('IEND',Buffer.alloc(0))]);
 }
 export const photoBytes=pixel();
-export async function setup(enabled='1',reset='1',{transfer=true,restartable=false,externalTarget=false,legacyMethods=false}={}){
+export async function setup(enabled='1',reset='1',{transfer=true,restartable=false,externalTarget=false,legacyMethods=false,sparePiece=false}={}){
  const secret=randomBytes(32).toString('hex'),password=randomBytes(24).toString('hex'),salt=randomBytes(24);
  const passwordHash='scrypt$32768$8$3$'+salt.toString('hex')+'$'+scryptSync(password,salt,64,{N:32768,r:8,p:3,maxmem:64*1024*1024}).toString('hex');
  const settings={restartable,syntheticBindings:{PROCESS_SESSION_SECRET:secret,PROCESS_IMPORT_ENABLED:'0',PIECE_CALIBRATION_ENABLED:enabled,PIECE_CALIBRATION_RESET_ENABLED:reset}};
@@ -26,7 +26,7 @@ export async function setup(enabled='1',reset='1',{transfer=true,restartable=fal
  try{
   const equipmentPhotos=new Map();
   const values={platformUsers:JSON.stringify(users),backupSettings:'{"enabled":false}'};
-  const seed=await require('../scripts/equipment-transfer-fixture.cjs').createTransferFixture({calibrated:true,externalTarget});
+  const seed=await require('../scripts/equipment-transfer-fixture.cjs').createTransferFixture({calibrated:true,externalTarget,sparePiece});
   try{
    const source=(await seed.core.readState()).values;
    for(const key of ['masterDataControl','processMasterData','routineEquipmentControl',...(transfer?['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl']:[])])values[key]=source[key];

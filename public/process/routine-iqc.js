@@ -1508,26 +1508,36 @@
     fqcReceiptView?.observer.disconnect();
     const state={root,checking:false,observer:null};
     const update=()=>{
-      // The whole-page FQC controller has its own protected editor and no module row.
-      if(root.hasAttribute?.('data-routine-page')&&(calibrationEnabled()||window.hasPermission?.('iqc.view'))){
-        const panel=root.querySelector('[data-routine-page-panel]');
-        if(panel&&!panel.querySelector('nav[data-routine-module-switch]')){
-          const nav=document.createElement('nav');
-          nav.className='rf-modules';nav.setAttribute('data-routine-module-switch','true');
-          nav.setAttribute('aria-label',t('例行檢查模組','Mô-đun kiểm tra định kỳ'));
-          const entry=document.createElement('button');
-          entry.type='button';
-          entry.setAttribute(root.id==='review-routine-fqc'?'data-review-module':'data-module','1');
-          entry.textContent='IQC';
-          if(window.hasPermission?.('iqc.view')&&!panel.querySelector(fqcModuleSwitch))nav.append(entry);
-          if(calibrationEnabled()&&!panel.querySelector('[data-module="3"],[data-review-module="3"]')){const calibration=entry.cloneNode(false);calibration.setAttribute(root.id==='review-routine-fqc'?'data-review-module':'data-module','3');calibration.textContent=t('檢具與測試設備校準','Hiệu chuẩn thiết bị');nav.append(calibration);}
-          if(nav.children.length)panel.prepend(nav);
+      const wholePage=root.hasAttribute?.('data-routine-page');
+      const canSwitch=!wholePage||window.hasPermission?.('iqc.view');
+      // Calibration can operate independently when the legacy FQC view is unavailable.
+      const panel=wholePage?root.querySelector('[data-routine-page-panel]'):calibrationEnabled()?root:null;
+      if(panel){
+        let fallback=panel.querySelector('nav[data-routine-iqc-fallback]');
+        const review=root.id==='review-routine-fqc';
+        const attr=review?'data-review-module':'data-module';
+        for(const [id,allowed,label] of [['1',wholePage&&canSwitch,'IQC'],['3',calibrationEnabled(),t('檢具與測試設備校準','Hiệu chuẩn thiết bị')]]){
+          const selector='['+attr+'="'+id+'"]';
+          const native=Array.from(panel.querySelectorAll(selector)).some(button=>!fallback?.contains(button));
+          const owned=fallback?.querySelector(selector);
+          if(!allowed||native){owned?.remove();continue;}
+          if(owned)continue;
+          if(!fallback){
+            fallback=document.createElement('nav');
+            fallback.className='rf-modules';
+            fallback.setAttribute('data-routine-iqc-fallback','');
+            fallback.setAttribute('aria-label',t('例行檢查模組','Mô-đun kiểm tra định kỳ'));
+            panel.prepend(fallback);
+          }
+          const button=document.createElement('button');
+          button.type='button';button.setAttribute(attr,id);button.textContent=label;
+          fallback.append(button);
         }
+        if(fallback&&!fallback.querySelector('['+attr+']'))fallback.remove();
       }
-      // The existing module button only switches views. Keep it available
-      // during receipt lookup while FQC's write controls remain disabled.
+      // Receipt lookup fences writes; an authorized view switch can remain available.
       const moduleSwitch=root.querySelector(fqcModuleSwitch);
-      if(moduleSwitch?.disabled&&mountedCurrent(workspace))moduleSwitch.disabled=false;
+      if(canSwitch&&moduleSwitch?.disabled&&mountedCurrent(workspace))moduleSwitch.disabled=false;
       if(root.querySelector('[data-rf-receipt-panel]')?.hasAttribute?.('data-rf-receipt-panel')){
         state.checking=false;
         return;
@@ -1739,7 +1749,10 @@
       const entry=event.target.closest(fqcModuleSwitch+',[data-module="3"],[data-review-module="3"]');
       if(!entry||entry.disabled||!fqcReceiptView?.root.contains(entry))return;
       event.preventDefault();event.stopImmediatePropagation();
-      switchModule(workspace,entry.matches(fqcModuleSwitch)?'iqc':'calibration');
+      const iqc=entry.matches(fqcModuleSwitch);
+      if(iqc&&fqcReceiptView.root.hasAttribute?.('data-routine-page')&&!window.hasPermission?.('iqc.view'))return;
+      if(!iqc&&!calibrationEnabled())return;
+      switchModule(workspace,iqc?'iqc':'calibration');
     },true);
     return wrapped;
   }

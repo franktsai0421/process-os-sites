@@ -219,8 +219,10 @@ export async function GET(request: Request) {
           itemCode: row.itemCode || (item ? itemNumber(item) : row.itemId),
           itemName: row.itemName || (item ? itemName(item) : '') };
       });
+    const blockedTargets=new Set(routine.calibrationUnavailable||[]);
+    const currentEquipment=routine.versions.find(row=>row.id===routine.activeVersionId&&row.status==='approved')?.equipment||[];
     return reply({ revision: state.revision, referenceSourceId:sourceId, source: effectiveEquipment(routine, sourceId) || null,
-      equipment: routine.versions.find(row => row.id === routine.activeVersionId && row.status === 'approved')?.equipment || [],
+      equipment: currentEquipment.map(row=>blockedTargets.has(row.id)?{...row,enabled:false}:row),
       modules: readableModules, pending: relatedPending });
   } catch (error) {
     return reply({ error: error instanceof Error ? error.message : '替換預覽載入失敗' }, 503);

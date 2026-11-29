@@ -356,6 +356,48 @@ async function canonicalOverlayEnvelope(raw:string){
  return original;
 }
 
+// Calibration changes its ledger and two derived top-level equipment fields.
+// Its owned writer cannot replace an equipment version, another module, or an allocation index.
+export async function preparePieceCalibrationRecords(bucket:Bucket,row:{revision:number;values:string}){
+ const original=await canonicalOverlayEnvelope(row.values);
+ if(!original)return null;
+ const manifest=original.__processRecords,masterKey='routineEquipmentControl',ledgerKey='pieceCalibrationLedger';
+ // Older records without an equipment index keep their existing full-writer behavior.
+ if(!manifest.values[masterKey]||!manifest.allocations?.[masterKey])return null;
+ const selected=await decodeRecordValuesCore(bucket,original,{keys:[...identityReadKeys,'processAccessControl',masterKey,ledgerKey]});
+ let consumed=false;
+ return {
+  state:{revision:row.revision,values:selected.values},
+  async standardValues(){
+   return (await decodeRecordValuesCore(bucket,original,{keys:['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl']})).values;
+  },
+  async encode(ledger:string,fields:{calibrationApprovedDates?:unknown;calibrationUnavailable?:unknown}|null){
+   if(consumed)throw Error('Calibration write already consumed');
+   consumed=true;
+   const replacements:Record<string,Ref>={};
+   if(fields){
+    // Verify the existing index as the full writer does; date and eligibility fields do not allocate IDs.
+    checkedAllocation(JSON.parse(await read(bucket,manifest.allocations![masterKey])));
+    const source=JSON.parse(await read(bucket,manifest.values[masterKey]));
+    for(const key of ['calibrationApprovedDates','calibrationUnavailable'] as const){
+     if(fields[key]===undefined)delete source[key];else source[key]=fields[key];
+    }
+    const raw=JSON.stringify(source),sha256=await hash(raw),key=prefix+sha256+'.json';
+    if(sha256!==manifest.values[masterKey].sha256){
+     const reference={key,sha256};
+     const existing=await bucket.get(key);
+     if(existing){if(await existing.text()!==raw)throw Error('Immutable record corrupt');}
+     else await bucket.put(key,raw,{httpMetadata:{contentType:'application/json'}});
+     replacements[masterKey]=reference;
+    }
+   }
+   const encoded:Envelope=JSON.parse(await encodeRecordValuesCore(bucket,{[ledgerKey]:ledger},selected.recordStorage));
+   replacements[ledgerKey]=encoded.__processRecords.values[ledgerKey];
+   return JSON.stringify({...original,__processRecords:{...manifest,values:{...manifest.values,...replacements}}});
+  }
+ };
+}
+
 async function prepareRoutineStart(bucket:Bucket,raw:string,key:'routineIqcControl'|'routineFqcControl',options:RecordRead,calendarGeneration=false){
  const original=await canonicalOverlayEnvelope(raw);
  if(!original)return null;

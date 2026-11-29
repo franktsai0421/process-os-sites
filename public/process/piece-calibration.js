@@ -391,6 +391,7 @@ async function sync(){const seq=++gen;const next=await api();if(seq!==gen||!cont
 let resetPreview=null,resetFocus=null;
 const resetIssue=code=>({
  EMPTY:t('沒有可重設的校準輪次。','Không có đợt hiệu chuẩn để đặt lại.'),
+ RESET_CHECKPOINT_UNVERIFIED:t('無法完整驗證本次重設的復原資料。請保留現有紀錄並聯絡管理者。','Không thể xác minh đầy đủ bản khôi phục cho lần đặt lại này. Hãy giữ nguyên hồ sơ và liên hệ quản trị viên.'),
  NEWER_ROUND:t('此計畫不是所有參與設備的最新一輪。請先處理較新的計畫。','Đây không phải đợt mới nhất của mọi thiết bị. Hãy đặt lại kế hoạch mới hơn trước.'),
  DATE_AMENDMENT_PENDING:t('設備已有日期變更待審，請先處理，未重設任何資料。','Thiết bị có thay đổi ngày chờ duyệt. Hãy xử lý trước. Chưa đặt lại dữ liệu.'),
  BASELINE_UNVERIFIED:t('無法核對原有日期或報廢來源，未重設任何資料。','Không xác minh được ngày ban đầu hoặc hồ sơ thanh lý. Không có dữ liệu nào bị đặt lại.'),
@@ -422,7 +423,7 @@ async function confirmReset(button){
   await sync();tell(t('校準資料已重設，設備仍保留。','Đã đặt lại dữ liệu hiệu chuẩn và giữ nguyên thiết bị.'));
  }catch(e){
   const target=get('[data-reset-feedback]');if(target)target.textContent=resetIssue(e.message);else tell(resetIssue(e.message));
-  if(e.message==='REVISION'||e.message==='CONFIRM'||e.message==='BASELINE_UNVERIFIED'){button.disabled=true;return;}
+  if(e.message==='REVISION'||e.message==='CONFIRM'||e.message==='BASELINE_UNVERIFIED'||e.message==='RESET_CHECKPOINT_UNVERIFIED'){button.disabled=true;return;}
   button.disabled=false;
  }finally{busy=false;}
 }
