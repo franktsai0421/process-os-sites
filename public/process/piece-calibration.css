@@ -44,13 +44,14 @@
 .piece-cal .cal-feedback button{margin-inline-start:.6rem}
 @media(max-width:640px){.piece-cal .cal-confirm button,.piece-cal [data-doc] button,.piece-cal .cal-piece-summary summary{min-height:44px}.piece-cal .cal-confirm button{flex:1 1 auto}.piece-cal .cal-feedback button{display:block;margin:.4rem 0 0}.piece-cal [data-doc]{min-width:0}}
 
-.piece-cal [data-doc]>.rf-actions>:is([data-act=save],[data-act=discard],.cal-submit){align-self:flex-start}
+.piece-cal .cal-draft-actions{display:grid;flex:1 1 100%;min-width:0;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.55rem;align-items:start}
+@media(max-width:640px){.piece-cal .cal-draft-actions{grid-auto-flow:row;grid-template-columns:minmax(0,1fr)}}
 .piece-cal .cal-submit{display:grid;gap:.3rem;max-inline-size:100%}
 .piece-cal .cal-submit small,.piece-cal [data-new-photos]{display:block;color:#435b66;overflow-wrap:anywhere}
 .piece-cal .cal-draft-notice:not(:empty){margin:.6rem 0;padding:.6rem .8rem;background:#eef6f7;color:#183e48;border-inline-start:3px solid #67949a}
 .piece-cal [data-doc] fieldset,.piece-cal [data-doc] fieldset label{min-inline-size:0;max-inline-size:100%;box-sizing:border-box}
 .piece-cal [data-doc] :is(input[type=date],input[type=datetime-local],input[type=file]){min-inline-size:0;max-inline-size:100%;inline-size:100%;box-sizing:border-box}
-@media(max-width:640px){.piece-cal [data-doc] fieldset{display:grid;grid-template-columns:minmax(0,1fr);inline-size:100%}.piece-cal [data-doc] fieldset label,.piece-cal [data-doc]>.rf-actions>label{inline-size:100%}.piece-cal .cal-submit{flex:1 1 100%}.piece-cal .cal-submit button{inline-size:100%}}
+@media(max-width:640px){.piece-cal [data-doc] fieldset{display:grid;grid-template-columns:minmax(0,1fr);inline-size:100%}.piece-cal [data-doc] fieldset label,.piece-cal [data-doc]>.rf-actions>label{inline-size:100%}.piece-cal .cal-submit button{inline-size:100%}}
 .piece-cal .cal-record-label{flex-basis:100%;min-width:0;color:#75451c;overflow-wrap:anywhere}
 
 /* Actionable stages at the left, read-only outcomes at the right. */
