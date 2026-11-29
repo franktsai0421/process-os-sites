@@ -574,17 +574,34 @@ filters=get('form');results=get('[data-results]');documents=get('[data-docs]');s
 paintStage();
 const photoDialog=get('[data-photo-dialog]');
 const photoContent=photoDialog.querySelector('[data-photo-content]');
-photoDialog.addEventListener('close',()=>{if(!photoDialog.open)photoContent.replaceChildren();});
-function viewPhoto(link){
- const label=link.textContent.trim(),image=new Image(),status=photoDialog.querySelector('[role=status]');
+let photoRequest=null,photoObjectURL=null;
+function releasePhoto(){
+ photoRequest?.abort();photoRequest=null;photoContent.replaceChildren();
+ if(photoObjectURL){URL.revokeObjectURL(photoObjectURL);photoObjectURL=null;}
+}
+photoDialog.addEventListener('close',()=>{if(!photoDialog.open)releasePhoto();});
+async function viewPhoto(link){
+ releasePhoto();
+ const request=new AbortController();photoRequest=request;
+ const label=link.textContent.trim(),status=photoDialog.querySelector('[role=status]');
  photoDialog.querySelector('h3').textContent=label;
  photoDialog.querySelector('[data-close-photo]').textContent=t('關閉','Đóng');
  status.textContent=t('正在載入照片…','Đang tải ảnh…');
- image.alt=label;image.hidden=true;
- image.onload=()=>{if(image.parentElement===photoContent){image.hidden=false;status.textContent='';}};
- image.onerror=()=>{if(image.parentElement===photoContent)status.textContent=t('目前無法開啟這張照片。請關閉後重新整理紀錄。','Hiện không thể mở ảnh này. Hãy đóng và tải lại hồ sơ.');};
- photoContent.replaceChildren(image);
- link.focus({preventScroll:true});photoDialog.showModal();image.src=link.href;
+ link.focus({preventScroll:true});photoDialog.showModal();
+ try{
+   // Recheck access on every open, including when the browser already decoded this image.
+   const response=await fetch(link.href,{cache:'no-store',signal:request.signal});
+   if(!response.ok)throw Error('UNAVAILABLE');
+   const blob=await response.blob();
+   if(request.signal.aborted||!photoDialog.open)return;
+   const image=new Image();image.alt=label;photoObjectURL=URL.createObjectURL(blob);image.src=photoObjectURL;
+   await image.decode();
+   if(request.signal.aborted||!photoDialog.open)return;
+   photoContent.replaceChildren(image);status.textContent='';
+ }catch{
+   if(request.signal.aborted||!photoDialog.open)return;
+   releasePhoto();status.textContent=t('目前無法開啟這張照片。請關閉後重新整理紀錄。','Hiện không thể mở ảnh này. Hãy đóng và tải lại hồ sơ.');
+ }
 }
 const recordDialog=get('[data-piece-dialog]');
 recordDialog.addEventListener('close',()=>{const trigger=recordButton?.isConnected?recordButton:[...pane.querySelectorAll('[data-piece-record]')].find(b=>b.dataset.pieceRecord===recordPiece?.id);recordPiece=null;cycles=[];trigger?.focus({preventScroll:true});recordButton=null;});

@@ -92,7 +92,8 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
  const f=await setup('1','1',{transfer:false});let browser;
  try{
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
-  const page=await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
+  const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'});
+  const page=await context.newPage();
   page.setDefaultTimeout(10000);page.on('dialog',dialog=>dialog.accept());
   const origin=f.url.origin,base=origin+'/process/index.html?system=quality&';
   const main=base+'view=quality-inspections&rfModule=calibration',review=base+'view=approval&approvalTab=routine&rfModule=calibration';
@@ -193,14 +194,17 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   assert.equal(await viewer.locator('img').evaluate(img=>img.naturalWidth),1);
   await page.keyboard.press('Escape');
   assert(await link.evaluate(el=>el===document.activeElement));
-  const stale=await page.context().newPage();
+  const stale=await context.newPage();
   await stale.goto(main);await stale.locator('[data-piece-record="source"]').click();
+  const staleLink=stale.locator('a.cal-evidence').first();
+  await staleLink.click();await stale.locator('[data-photo-dialog][open] img').waitFor();
+  await stale.locator('[data-close-photo]').click();
   const resetButton=history.locator('[data-reset-plan]');await resetButton.click();
   const box=page.locator('[data-reset-dialog]');await box.locator('[data-reset-confirm]').waitFor();
   assert.equal(await box.locator('h4 + ul li').count(),2);
   await act('[data-reset-confirm]','reset');
   assert.equal((await f.state()).docs.length,0);
-  await stale.locator('a.cal-evidence').first().click();
+  await staleLink.click();
   const unavailable=stale.locator('[data-photo-dialog][open] [role=status]');
   await unavailable.filter({hasText:language==='zh'?'目前無法開啟':'Hiện không thể mở'}).waitFor();
   await stale.close();
