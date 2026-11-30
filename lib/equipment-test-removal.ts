@@ -14,7 +14,14 @@ import {
   standardKeys,
 } from './piece-calibration-master';
 import { readLedger } from './piece-calibration.mjs';
+import { maximumJsonBytes } from './snapshot-redaction.mjs';
+import { importNamespace, manifestLimit } from './snapshot-hosted-transfer.mjs';
+import {
+  verifiedResetPredecessor,
+  verifyResetArchiveMedia,
+} from './piece-calibration-checkpoint.mjs';
 
+const resetPurpose = 'remove-reset-verified-test-fixture-v1';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const sha = /^[0-9a-f]{64}$/;
 const digest = (s: string | Uint8Array) =>
@@ -34,6 +41,7 @@ type Grant = {
   creationSaveOperationId: string;
   creationRowSha256: string;
   ledgerSha256: string;
+  resetCheckpoints?: string[];
 };
 
 // Set only by the TEST environment owner after verifying the original fixture creation.
@@ -53,7 +61,15 @@ export function testRemovalGrant(request: Request): Grant | null {
   try {
     const g = JSON.parse(raw) as Grant;
     if (
-      g.purpose !== 'remove-verified-test-fixture-v1' ||
+      !(g.purpose === 'remove-verified-test-fixture-v1'
+        ? !Object.hasOwn(g, 'resetCheckpoints')
+        : g.purpose === resetPurpose &&
+          Array.isArray(g.resetCheckpoints) &&
+          g.resetCheckpoints.length > 0 &&
+          g.resetCheckpoints.every(
+            (h) => typeof h === 'string' && sha.test(h),
+          ) &&
+          new Set(g.resetCheckpoints).size === g.resetCheckpoints.length) ||
       g.projectId !== RESET_PROJECT ||
       g.origin !== RESET_ORIGIN ||
       !/^[a-f0-9]{40}$/.test(g.programCommit) ||
@@ -80,7 +96,11 @@ export function testRemovalGrant(request: Request): Grant | null {
 
 export function fixtureRemovalFence(g: Grant) {
   return {
-    predicate: `EXISTS (${resetDbProofSQL}) AND unixepoch('now') < ?`,
+    predicate:
+      `EXISTS (${resetDbProofSQL}) AND unixepoch('now') < ?` +
+      (g.purpose === resetPurpose
+        ? " AND EXISTS (SELECT 1 FROM process_snapshot_activations WHERE transfer_id=? AND phase='active')"
+        : ''),
     params: [
       g.dbTarget,
       g.transferId,
@@ -88,6 +108,7 @@ export function fixtureRemovalFence(g: Grant) {
       g.ownerId,
       g.bootstrapAttemptId,
       Math.floor(Date.parse(g.expiresAt) / 1000),
+      ...(g.purpose === resetPurpose ? [g.transferId] : []),
     ],
   };
 }
@@ -114,6 +135,87 @@ export async function fixtureRemovalActor(
         .first<{ ok: number }>()
     )?.ok === 1
   );
+}
+
+// Use the shared-state revision actually installed at activation. A copied Reset
+// receipt can be valid in its source database and still predate this generation.
+async function importBoundary(g: Grant) {
+  const transfer = await env.DB.prepare(
+    `
+    SELECT t.created_at,t.manifest_key,t.manifest_sha,r.bytes,r.sha256
+    FROM process_snapshot_transfers t
+    JOIN process_snapshot_activations a ON a.transfer_id=t.id AND a.phase='active'
+    JOIN process_owner_bootstrap b ON b.id=1 AND b.manifest_sha=t.manifest_sha AND b.attempt_id=?
+    JOIN process_snapshot_resource_audits r ON r.transfer_id=t.id AND r.resource='db/shared_state'
+    WHERE t.id=? AND t.target=? AND t.phase='integrity-verified'`,
+  )
+    .bind(g.bootstrapAttemptId, g.transferId, g.dbTarget)
+    .first<{
+      created_at: number;
+      manifest_key: string;
+      manifest_sha: string;
+      bytes: number;
+      sha256: string;
+    }>();
+  if (
+    !transfer ||
+    !Number.isSafeInteger(transfer.created_at) ||
+    transfer.created_at <= 0 ||
+    !Number.isSafeInteger(transfer.bytes) ||
+    transfer.bytes < 1 ||
+    transfer.bytes > maximumJsonBytes
+  )
+    return null;
+  const prefix = importNamespace + g.transferId + '/';
+  if (transfer.manifest_key !== prefix + 'manifest.json') return null;
+  const readPinned = async (key: string, hash: string, max: number) => {
+    const obj = await env.STATE_ARCHIVE.get(key);
+    if (!obj || obj.size > max) return null;
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    return digest(bytes) === hash ? bytes : null;
+  };
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const manifest = await readPinned(
+    transfer.manifest_key,
+    transfer.manifest_sha,
+    manifestLimit,
+  );
+  if (!manifest) return null;
+  const source = JSON.parse(decoder.decode(manifest));
+  const raw = new Uint8Array(transfer.bytes);
+  let offset = 0;
+  for (const c of source.chunks) {
+    if (c.resource !== 'db/shared_state') continue;
+    if (
+      !/^c[0-9]+$/.test(c.id) ||
+      c.offset !== offset ||
+      c.totalBytes !== raw.length ||
+      !Number.isSafeInteger(c.bytes) ||
+      c.bytes < 1 ||
+      c.bytes > raw.length - offset
+    )
+      return null;
+    const bytes = await readPinned(
+      prefix + 'chunks/' + c.id,
+      c.sha256,
+      c.bytes,
+    );
+    if (!bytes || bytes.length !== c.bytes) return null;
+    raw.set(bytes, offset);
+    offset += bytes.length;
+  }
+  if (offset !== raw.length || digest(raw) !== transfer.sha256) return null;
+  const rows = JSON.parse(decoder.decode(raw));
+  if (
+    !Array.isArray(rows) ||
+    rows.length !== 1 ||
+    rows[0].id !== 1 ||
+    !Number.isSafeInteger(rows[0].revision) ||
+    rows[0].revision < 0 ||
+    rows[0].revision !== source.source?.revision
+  )
+    return null;
+  return { revision: rows[0].revision, at: transfer.created_at };
 }
 
 // Full decoded immutable records only. A UUID anywhere in a standard or transfer
@@ -234,11 +336,44 @@ export async function verifyFixtureRemoval(
     JSON.stringify(ledger).includes(id)
   )
     return false;
+  const resetPins = g.resetCheckpoints;
+  const remaining = new Set(resetPins);
+  let predecessor = ledger;
+  let nextRevision = state.revision;
+  const boundary = resetPins && (await importBoundary(g));
+  const created = Date.parse(firstSave.at);
+  const approved = Date.parse(birth.result?.at || '');
+  if (
+    resetPins &&
+    (!boundary ||
+      !(created > boundary.at && approved >= created) ||
+      Object.keys(ledger).some(
+        (key) =>
+          ![
+            'schema',
+            'plans',
+            'docs',
+            'retired',
+            'audit',
+            'revokedPhotos',
+          ].includes(key),
+      ) ||
+      ledger.plans.length ||
+      ledger.docs.length ||
+      ledger.retired.length ||
+      ledger.audit.at(-1)?.scope !== 'all')
+  )
+    return false;
   // Walk evicted audit entries too. Missing recovery evidence blocks admission.
-  const audits = [...ledger.audit],
+  const audits = resetPins ? [...ledger.audit].reverse() : [...ledger.audit],
     seen = new Set<string>();
   for (let i = 0; i < audits.length; i++) {
     const a = audits[i];
+    if (
+      resetPins &&
+      (a.action !== 'calibration-reset' || seen.has(a.checkpoint))
+    )
+      return false;
     if (
       a.action !== 'calibration-reset' &&
       a.action !== 'calibration-reset-recovered'
@@ -261,14 +396,86 @@ export async function verifyFixtureRemoval(
       point.intent !== a.intentDigest ||
       !Array.isArray(point.ids) ||
       !Array.isArray(point.delta?.evictedAudit) ||
-      !['plans', 'docs', 'retired'].every((k) =>
-        Array.isArray(point.delta[k]),
-      ) ||
-      JSON.stringify(point.ids).includes(id) ||
-      JSON.stringify(point.delta).includes(id)
+      !['plans', 'docs', 'retired'].every((k) => Array.isArray(point.delta[k]))
     )
       return false;
+    const mentioned =
+      JSON.stringify(point.ids).includes(id) ||
+      JSON.stringify(point.delta).includes(id);
+    if (resetPins) {
+      if (point.delta.evictedAudit.length) return false;
+      // Earlier, unrelated receipts are still scanned for any unlisted use.
+      // Reconstruct the consecutive tail up to the oldest enumerated Reset.
+      if (remaining.size) {
+        if (
+          !boundary ||
+          !Number.isSafeInteger(a.baseRevision) ||
+          a.baseRevision < boundary.revision ||
+          a.resultRevision !== a.baseRevision + 1 ||
+          a.resultRevision > nextRevision ||
+          typeof a.actorId !== 'string' ||
+          !a.actorId ||
+          !(a.scope === 'all'
+            ? a.planId === null
+            : a.scope === 'round' &&
+              point.delta.plans.length === 1 &&
+              point.delta.plans[0][1].id === a.planId) ||
+          a.counts?.plans !== point.delta.plans.length ||
+          a.counts?.documents !== point.delta.docs.length ||
+          !(Date.parse(a.at) >= approved) ||
+          a.counts?.pending !== 0 ||
+          point.delta.docs.some(
+            ([, d]: [number, { status: string; flow: number; kind: string }]) =>
+              d.flow !== 2 ||
+              ![
+                'plan',
+                'initial',
+                'retest',
+                'failure',
+                'retestRequest',
+                'scrapRequest',
+              ].includes(d.kind) ||
+              !['draft', 'approved', 'discarded', 'resolved'].includes(
+                d.status,
+              ),
+          ) ||
+          predecessor.audit.at(-1)?.checkpoint !== a.checkpoint
+        )
+          return false;
+        try {
+          if (remaining.has(a.checkpoint))
+            await verifyResetArchiveMedia(env.STATE_ARCHIVE, point);
+          predecessor = await verifiedResetPredecessor(
+            point,
+            predecessor,
+            a.checkpoint,
+          );
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message === 'RESET_CHECKPOINT_UNVERIFIED'
+          )
+            return false;
+          throw error;
+        }
+        nextRevision = a.baseRevision;
+      }
+      if (
+        mentioned &&
+        (!remaining.delete(a.checkpoint) ||
+          !point.ids.includes(id) ||
+          !point.delta.plans.some(
+            ([, p]: [number, { pieces: { id: string }[] }]) =>
+              p.pieces.some((row) => row.id === id),
+          ) ||
+          !point.delta.docs.some(
+            ([, d]: [number, { ids: string[]; kind: string }]) =>
+              d.kind === 'plan' && d.ids.includes(id),
+          ))
+      )
+        return false;
+    } else if (mentioned) return false;
     audits.push(...point.delta.evictedAudit);
   }
-  return Date.now() < Date.parse(g.expiresAt);
+  return !remaining.size && Date.now() < Date.parse(g.expiresAt);
 }

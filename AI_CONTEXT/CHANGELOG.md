@@ -1,6 +1,6 @@
 ## 2026-11-30 · TEST 檢具主檔單件清理
 
-新增預設關閉的逐件 TEST 授權。原始建立與核准證據、停用狀態、標準及校準歷史通過後，可循設備版本流程移出現行清單。核准保留歷史及 ID，最終寫入核對資料修訂與 TEST D1。詳見 [規則](../docs/specs/current/QUALITY_EQUIPMENT.md) 與 [驗收](../docs/acceptance/equipment-test-fixture-removal.md)。
+新增預設關閉的逐件 TEST 授權。原始建立與核准證據、停用狀態、標準及校準歷史通過後，可循設備版本流程移出現行清單。曾校準的測試分件可使用獨立授權逐件列舉已完成 Reset 的檢查點，核對匯入世代及帳本前後校驗值。核准保留歷史及 ID，最終寫入核對資料修訂與 TEST D1。詳見 [規則](../docs/specs/current/QUALITY_EQUIPMENT.md) 與 [驗收](../docs/acceptance/equipment-test-fixture-removal.md)。
 
 ## 例行 FQC 每項每期排程
 

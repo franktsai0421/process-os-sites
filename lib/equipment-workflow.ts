@@ -9,7 +9,7 @@ import {applyDraftCommand,DraftConflict,cloneDraft,stableDraftJSON,type SharedDr
 import {openedVersion,effectiveVersion,type NumericVersion,type WorkflowAdapter} from './versioned-shared-workflow';
 import {isImmutableRecordBody,prepareEquipmentWrite} from './state-records';
 export type EquipmentSnapshot={equipment:Equipment[];groups:EquipmentGroup[];categories:EquipmentCategory[];subcategories:EquipmentSubcategory[];issues:(EquipmentIssue&{id:string})[]};
-export type EquipmentSharedControl=Omit<EquipmentControl,'versions'>&{versions:(EquipmentVersion&NumericVersion<EquipmentSnapshot>)[];workflow?:SharedDraft<EquipmentSnapshot>;reservedCategoryCodes?:string[];fixtureRemovals?:Record<string,{caseId:string;creationCaseId:string;programCommit:string}>};
+export type EquipmentSharedControl=Omit<EquipmentControl,'versions'>&{versions:(EquipmentVersion&NumericVersion<EquipmentSnapshot>)[];workflow?:SharedDraft<EquipmentSnapshot>;reservedCategoryCodes?:string[];fixtureRemovals?:Record<string,{caseId:string;creationCaseId:string;programCommit:string;resetCheckpoints?:string[];ledgerSha256?:string}>};
 const empty=():EquipmentSnapshot=>({equipment:[],groups:[],categories:[],subcategories:[],issues:[]});
 export function parseEquipmentWorkflow(raw?:string,prepared?:unknown):EquipmentSharedControl{
  const control=(prepared||(raw===undefined?emptyEquipmentControl():JSON.parse(raw))) as EquipmentSharedControl;
@@ -140,7 +140,7 @@ export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<Eq
      if(command.action==='approve'&&grant&&command.caseId&&(context as RemovalContext).removableFixture===grant.pieceId&&
         !result.state.active.content.equipment.some(row=>row.id===grant.pieceId)){
        control.fixtureRemovals={...control.fixtureRemovals,[grant.pieceId]:{caseId:command.caseId,creationCaseId:grant.creationCaseId,
-         programCommit:grant.programCommit}};
+         programCommit:grant.programCommit,...(grant.resetCheckpoints?{resetCheckpoints:[...grant.resetCheckpoints],ledgerSha256:grant.ledgerSha256}:{})}};
      }
      return result;
    }

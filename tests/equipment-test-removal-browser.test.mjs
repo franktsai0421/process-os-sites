@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import isolatedSite from '../scripts/routine-reset-authority-fixture.cjs';
-import { setup } from './piece-calibration-native-fixture.mjs';
+import { photoBytes, setup } from './piece-calibration-native-fixture.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 const api = '/api/routine-equipment/workflow?caseMetadata=1';
 async function scenario(f, usedBeforeReset = false) {
+  const mixed = usedBeforeReset === 'mixed';
   const read = async () => (await f.json(api, 'frank')).control;
   const post = async (body) => {
     const r = await f.request(api, 'frank', 'POST', body, {
@@ -74,6 +75,11 @@ async function scenario(f, usedBeforeReset = false) {
   });
   await begin();
   const piece = randomUUID();
+  const pieces = mixed
+    ? [piece, ...Array.from({ length: 4 }, () => randomUUID())]
+    : [piece];
+  const production = randomUUID();
+  const catalogIds = mixed ? [...pieces, production] : pieces;
   const row = {
     id: piece,
     assetCode: 'SYN-ONLY',
@@ -88,7 +94,18 @@ async function scenario(f, usedBeforeReset = false) {
     expiresAt: '2026-06-15',
   };
   await run('apply', {
-    patches: [{ op: 'insert', path: ['equipment'], value: row }],
+    patches: catalogIds.map((id, i) => ({
+      op: 'insert',
+      path: ['equipment'],
+      value: {
+        ...row,
+        id,
+        assetCode: i ? 'SYN-ONLY-' + i : row.assetCode,
+        ...(id === production
+          ? { groupId: 'group', name: 'Ordinary catalog equipment' }
+          : {}),
+      },
+    })),
     guards: [],
   });
   const leafSave = await run('save');
@@ -111,11 +128,96 @@ async function scenario(f, usedBeforeReset = false) {
   await run('approve', { caseId: birthId, selfReviewConfirmed: true });
   const birth = (await read()).versions.find((v) => v.id === birthId);
   // Mirror the TEST chronology: approve creation, run and reset a plan, then approve disabling the piece.
-  await f.send('operator', {
-    action: 'newPlan',
-    ids: [usedBeforeReset ? piece : 'target'],
-  });
+  if (mixed) {
+    const ids = [...pieces.slice(0, 4), production, 'target'];
+    const photo = await f.request(
+      '/api/piece-calibration/photo',
+      'operator',
+      'PUT',
+      photoBytes,
+      { 'content-type': 'image/png' },
+    );
+    assert.equal(photo.status, 200);
+    const photos = [(await photo.json()).id];
+    const approve = async (doc) => {
+      await f.send('operator', { action: 'submit', doc });
+      await f.send('reviewer', { action: 'approve', doc });
+    };
+    const { doc } = await f.send('operator', { action: 'newPlan', ids });
+    const date = '2026-09-15';
+    await f.send('operator', { action: 'save', doc, start: date, end: date });
+    await approve(doc);
+    const report = (await f.state()).docs.find((d) => d.kind === 'initial').id;
+    await f.send('operator', {
+      action: 'save',
+      doc: report,
+      rows: ids.map((id) => ({
+        id,
+        date,
+        outcome: pieces.includes(id) ? 'fail' : 'pass',
+        photos,
+      })),
+    });
+    await approve(report);
+    const openDoc = async (id, kind) =>
+      (await f.state()).docs.findLast(
+        (d) => d.kind === kind && d.ids.includes(id) && d.status === 'draft',
+      ).id;
+    // Four failed initial results and five retests produce 17 documents in this shared plan.
+    for (const id of [...pieces.slice(0, 4), piece]) {
+      const failure = await openDoc(id, 'failure');
+      await f.send('operator', {
+        action: 'branch',
+        doc: failure,
+        kind: 'retestRequest',
+      });
+      const request = await openDoc(id, 'retestRequest');
+      await f.send('operator', {
+        action: 'save',
+        doc: request,
+        scheduled: date + 'T08:00',
+      });
+      await approve(request);
+      const retest = await openDoc(id, 'retest');
+      const earlier = (await f.state()).docs.some(
+        (d) =>
+          d.kind === 'retest' && d.status === 'approved' && d.ids.includes(id),
+      );
+      await f.send('operator', {
+        action: 'save',
+        doc: retest,
+        rows: [
+          {
+            id,
+            date,
+            outcome: id === piece && !earlier ? 'fail' : 'pass',
+            photos,
+          },
+        ],
+      });
+      await approve(retest);
+    }
+    const later = await f.send('operator', { action: 'newPlan', ids: [piece] });
+    const planId = (await f.state()).docs.find((d) => d.id === later.doc).plan;
+    const scoped = await f.send('frank', { action: 'resetPreview', planId });
+    await f.send('frank', {
+      action: 'reset',
+      planId,
+      confirm: 'RESET round',
+      token: scoped.token,
+      revision: scoped.revision,
+    });
+  } else
+    await f.send('operator', {
+      action: 'newPlan',
+      ids: [usedBeforeReset ? piece : 'target'],
+    });
   const preview = await f.send('frank', { action: 'resetPreview', id: null });
+  if (mixed) {
+    assert.equal(preview.counts.documents, 17);
+    assert.equal(preview.counts.pending, 0);
+    assert.equal(preview.pieces.length, 6);
+  }
   await f.send('frank', {
     action: 'reset',
     id: null,
@@ -124,10 +226,16 @@ async function scenario(f, usedBeforeReset = false) {
     token: preview.token,
   });
   await begin();
-  const enabledPath = ['equipment', { id: piece }, 'enabled'];
   await run('apply', {
-    patches: [{ op: 'set', path: enabledPath, value: false }],
-    guards: [{ path: enabledPath, value: true }],
+    patches: catalogIds.map((id) => ({
+      op: 'set',
+      path: ['equipment', { id }, 'enabled'],
+      value: false,
+    })),
+    guards: catalogIds.map((id) => ({
+      path: ['equipment', { id }, 'enabled'],
+      value: true,
+    })),
   });
   const disable = await run('save');
   const request = await run('submit', {
@@ -208,6 +316,53 @@ async function scenario(f, usedBeforeReset = false) {
       2,
     )
     .run();
+  const modelImport = async (revision) => {
+    const bucket = await f.mf.getR2Bucket('STATE_ARCHIVE');
+    // Model the sealed import inventory and resource of a previously activated local D1.
+    const bytes = JSON.stringify([
+      { id: 1, revision, values: '{}', updated_at: '2025-01-01T00:00:00Z' },
+    ]);
+    const sha = (s) => createHash('sha256').update(s).digest('hex');
+    const prefix = 'process-import/v1/synthetic-x/';
+    const manifest = JSON.stringify({
+      source: { revision },
+      chunks: [
+        {
+          id: 'c0',
+          resource: 'db/shared_state',
+          offset: 0,
+          bytes: bytes.length,
+          totalBytes: bytes.length,
+          sha256: sha(bytes),
+        },
+      ],
+    });
+    await bucket.put(prefix + 'manifest.json', manifest);
+    await bucket.put(prefix + 'chunks/c0', bytes);
+    await f.db
+      .prepare(
+        'UPDATE process_snapshot_transfers SET manifest_key=?,manifest_sha=? WHERE id=?',
+      )
+      .bind(prefix + 'manifest.json', sha(manifest), 'synthetic-x')
+      .run();
+    await f.db
+      .prepare('UPDATE process_owner_bootstrap SET manifest_sha=? WHERE id=1')
+      .bind(sha(manifest))
+      .run();
+    await f.db
+      .prepare(
+        "INSERT OR IGNORE INTO process_snapshot_activations VALUES(?, 'active',1,1,1,1,?)",
+      )
+      .bind('synthetic-x', 'a'.repeat(64))
+      .run();
+    await f.db
+      .prepare(
+        "INSERT OR REPLACE INTO process_snapshot_resource_audits (transfer_id,resource,ordinal,bytes,sha256,refs,copy_version) VALUES(?,'db/shared_state',0,?,?,'[]',0)",
+      )
+      .bind('synthetic-x', bytes.length, sha(bytes))
+      .run();
+  };
+  if (mixed) await modelImport(1);
   const grant = {
     purpose: 'remove-verified-test-fixture-v1',
     projectId: project,
@@ -249,7 +404,32 @@ async function scenario(f, usedBeforeReset = false) {
       .testFixtureRemoval,
     piece,
   );
-  return { read, dispatch, piece, grant };
+  const grants = pieces.map((id, i) => ({
+    ...grant,
+    pieceId: id,
+    creationRowSha256: hash(birth.equipment.find((e) => e.id === id)),
+    ...(mixed && i < 4
+      ? {
+          purpose: 'remove-reset-verified-test-fixture-v1',
+          resetCheckpoints: ledger.audit
+            .slice(i === 0 ? 0 : -1)
+            .map((e) => e.checkpoint),
+        }
+      : {}),
+  }));
+  return {
+    modelImport,
+    birth,
+    read,
+    dispatch,
+    piece,
+    grant,
+    grants,
+    begin,
+    ledger,
+    production,
+    hash,
+  };
 }
 
 // Introduce one competing write in isolated D1; preserve the canonical record
@@ -408,7 +588,14 @@ async function checkApprovalGuards(f, read, dispatch, piece) {
   assert.equal((await read()).workflow.pendingId, flow.pendingId);
 }
 
-test('approved TEST fixture removal through the catalog and explicit review', async () => {
+for (const mode of [false, 'mixed']) {
+  test(
+    'approved TEST fixture removal through the catalog and explicit review / ' +
+      (mode || 'unused'),
+    () => exerciseRemoval(mode),
+  );
+}
+async function exerciseRemoval(mode) {
   const f = await setup('1', '1', {
     transfer: true,
     sparePiece: true,
@@ -416,8 +603,162 @@ test('approved TEST fixture removal through the catalog and explicit review', as
   });
   let browser, page;
   try {
-    const { read, dispatch, piece } = await scenario(f),
-      origin = f.url.origin,
+    const {
+      read,
+      dispatch,
+      piece,
+      grants,
+      begin,
+      production,
+      hash,
+      modelImport,
+      birth,
+      ledger,
+    } = await scenario(f, mode);
+    if (mode === 'mixed') {
+      const activate = (g) =>
+        f.restart({ PROCESS_EQUIPMENT_TEST_REMOVAL: JSON.stringify(g) });
+      const probe = async (id) => {
+        const r = await dispatch('/api/routine-equipment?fixtureRemoval=' + id);
+        return r.ok && (await r.json()).eligible;
+      };
+      const g = grants[0];
+      for (const invalid of [
+        { ...g, resetCheckpoints: g.resetCheckpoints.slice(-1) },
+        { ...g, resetCheckpoints: [...g.resetCheckpoints, '0'.repeat(64)] },
+        { ...g, creationRowSha256: '0'.repeat(64) },
+        { ...g, creationCaseId: randomUUID() },
+      ]) {
+        await activate(invalid);
+        assert.equal(await probe(piece), false);
+      }
+      await activate(g);
+      assert.equal(await probe(production), false);
+      await activate({ ...g, pieceId: production });
+      assert.equal(await probe(production), false);
+      await activate(g);
+      await modelImport(ledger.audit.at(-1).resultRevision);
+      assert.equal(await probe(piece), false);
+      await modelImport(1);
+      const bucket = await f.mf.getR2Bucket('STATE_ARCHIVE');
+      const archivePrefix = 'piece-calibration/recovery/v1/';
+      const manifest = await (
+        await bucket.get(archivePrefix + g.resetCheckpoints.at(-1) + '.json')
+      ).json();
+      const key =
+        archivePrefix +
+        'media/' +
+        manifest.media.find((item) =>
+          item.key.startsWith('piece-calibration/photos/'),
+        ).key;
+      const media = await bucket.get(key),
+        bytes = await media.arrayBuffer();
+      await bucket.delete(key);
+      assert.equal(await probe(piece), false);
+      assert.equal(await bucket.head(key), null);
+      await bucket.put(key, bytes, { httpMetadata: media.httpMetadata });
+      assert.equal(await probe(piece), true);
+      const binding = await f.db
+        .prepare('SELECT created_at FROM process_snapshot_transfers WHERE id=?')
+        .bind('synthetic-x')
+        .first();
+      await f.db
+        .prepare(
+          'UPDATE process_snapshot_transfers SET created_at=? WHERE id=?',
+        )
+        .bind(Date.now() + 60000, 'synthetic-x')
+        .run();
+      assert.equal(await probe(piece), false);
+      await f.db
+        .prepare(
+          'UPDATE process_snapshot_transfers SET created_at=? WHERE id=?',
+        )
+        .bind(binding.created_at, 'synthetic-x')
+        .run();
+      for (const change of [
+        (value) => {
+          value.docs.push({
+            id: randomUUID(),
+            status: 'pending',
+            ids: [piece],
+          });
+        },
+        (value) => {
+          value.audit.push({
+            ...value.audit.at(-1),
+            action: 'calibration-reset-recovered',
+          });
+        },
+        (value) => {
+          value.audit.unshift({
+            action: 'unrecognized-calibration-migration',
+          });
+        },
+      ]) {
+        let altered;
+        await withInterveningChange(
+          f,
+          'pieceCalibrationLedger',
+          (value) => {
+            change(value);
+            altered = value;
+            return value;
+          },
+          async () => {
+            await activate({ ...g, ledgerSha256: hash(altered) });
+            assert.equal(await probe(piece), false);
+          },
+        );
+      }
+      let seq = 0;
+      for (const item of grants.slice(1)) {
+        await activate(item);
+        assert.equal(await probe(item.pieceId), true);
+        assert.equal(await probe('target'), false);
+        const command = async (action, fields = {}) => {
+          const flow = (await read()).workflow;
+          const res = await dispatch(
+            api,
+            'POST',
+            JSON.stringify({
+              command: {
+                action,
+                ...fields,
+                clientId: 'isolated-remove',
+                sequence: ++seq,
+                operationId: randomUUID(),
+                generation: flow.generation,
+                expectedRevision: flow.revision,
+              },
+            }),
+          );
+          assert.equal(res.status, 200, await res.clone().text());
+          return (await res.json()).receipt;
+        };
+        const removePath = ['equipment', { id: item.pieceId }];
+        const row = (await read()).workflow.working.equipment.find(
+          (r) => r.id === item.pieceId,
+        );
+        await command('apply', {
+          patches: [{ op: 'remove', path: removePath }],
+          guards: [{ path: removePath, value: row }],
+        });
+        const save = await command('save');
+        const submit = await command('submit', {
+          savedId: save.savedId,
+          reason: 'Retire verified synthetic fixture',
+        });
+        await command('approve', {
+          caseId: submit.caseId,
+          selfReviewConfirmed: true,
+        });
+        await begin();
+      }
+      await activate(g);
+      assert.equal(await probe(piece), true);
+      assert.deepEqual((await f.state()).docs, []);
+    }
+    const origin = f.url.origin,
       home =
         origin +
         '/process/?system=quality&view=data&dataTab=quality-routine-equipment';
@@ -590,6 +931,31 @@ test('approved TEST fixture removal through the catalog and explicit review', as
       false,
     );
     assert.equal(final.fixtureRemovals[piece].caseId, final.activeVersionId);
+    if (mode === 'mixed') {
+      const history = (await f.json('/api/routine-equipment/workflow', 'frank'))
+        .control;
+      assert.deepEqual(
+        history.versions.find((v) => v.id === birth.id).equipment,
+        birth.equipment,
+      );
+      for (const g of grants) {
+        assert(final.fixtureRemovals[g.pieceId]);
+        assert.deepEqual(
+          final.fixtureRemovals[g.pieceId].resetCheckpoints,
+          g.resetCheckpoints,
+        );
+        assert(!current.equipment.some((e) => e.id === g.pieceId));
+      }
+      const ordinary = current.equipment.find((e) => e.id === production);
+      assert.equal(ordinary.enabled, false);
+      assert.equal(ordinary.calibratedAt, '2026-05-15');
+      assert.equal(ordinary.expiresAt, '2026-06-15');
+      for (const id of ['source', 'target']) {
+        const row = current.equipment.find((e) => e.id === id);
+        assert.equal(row.calibratedAt, '2025-12-12');
+        assert.equal(row.expiresAt, '2030-12-12');
+      }
+    }
     const full = await f.json('/api/routine-equipment/workflow', 'frank'),
       closed = full.control.versions.find((v) => v.id === old.activeVersionId);
     for (const key of ['categories', 'subcategories', 'groups', 'equipment'])
@@ -615,7 +981,7 @@ test('approved TEST fixture removal through the catalog and explicit review', as
     await browser?.close();
     await f.close();
   }
-});
+}
 
 test('an empty current calibration ledger retains earlier fixture use through its reset checkpoint', async () => {
   const f = await setup('1', '1', {
