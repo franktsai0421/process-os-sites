@@ -335,6 +335,7 @@ test('joint piece details, retest pairing and archived-only judgments keep their
  assert.deepEqual(form.map(d=>d.id),['plan','initial','request','retest']);
  assert.equal(form[0].start,'2026-01-01');assert.equal(form[2].scheduled,'2026-01-02T12:00');
  assert.equal(form[1].rows,undefined);assert.equal(form.at(-1).rows[0].photos[0],'evidence-a');
+ ledger.retired.push({id:'legacy',date:'2026-01-03',history:[]});
  const list=listFacts(ledger,'2026-01-01');
  for(const id of ['a','b','legacy']){
   const r={id,enabled:true,calibrationCycle:'yearly',calibrationMethod:'internal',pieceMark:id,expiresAt:'2026-06-01'};

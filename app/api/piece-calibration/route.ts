@@ -70,6 +70,9 @@ async function handle(request:Request,write:boolean){
        selected.history=ledger.retired.find((r:{id:string})=>r.id===piece)?.history;
      }
      for(const item of archive)if(item.id!==piece)delete item.history;
+     if(piece)for(const item of [...items,...archive])if(item.id===piece&&item.history){
+       item.history=item.history.filter((event:{result?:{id:string}})=>!event.result||event.result.id===piece);
+     }
    }
    const catalogView=review||work?reviewCatalog(items,archive,docs,document):{items,archive};
    if(!await phase.current())return reply({error:'FORBIDDEN'},403);
