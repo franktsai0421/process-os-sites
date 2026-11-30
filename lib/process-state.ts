@@ -142,10 +142,10 @@ export async function readSharedStateRow() {
     'SELECT revision,"values" FROM shared_state WHERE id=1',
   ).first<{ revision: number; values: string }>();
 }
-export async function readState(options:RecordRead={}): Promise<State> {
+export async function readState(options:RecordRead={},storedRow?:{revision:number;values:string}): Promise<State> {
   if(options.keys?.includes('platformUsers')&&!options.keys.includes('processAccessControl'))options={...options,keys:[...options.keys,'processAccessControl']};
   const deliver=(state:State):State=>options.effectiveOnly?{...state,values:effectiveDeliveryValues(state.values),deliveryOnly:true}:state;
-  const row = await readSharedStateRow();
+  const row = storedRow??await readSharedStateRow();
   if (!row) throw Error('Current state is missing; explicit initialization is required');
   const stored=JSON.parse(row.values);
   if(stored.__processRecords){pinIdentityReadToken(options.identityReadToken,row.revision,row.values,env.STATE_ARCHIVE);return deliver({revision:row.revision,...await decodeRecordValues(env.STATE_ARCHIVE,stored,options)});}
@@ -269,6 +269,11 @@ export async function createMasterABPermissionPhase(request:Request,state:State)
 export async function createFqcPermissionPhase(request:Request,state:State){
   const url=new URL(request.url);
   if(url.pathname!=='/api/fqc/workflow'||url.searchParams.has('scope'))throw Error('INVALID_PERMISSION_PHASE');
+  return createWorkflowPermissionPhase(request,state);
+}
+// One authority snapshot per calibration request. Recheck the session at delivery or CAS.
+export function calibrationPermissionPhase(request:Request,state:State){
+  if(new URL(request.url).pathname!=='/api/piece-calibration')throw Error('INVALID_PERMISSION_PHASE');
   return createWorkflowPermissionPhase(request,state);
 }
 // Only the routine entry reads share one permission evaluation per snapshot.
