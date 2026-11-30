@@ -171,19 +171,31 @@
       const attempt=++serial;
       box.replaceChildren();
       const unavailable=button(token,()=>{});unavailable.disabled=true;
-      const hint=add('small',t('僅 Admin 可操作；Reset 尚未啟用或缺少權限','Chỉ Admin được sử dụng; RESET chưa bật hoặc thiếu quyền'));
+      const hint=add('small',t('正在確認 Reset 是否可用…','Đang kiểm tra quyền sử dụng RESET…'));
+      hint.setAttribute('role','status');
       const pendingReset=sessionStorage.getItem(key);
       if(pendingReset){recovery(pendingReset);return;}
       try{
         const cap=await json(url+'&capability=1');
-        if(current()&&attempt===serial&&cap.available!==true)hint.textContent=t('Reset 尚未啟用；僅 Admin 可操作','RESET chưa được bật; chỉ Admin được sử dụng');
-        if(!current()||attempt!==serial||!panel.open||!eligible(cap))return;
+        if(!current()||attempt!==serial||!panel.open)return;
+        if(!eligible(cap)){
+          if(cap.available!==false)hint.textContent=t('無法確認 Reset 狀態。請重新開啟本區再試。','Không thể kiểm tra trạng thái RESET. Hãy mở lại mục này để thử lại.');
+          else if(cap.reason==='ACTIVATION_EXPIRED')hint.textContent=t('此模組的 Reset 授權已到期。請洽測試站管理員核准新的限時授權，再重新開啟本區。','Quyền RESET của mô-đun đã hết hạn. Hãy liên hệ quản trị viên trang thử nghiệm để cấp quyền có thời hạn mới rồi mở lại mục này.');
+          else if(cap.reason==='TARGET_UNAVAILABLE')hint.textContent=t('目前沒有可重設的模組資料。','Hiện không có dữ liệu mô-đun có thể đặt lại.');
+          else hint.textContent=t('Reset 目前無法使用。請洽測試站管理員確認此模組的限時授權。','Hiện không thể sử dụng RESET. Hãy liên hệ quản trị viên trang thử nghiệm để kiểm tra quyền có thời hạn của mô-đun.');
+          return;
+        }
         if(pending)cap.pending=await pending.capture();
         if(!current()||attempt!==serial)return;
         unavailable.remove();hint.remove();
         const control=button(token+' · '+t('不可恢復','Không thể hoàn tác'),()=>confirmation(cap,control));
         control.disabled=!safe();
-      }catch{hint.textContent=t('僅 Admin 可操作；需要模組權限','Chỉ Admin được sử dụng; cần quyền mô-đun');}
+      }catch(error){
+        if(!current()||attempt!==serial)return;
+        hint.textContent=error.status===403
+          ?t('目前帳號無法執行 Reset。請確認 Admin 身分、模組權限與站台狀態。','Tài khoản hiện tại không thể RESET. Hãy kiểm tra vai trò Admin, quyền mô-đun và trạng thái trang.')
+          :t('無法確認 Reset 狀態。請重新開啟本區再試。','Không thể kiểm tra trạng thái RESET. Hãy mở lại mục này để thử lại.');
+      }
     }
     panel.addEventListener('toggle',()=>{if(panel.open)void show();else{serial++;box.replaceChildren();}});
     if(panel.open)return show();

@@ -1,7 +1,7 @@
 import {env} from 'cloudflare:workers';
 import {prepareFirstStartRetirement} from '@/lib/state-records';
 import {resetDiagnostic,type ResetStage} from '@/lib/routine-reset-diagnostics';
-import {resetAuthority,resetDbProofSQL} from '@/lib/routine-reset-authority';
+import {expiredAdminResetWindow,resetAuthority,resetDbProofSQL} from '@/lib/routine-reset-authority';
 import {findResetEntry,makeResetLedger,validResetPending} from '@/lib/routine-reset-ledger';
 import {DraftConflict} from '@/lib/shared-draft';
 import {can, verifiedSession, encodeValues, identity, readSharedStateRow, readState, responseHeaders, stateRevisionIsCurrent} from '@/lib/process-state';
@@ -54,6 +54,15 @@ async function ownerFor(request:Request,state:Awaited<ReturnType<typeof readStat
   return actor;
 }
 
+const accessKeys=['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','routineFqcEnabled','maintenanceMode'];
+async function unavailableCapability(request:Request,scope:'fqc'|'iqc'){
+  const unavailable=()=>reply({available:false},200);
+  if(!await expiredAdminResetWindow(request,scope)||(await verifiedSession(request))?.sessionType!=='platform')return unavailable();
+  const state=await readState({keys:accessKeys});
+  if(!await ownerFor(request,state,scope,true)||!await stateRevisionIsCurrent(state))return unavailable();
+  return reply({available:false,reason:'ACTIVATION_EXPIRED'},200);
+}
+
 // Only an explicit top-level address-bar navigation can start the operator probe.
 // One full read per configured window per Worker isolate. No durable counters.
 let lastProbeWindow=0;
@@ -89,11 +98,11 @@ export async function GET(request:Request){
   if(query.size!==2 || scope!=='fqc'&&scope!=='iqc' || !capability&&(!id||!/^[\w-]{8,100}$/.test(id)))
     return reply({error:'INVALID_SELECTOR'},422);
   const authority=await resetAuthority(request,scope);
-  if(!authority)return capability?reply({available:false},200):reply({error:'RESET_UNAVAILABLE'},403);
   let stage:ResetStage='read_state';
   try{
+    if(!authority)return capability?await unavailableCapability(request,scope):reply({error:'RESET_UNAVAILABLE'},403);
     const key=scope==='fqc'?RF_KEY:RI_KEY;
-    const state=await readState({keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','routineFqcEnabled','maintenanceMode',key]});
+    const state=await readState({keys:[...accessKeys,key]});
     stage='authorize';
     const actor=await ownerFor(request,state,scope,authority.adminActivation);
     if(!actor||(!authority.adminActivation&&actor.id!==authority.ownerId))return reply({error:'FORBIDDEN'},403);
@@ -105,7 +114,7 @@ export async function GET(request:Request){
     if(capability){
       stage='target';
       const target=resetTarget(state,scope);
-      if(!target)return reply({available:false},200);
+      if(!target)return reply({available:false,reason:'TARGET_UNAVAILABLE'},200);
       return reply({available:true,scope,actorId:actor.id,revision:state.revision,
         pendingCount:target.pendingCount},200);
     }
