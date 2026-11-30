@@ -132,7 +132,7 @@ void test('Approved legacy batch rules survive IQC master Save, Submit and appro
     console.log(JSON.stringify({approvedVersion:catalog.version,periods,excluded:['TEST-ONLY-IQC-BATCH','P (legacy source text)','TEST-ONLY-IQC-MIXED batch check']}));
     // A plan may contain a short and a longer period. Both stay pending
     // beyond the shorter one until review returns a decision.
-    const due=iqc.calendar.jobs.find(job=>job.id===selected[0]);
+    const due=mixedRows.reduce((first,job)=>job.end<first.end?job:first);
     const deadline=due.end, late=nextDate(deadline);
     const lots=[{partId:'mixed-part',batchNo:'0001',quantity:2}];
     const reviewer={...context.actor,id:'other',name:'Synthetic reviewer'};

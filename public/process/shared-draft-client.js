@@ -1099,7 +1099,8 @@
       // avoids a premature unknown; it is not a latency optimization or retry.
       const cCreate=body?.command?.action==='apply'&&body.command.moduleAction==='create-item'&&/^\/api\/ipqc-c\/workflow(?:\?|$)/.test(endpoint);
       const toolingDraftWrite=boundedScope==='tooling'&&/^\/api\/tooling\/workflow(?:\?|$)/.test(endpoint)&&['save','submit','withdraw','return','approve'].includes(body?.command?.action);
-      const requestDeadline=ipqcSlowIO?180000:['begin','begin-v1'].includes(body?.action)||cCreate||toolingDraftWrite?45000:body?(processLifecycle(body.command)?180000:mutationDeadline):45000;
+      const equipmentDraftWrite=equipmentLocalSave&&['save','submit'].includes(body?.command?.action);
+      const requestDeadline=ipqcSlowIO||equipmentDraftWrite?180000:['begin','begin-v1'].includes(body?.action)||cCreate||toolingDraftWrite?45000:body?(processLifecycle(body.command)?180000:mutationDeadline):45000;
       let deadlineExpired=false,phase='headers';
       const controller=new AbortController(),timer=catalogExplicitIO||masterExplicitIO?null:setTimeout(()=>{deadlineExpired=true;controller.abort();},requestDeadline);
       // One-shot UI notices only: no polling, read or resend. The finite deadline
@@ -1226,11 +1227,22 @@
       if(unknown?.operationId!==command.operationId||sessionStorage.getItem(key)!==raw)throw Error('RECOVERY_RECORD_CHANGED');
       confirmedReceipt(result,command.operationId,['apply','save'].includes(command.action)?command.generation:undefined,command.action);
       if(command.action==='save'&&!result.receipt.savedId)throw Error('INVALID_OPERATION_RECEIPT');
+      const receipt=result.receipt;
+      if(command.action==='submit'&&(receipt.unchanged||!receipt.caseId||receipt.savedId!==command.savedId||
+          receipt.generation!==command.generation||receipt.revision!==command.expectedRevision+1))throw Error('INVALID_OPERATION_RECEIPT');
       const postFlow=result.control?.workflow;
       // Only the original successful POST can use its complete CAS result. Lost ACKs still GET.
       if(originalPost&&command.action==='save'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(result.requestId||'')&&Number.isSafeInteger(result.revision)&&result.revision>=0&&postFlow?.scope==='routine-equipment'&&postFlow.generation===command.generation&&postFlow.revision===result.receipt.revision&&postFlow.saved?.id===result.receipt.savedId&&postFlow.pendingId===null&&result.receipt.caseId===null&&equipmentContentEqual(postFlow.saved.content,postFlow.working))return {...result,equipmentCommand:JSON.parse(JSON.stringify(command))};
       let fresh;try{fresh=await request(endpoint,undefined,{requireAcceptedAccess:true});}catch(cause){throw Error('EQUIPMENT_READBACK_REQUIRED',{cause});}assertOwner();const flow=fresh.control?.workflow;
-      if(sessionStorage.getItem(key)!==raw||fresh.permissions?.view!==true||flow?.scope!=='routine-equipment'||flow.generation!==result.receipt.generation||!Number.isSafeInteger(flow.revision)||flow.revision<result.receipt.revision)throw Error('EQUIPMENT_READBACK_REQUIRED');
+      if(sessionStorage.getItem(key)!==raw||fresh.permissions?.view!==true||flow?.scope!=='routine-equipment'||!Number.isSafeInteger(flow.revision)||flow.revision<receipt.revision)throw Error('EQUIPMENT_READBACK_REQUIRED');
+      if(command.action==='submit'){
+        const review=flow.cases?.find(row=>row.id===receipt.caseId);
+        if(review?.actor?.id!==actorId||review.savedId!==receipt.savedId||
+            !(review.status==='pending'?flow.pendingId===review.id&&flow.generation===receipt.generation:
+              ['approved','returned','withdrawn'].includes(review.status)&&flow.pendingId!==review.id&&flow.revision>receipt.revision))throw Error('EQUIPMENT_READBACK_REQUIRED');
+        return {...fresh,receipt,equipmentCommand:JSON.parse(JSON.stringify(command))};
+      }
+      if(flow.generation!==receipt.generation)throw Error('EQUIPMENT_READBACK_REQUIRED');
       return {...(result.control?result:fresh),permissions:fresh.permissions,receipt:result.receipt,equipmentCommand:JSON.parse(JSON.stringify(command))};
     }
     function transferMasterProjection(){
