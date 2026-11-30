@@ -107,13 +107,14 @@ for (const mode of ['confirm', 'cancel', 'locked']) void test('actual settings '
 void test('unknown generate receipt survives idle, manual Refresh and 404 retry without second POST', async () => {
   const f = ui(), before = dirtyInput(f); f.setMode('lost');
   await assert.rejects(f.api.refresh(true));
-  const retry = JSON.stringify(f.api.s.retry), receipt = JSON.stringify([...f.store.map]);
+  const retry = JSON.stringify(f.api.s.retry), [[receiptKey, receipt]] = f.store.map;
   assert.deepEqual(writes(f), ['generate']); assert.equal(f.store.map.size, 1);
   f.remote.today = '2026-11-03'; f.remote.sources = [{id: 'later-source'}];
   await f.time.advance(3 * 24 * 60 * 60 * 1000);
   await f.api.act('refresh'); await f.api.act('retry');
   assert.deepEqual(writes(f), ['generate']); assert.equal(JSON.stringify(f.api.s.retry), retry);
-  assert.equal(JSON.stringify([...f.store.map]), receipt); assert.equal(inputs(f), before);
+  assert.deepEqual([...f.store.map], [[receiptKey,receipt], ['routine-fqc-receipt-collapsed-v1:'+receiptKey,'missing']]);
+  assert.equal(inputs(f), before);
   assert(f.calls.some(call => call.method === 'GET' && call.url.includes('?operationId=')));
 });
 
@@ -132,6 +133,6 @@ void test('normal Update and separate read-only Refresh are bilingual; cache mat
   const css = [...shell.matchAll(/routine-fqc\.css\?v=([^"]+)/g)];
   assert.equal(js.length, 1);
   assert.equal(css.length, 1);
-  assert.equal(js[0][1], '20261126-full-item-code1');
+  assert.equal(js[0][1], '20261130-product-card');
   assert.equal(css[0][1], '20261124-vi-layout1');
 });
