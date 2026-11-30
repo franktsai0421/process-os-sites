@@ -353,13 +353,14 @@ async function canonicalOverlayEnvelope(raw:string){
 
 // Calibration changes its ledger and two derived top-level equipment fields.
 // Its owned writer cannot replace an equipment version, another module, or an allocation index.
-export async function preparePieceCalibrationRecords(bucket:Bucket,row:{revision:number;values:string}){
+export async function preparePieceCalibrationRecords(bucket:Bucket,row:{revision:number;values:string},documentMaster?:(raw:string)=>string){
  const original=await canonicalOverlayEnvelope(row.values);
  if(!original)return null;
  const manifest=original.__processRecords,masterKey='routineEquipmentControl',ledgerKey='pieceCalibrationLedger';
  // Older records without an equipment index keep their existing full-writer behavior.
  if(!manifest.values[masterKey]||!manifest.allocations?.[masterKey])return null;
- const selected=await decodeRecordValuesCore(bucket,original,{keys:[...identityReadKeys,'processAccessControl',masterKey,ledgerKey],aggregateReadAhead:true});
+ const selected=await decodeRecordValuesCore(bucket,original,{keys:[...identityReadKeys,'processAccessControl',masterKey,ledgerKey],aggregateReadAhead:true,
+  ...(documentMaster&&{projectValue:(key:string,raw:string)=>key===masterKey?documentMaster(raw):raw})});
  let consumed=false;
  return {
   state:{revision:row.revision,values:selected.values},

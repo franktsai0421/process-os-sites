@@ -227,3 +227,118 @@ void test('pending badge reads authorized ledger only and session revocation at 
   assert.equal(res.status,403);assert.deepEqual(await snap(f),before);
  }finally{await f.close();}
 });
+
+test('calibration list checks required immutable bodies and skips unopened history, audit and evidence',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  await plan(f);
+  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),before=await snap(f),codec=f.load('lib/state-records.ts');
+  const {values}=await codec.decodeRecordValues(bucket,JSON.parse(before.values));
+  const c=JSON.parse(values.routineEquipmentControl),active=c.versions.find(v=>v.id===c.activeVersionId);
+  c.versions.unshift({...active,id:'older',status:'superseded',equipment:[{id:'unopened-old-equipment'}]});
+  const l=JSON.parse(values.pieceCalibrationLedger),report=l.docs.find(d=>d.kind==='initial');
+  l.audit.push({action:'synthetic',before:{unique:'unopened-checkpoint'}});
+  report.events.push({action:'save',content:{unique:'unopened-document-event'}});
+  const raw=await codec.encodeRecordValues(bucket,{...values,routineEquipmentControl:JSON.stringify(c),pieceCalibrationLedger:JSON.stringify(l)});
+  assert.equal((await rowWrite(f,before,raw)).meta.changes,1);
+  const manifest=JSON.parse(raw).__processRecords.values;
+  const aggregate=async key=>JSON.parse(await(await bucket.get(manifest[key].key)).text());
+  const master=await aggregate('routineEquipmentControl'),ledger=await aggregate('pieceCalibrationLedger');
+  const old=master.versions[0].equipment.__immutableBody.key,required=master.versions.find(v=>v.id===master.activeVersionId).equipment.__immutableBody.key;
+  const event=ledger.docs.find(d=>d.id===report.id).events.at(-1).content.__immutableBody.key;
+  const audit=ledger.audit.at(-1).before.__immutableBody.key;
+  const trace=[];let missing=new Set([old,event,audit]);
+  const get=loader({...f.settings.syntheticBindings,DB:f.db,STATE_ARCHIVE:{get:key=>{trace.push(key);return missing.has(key)?null:bucket.get(key);}}})('app/api/piece-calibration/route.ts').GET;
+  const run=(suffix,actor='operator')=>get(new Request(f.url.origin+endpoint+suffix,{headers:{cookie:'process_demo='+f.cookie(actor)}}));
+  const full=await f.state(),original=full.items.find(r=>r.id==='source');
+  const result=await run('?view=list');assert.equal(result.status,200);
+  const list=await result.json(),item=list.items.find(r=>r.id==='source');
+  const {history,...expected}=original,{historyFilters,...actual}=item;
+  assert.deepEqual(actual,expected);assert.deepEqual(historyFilters,['pass']);assert.deepEqual(list.docs,[]);
+  assert(!JSON.stringify(list).includes(report.rows[0].photos[0]));
+  assert(trace.includes(required)&&trace.includes(manifest.platformUsers.key)&&trace.includes(manifest.pieceCalibrationLedger.key));
+  for(const key of [old,event,audit])assert(!trace.includes(key),key);
+  const detail=await run('?view=list&piece=source');assert.equal(detail.status,200);
+  assert.deepEqual((await detail.json()).docs.find(d=>d.id===report.id).rows,report.rows);
+  assert(!trace.includes(event));assert(!trace.some(key=>key.startsWith('piece-calibration/photos/')));
+  const dossier=await run('?view=list&document='+report.id);assert.equal(dossier.status,200);
+  assert.deepEqual((await dossier.json()).docs.find(d=>d.id===report.id).rows,report.rows);assert(!trace.includes(event));
+  trace.length=0;assert.equal((await run('?view=review','reviewer')).status,200);assert(!trace.includes(manifest.routineEquipmentControl.key));
+  assert.equal((await run('?view=review','operator')).status,403);
+  missing=new Set([required]);assert.equal((await run('?view=list')).status,503);
+  missing=new Set([manifest.platformUsers.key]);assert.equal((await run('?view=list')).status,503);
+  missing=new Set([manifest.pieceCalibrationLedger.key]);assert.equal((await run('?view=review','reviewer')).status,503);
+  missing.clear();assert.equal((await run('?view=list','outsider')).status,403);
+  assert(!(await (await run('?view=list','operator')).json()).actions.includes('approve'));
+  assert((await (await run('?view=review','reviewer')).json()).actions.includes('approve'));
+  assert.deepEqual((await snap(f)).values,raw);
+ }finally{await f.close();}
+});
+
+test('document edits preserve untouched immutable versions, require active equipment, and cannot use the projection for Reset',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  const {doc}=await f.send('operator',{action:'newPlan',ids:['source']});
+  const before=await snap(f),bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),codec=f.load('lib/state-records.ts');
+  const {values}=await codec.decodeRecordValues(bucket,JSON.parse(before.values));
+  const c=JSON.parse(values.routineEquipmentControl),active=c.versions.find(v=>v.id===c.activeVersionId);
+  c.versions.unshift({...active,id:'obsolete',status:'superseded',equipment:[{id:'older-only'}]});
+  const encoded=await codec.encodeRecordValues(bucket,{...values,routineEquipmentControl:JSON.stringify(c)});
+  assert.equal((await rowWrite(f,before,encoded)).meta.changes,1);
+  const ref=JSON.parse(encoded).__processRecords.values.routineEquipmentControl;
+  const original=JSON.parse(await(await bucket.get(ref.key)).text());
+  const obsolete=original.versions[0].equipment.__immutableBody.key,required=original.versions.find(v=>v.id===c.activeVersionId).equipment.__immutableBody.key;
+  const trace=[];let missing=required;
+  const store={get:k=>{trace.push(k);return k===missing?null:bucket.get(k);},put:(...args)=>bucket.put(...args),head:k=>bucket.head(k)};
+  const post=loader({...f.settings.syntheticBindings,DB:f.db,STATE_ARCHIVE:store})('app/api/piece-calibration/route.ts').POST;
+  const revision=before.revision+1;
+  const run=(actor,cmd,view='?view=edit')=>post(new Request(f.url.origin+endpoint+view,{method:'POST',headers:{origin:f.url.origin,cookie:'process_demo='+f.cookie(actor),'content-type':'application/json'},body:JSON.stringify({revision,...cmd})}));
+  const edit={action:'save',doc,start:'2026-01-01',end:'2026-01-02'};
+  assert.equal((await run('operator',edit)).status,503);assert.equal((await snap(f)).revision,revision);
+  missing=obsolete;trace.length=0;
+  assert.equal((await run('frank',{action:'resetPreview',id:null})).status,400);
+  assert.equal((await run('frank',{action:'reset',id:null})).status,400);
+  assert.equal((await run('reviewer',{action:'approve',doc})).status,400);
+  assert.equal((await run('operator',edit)).status,200);assert(!trace.includes(obsolete));assert(trace.includes(required));
+  const after=await snap(f);assert.equal(after.revision,revision+1);
+  assert.deepEqual(JSON.parse(after.values).__processRecords.values.routineEquipmentControl,ref);
+  const persisted=(await f.state()).docs.find(d=>d.id===doc);assert.equal(persisted.end,edit.end);
+  assert.equal((await run('operator',edit)).status,409);
+  assert.equal((await run('frank',{action:'resetPreview',id:null,revision:after.revision},'')).status,503);
+  assert.deepEqual(await snap(f),after);
+ }finally{await f.close();}
+});
+
+test('joint piece details, retest pairing and archived-only judgments keep their original scope',async()=>{
+ const {listLedger,listDocuments,workStages}=await import('../lib/piece-calibration-list.mjs');
+ const {listFacts,stateFor}=await import('../lib/piece-calibration.mjs');
+ const doc=(id,kind,status,ids,extra={})=>({id,plan:'one',kind,status,ids,flow:2,rows:[],...extra});
+ const row=(id,outcome)=>({id,outcome,date:'2026-01-01',expiresAt:'2027-01-01',photos:['evidence-'+id]});
+ const ledger={schema:1,plans:[],audit:[],retired:[{id:'legacy',date:'2026-01-01',history:[{id:'vanished',kind:'retest',result:row('legacy','pass')}]}],docs:[
+  doc('plan','plan','approved',['a','b'],{start:'2026-01-01',end:'2026-01-03'}),
+  doc('initial','initial','approved',['a','b'],{rows:[row('a','fail'),row('b','pass')]}),
+  doc('request','retestRequest','approved',['a'],{scheduled:'2026-01-02T12:00'}),
+  doc('retest','retest','pending',['a'],{rows:[row('a','pass')],events:[{action:'save',name:'Operator'}]}),
+  doc('later','plan','draft',['b'],{plan:'two'})
+ ]};
+ function scoped({piece=null,document=null,stage='items'}={}){
+  const l=JSON.parse(listLedger(JSON.stringify(ledger),document,piece));
+  const {stageByDoc,counts}=workStages(l.docs);
+  return {docs:listDocuments(l.docs,{document,piece,stage,stageByDoc,verify:new Set()}),counts};
+ }
+ assert.deepEqual(scoped().docs,[]);assert.deepEqual(scoped().counts,{plan:1,initial:1,failure:0,review:1});
+ const queue=scoped({stage:'initial'}).docs;assert.deepEqual(queue.map(d=>d.id),['retest']);assert.equal(queue[0].rows,undefined);
+ const record=scoped({piece:'a'}).docs;
+ assert.deepEqual(record.find(d=>d.id==='initial').rows.map(r=>r.id),['a']);
+ assert(!JSON.stringify(record).includes('evidence-b'));assert(record.some(d=>d.plan==='two'&&d.ids.includes('b')));
+ const form=scoped({document:'retest',stage:'initial'}).docs;
+ assert.deepEqual(form.map(d=>d.id),['plan','initial','request','retest']);
+ assert.equal(form[0].start,'2026-01-01');assert.equal(form[2].scheduled,'2026-01-02T12:00');
+ assert.equal(form[1].rows,undefined);assert.equal(form.at(-1).rows[0].photos[0],'evidence-a');
+ const list=listFacts(ledger,'2026-01-01');
+ for(const id of ['a','b','legacy']){
+  const r={id,enabled:true,calibrationCycle:'yearly',calibrationMethod:'internal',pieceMark:id,expiresAt:'2026-06-01'};
+  const {history,...old}=stateFor(ledger,r,'2026-01-01'),{historyFilters,...current}=list(r);
+  assert.deepEqual(current,old);assert.deepEqual(historyFilters,id==='legacy'?['pass','retestPass']:id==='b'?['pass']:['fail']);
+ }
+});

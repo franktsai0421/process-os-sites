@@ -38,7 +38,7 @@ void test('calibration forms and version confirmation carry a failed piece throu
       const finish=begin(page);
       const isCalibration=r=>new URL(r.url()).pathname===endpoint;
       let expected;
-      const persisted=page.waitForResponse(async r=>isCalibration(r)&&r.request().method()==='GET'&&!new URL(r.url()).search&&(await r.json()).revision===expected);
+      const persisted=page.waitForResponse(async r=>isCalibration(r)&&r.request().method()==='GET'&&!new URL(r.url()).searchParams.has('pending-count')&&(await r.json()).revision===expected);
       const [result,read]=await Promise.all([
         page.waitForResponse(r=>{
           if(!isCalibration(r)||r.request().method()!=='POST')return false;
@@ -73,7 +73,8 @@ void test('calibration forms and version confirmation carry a failed piece throu
       loaded(kind+' review open');
       const {state}=await click(reviewer,'[data-confirm-approve]','approve');
       assert.equal(state.docs.find(d=>d.id===doc).status,'approved');
-      return state;
+      assert(!state.docs.some(d=>d.status==='draft'));
+      return f.json(endpoint+'?view=list','operator');
     }
     let state=await approve(plan);
     async function edit(documentKind,stage) {
@@ -166,4 +167,50 @@ void test('a reviewer with an open confirmation cannot approve after the submitt
     assert.equal(saved.status,'draft');assert.equal(saved.start,'2026-01-01');
     assert.deepEqual(saved.events.map(e=>[e.action,e.id]),[['save','operator'],['submit','operator'],['withdraw','operator']]);
   }finally{await browser?.close();await f.close();}
+});
+
+test('mobile entry ignores an older list, switches roles and verifies a lost approval response without resubmitting',async()=>{
+ const f=await setup('1','1',{transfer:false});let browser;
+ try{
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
+  const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'}),origin=f.url.origin;
+  page.setDefaultTimeout(10000);
+  const context=page.context(),home=origin+'/process/?system=quality&view=quality-inspections&rfModule=calibration';
+  async function login(actor){await context.clearCookies();await context.addCookies([{name:'process_demo',value:f.cookie(actor),url:origin}]);}
+  await login('operator');
+  const held=Promise.withResolvers(),release=Promise.withResolvers(),finished=Promise.withResolvers();
+  let first=true,approvals=0;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname===endpoint&&url.searchParams.get('view')==='list'&&first){
+      first=false;const response=await route.fetch();held.resolve();await release.promise;
+      await route.fulfill({response});finished.resolve();return;
+    }
+    if(url.pathname===endpoint&&request.method()==='POST'&&request.postDataJSON().action==='approve'){
+      approvals++;assert.equal((await route.fetch()).status(),200);await route.abort('failed');return;
+    }
+    await route.continue();
+  });
+  await page.goto(home,{waitUntil:'commit'});await held.promise;
+  const {doc}=await f.send('operator',{action:'newPlan',ids:['source']});
+  await page.locator('[data-refresh]').click();await page.locator('[data-id="target"]').waitFor();
+  assert.equal(await page.locator('[data-id="source"]').count(),0);
+  const old=page.waitForResponse(r=>new URL(r.url()).searchParams.get('view')==='list');
+  release.resolve();await finished.promise;await (await old).finished();
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.equal(await page.locator('[data-id="source"]').count(),0);
+  await f.send('operator',{action:'save',doc,start:'2026-01-01',end:'2026-01-02'});await f.send('operator',{action:'submit',doc});
+  await login('reviewer');await page.goto(origin+'/process/?system=quality&view=approval&approvalTab=routine&rfModule=calibration');
+  await page.locator('[data-open="'+doc+'"]').click();await page.locator('[data-act=approve]').click();
+  await page.locator('[data-confirm-approve]').click();await page.locator('[data-reread]').waitFor();
+  const verified=page.waitForResponse(r=>new URL(r.url()).searchParams.getAll('verify').includes(doc));
+  await page.locator('[data-reread]').click();
+  assert.equal((await (await verified).json()).docs.find(d=>d.id===doc).status,'approved');
+  await page.locator('[data-review-feedback][data-tone="success"]').waitFor();
+  assert.equal(approvals,1);assert.equal(await page.locator('[data-open="'+doc+'"]').count(),0);
+  await login('outsider');await page.goto(home);
+  assert.equal((await page.request.get(origin+endpoint+'?view=list')).status(),403);
+  assert.equal(await page.locator('[data-doc],[data-id="target"],[data-act=approve]').count(),0);
+ }finally{await browser?.close();await f.close();}
 });

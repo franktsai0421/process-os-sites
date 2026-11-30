@@ -146,7 +146,7 @@ void test('changed persistent-navigation executable references have coherent new
   'quality-review-overview.js':'20261101-quality-review-admission1',
   'routine-equipment.js':'20261128-calibration-transfer-dialog',
   'routine-reset.js':'20261130-reset-status',
-  'piece-calibration.js':'20261130-calibration-io',
+  'piece-calibration.js':'20261130-calibration-list',
   'piece-calibration.css':'20261127',
   'routine-fqc-page.js':'20261126-full-item-code1',
   'routine-fqc.js':'20261130-product-card',
