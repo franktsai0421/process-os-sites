@@ -47,3 +47,24 @@ void test('saving and submitting an equipment draft preserve unrelated bodies an
     assert.equal(bytes,0);
   } finally {h.close();}
 });
+
+for(const module of ['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl']){
+  test('equipment submit preserves active reference validation in '+module,async()=>{
+    const h=await fixture();
+    try{
+      const snapshot={items:[{equipmentId:'source',hidden:true}]};
+      const library={activeVersionId:'effective',versions:[{id:'effective',status:'approved',snapshot}],workflow:{working:{items:[]}}};
+      await h.mutate(values=>{
+        const control=module==='qualityMasterControl'?{libraries:{fqc:library}}:module==='ipqcABMasterControl'?{scopes:{'A:test':library}}:library;
+        values[module]=JSON.stringify(control);
+      });
+      const path=['equipment',{id:'source'},'enabled'];
+      const saved=await h.command('routine-equipment','save',{moduleAction:'save-local-v1',patches:[{op:'set',path,value:false}],guards:[{path,value:true}]});
+      const before=await h.state();
+      const result=await h.command('routine-equipment','submit',{savedId:saved.receipt.savedId,reason:'Synthetic reference check'},'editor',422);
+      assert.equal(result.error,'VALIDATION_FAILED');
+      assert(result.details?.issues?.some(issue=>issue.message==='EQUIPMENT_STILL_REFERENCED'&&issue.path[1].id==='source'));
+      assert.deepEqual((await h.state()).workflow,before.workflow);
+    }finally{h.close();}
+  });
+}

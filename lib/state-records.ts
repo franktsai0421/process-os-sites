@@ -492,12 +492,17 @@ export async function prepareEquipmentWrite(bucket:Bucket,row:{revision:number;v
  if(!original)return null;
  const key='routineEquipmentControl',manifest=original.__processRecords;
  const keys=['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',key,'pieceCalibrationLedger'];
- if(options.referenceHistory||options.validateReferences)keys.push('qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl');
+ const standards=['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl'];
+ if(options.referenceHistory)keys.push(...standards);
  const selected=await decodeRecordValues(bucket,original,{keys,modelKey:key,
    deferHistory:!options.referenceHistory,deferDependencyHistory:!options.referenceHistory,
    allocationKey:options.allocate?key:undefined,caseId:options.caseId,saveId:options.saveId});
+ // Submit/approve consume only effective standards. Never use the read-only
+ // projection as the encoding basis; deletion/restore still need full history.
+ const effective=options.validateReferences&&!options.referenceHistory
+   ? await decodeRecordValues(bucket,original,{keys:standards,effectiveOnly:true}) : null;
  let consumed=false;
- return {state:{revision:row.revision,...selected},async encode(model:unknown){
+ return {state:{revision:row.revision,...selected,values:{...selected.values,...effective?.values}},async encode(model:unknown){
    if(consumed||!object(model))throw Error('Invalid equipment write');
    consumed=true;
    const encoded:Envelope=JSON.parse(await encodeRecordValuesCore(bucket,{[key]:selected.values[key]??'null'},selected.recordStorage,new Map([[key,model]])));

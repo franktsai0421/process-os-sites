@@ -476,3 +476,106 @@ void test('equipment identities preserve legacy duplicates and missing marks on 
    group.subcategoryId='sub2';assert.throws(()=>check(next),/所屬分類無效/);
  }finally{data.close();}
 });
+
+test('editable equipment form uses shared working data when the numbered draft mirror differs',async()=>{
+ const s=await setup(1280,'zh',{decorate(values){
+   const control=JSON.parse(values.routineEquipmentControl);
+   control.versions.find(row=>row.status==='draft').equipment.find(row=>row.id==='source').notes='Older numbered mirror';
+   control.workflow.working.equipment.find(row=>row.id==='source').notes='Current shared working value';
+   values.routineEquipmentControl=JSON.stringify(control);
+ }});
+ try{
+   for(const kind of ['category','subcategory','group'])await s.page.locator('[data-node-select="'+kind+'"]').first().click();
+   await s.page.locator('[data-equipment-edit="source"]').click();
+   assert.equal(await s.page.locator('#routine-editor [data-field="notes"]').inputValue(),'Current shared working value');
+   assert.deepEqual(s.posts,[]);
+ }finally{await s.close();}
+});
+
+for(const submitter of ['frank','writer'])test('independent equipment sessions verify saved actor and one review case: '+submitter,async t=>{
+ const {randomBytes,scryptSync}=await import('node:crypto');
+ const password=randomBytes(24).toString('hex'),salt=randomBytes(24);
+ const passwordHash=['scrypt',32768,8,3,salt.toString('hex'),scryptSync(password,salt,64,{N:32768,r:8,p:3,maxmem:64*1024*1024}).toString('hex')].join('$');
+ const s=await setup(1280,'zh',{decorate(values){
+   const users=JSON.parse(values.platformUsers),writer=users.find(u=>u.id==='writer'),viewer=users.find(u=>u.id==='viewer');
+   const reviewer={...viewer,id:'reviewer',name:'Synthetic reviewer',accessOverrides:{...viewer.accessOverrides,'equipment.view':true,'equipment.approve':true,'approval.view':true,'approval.approve':true}};
+   users.push(reviewer);for(const user of users)user.passwordHash=passwordHash;
+   Object.assign(writer.accessOverrides,{'equipment.view':true,'equipment.edit':true,'equipment.save':true,'equipment.submit':true});
+   viewer.accessOverrides['equipment.view']=true;values.platformUsers=JSON.stringify(users);
+ }});
+ const origin=s.f.url.origin,data=origin+'/process/?system=quality&view=data&dataTab=quality-routine-equipment';
+ const endpoint='/api/routine-equipment/workflow',contexts=[];
+ async function login(actor){
+   const context=await s.context.browser().newContext({viewport:{width:1440,height:1000},serviceWorkers:'block'});contexts.push(context);
+   await context.addInitScript(lang=>localStorage.setItem('processUILanguage',lang),submitter==='writer'?'vi':'zh');
+   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+   const login=await context.request.post(origin+'/api/platform-login',{headers:{origin},data:{id:actor,password}});
+   assert.equal(login.status(),200);assert.equal((await login.json()).user.id,actor);
+   const page=await context.newPage();await page.goto(data);await ready(page,'data');return page;
+ }
+ const read=async page=>(await (await page.request.get(origin+endpoint+'?caseMetadata=1')).json()).control.workflow;
+ async function save(page,notes){
+   if(notes){await edit(page,notes);await page.locator('#routine-form-apply').press('Enter');await page.locator('#routine-form-apply').waitFor({state:'detached'});}
+   const response=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===endpoint);
+   await page.locator('#routine-save').click();const r=await response;assert.equal(r.status(),200);
+   const receipt=(await r.json()).receipt;
+   await page.waitForFunction(()=>!window.sharedDraftAccountState().queued&&!document.querySelector('#routine-save')?.disabled);
+   return receipt;
+ }
+ try{
+   const first=submitter==='frank'?'writer':'frank',peer=await login(first),actor=await login(submitter);
+   const firstSave=await save(peer,'Saved by '+first);assert.equal(firstSave.unchanged,false);
+   await actor.reload();await ready(actor,'data');const prior=(await read(actor)).saved;
+   assert.equal(prior.id,firstSave.savedId);assert.equal(prior.actor.id,first);assert.equal(prior.content.equipment[0].notes,'Saved by '+first);
+   const noop=await save(actor);assert.equal(noop.unchanged,true);assert.equal(noop.savedId,prior.id);
+   const same=(await read(peer)).saved;assert.deepEqual([same.actor,same.at],[prior.actor,prior.at]);
+   assert.match(await actor.locator('.routine-message').innerText(),/上次儲存相同|giống lần lưu trước/);
+   const changed=await save(actor,'Saved by '+submitter);assert.equal(changed.unchanged,false);
+   await peer.reload();await ready(peer,'data');
+   const saved=(await read(peer)).saved;assert.equal(saved.id,changed.savedId);assert.equal(saved.actor.id,submitter);
+   assert(Date.parse(saved.at)>Date.parse(prior.at));assert.equal(saved.content.equipment[0].notes,'Saved by '+submitter);
+   for(const page of [actor,peer]){
+     const label=page.locator('[data-vd-saver]');
+     assert((await label.innerText()).includes(saved.actor.name));assert.equal(await label.locator('time').getAttribute('datetime'),saved.at);
+   }
+   for(const kind of ['category','subcategory','group'])await peer.locator('[data-node-select="'+kind+'"]').first().click();
+   await peer.locator('[data-equipment-edit="source"]').click();
+   assert.equal(await peer.locator('#routine-editor [data-field="notes"]').inputValue(),'Saved by '+submitter);
+   await peer.locator('#routine-form-cancel').press('Enter');
+   const denied=await login('viewer');assert.equal(await denied.locator('#routine-save,#routine-submit').count(),0);
+   const flow=await read(denied);
+   for(const action of ['save','submit']){
+     const r=await denied.request.post(origin+endpoint,{headers:{origin,'X-Process-Expected-Actor':'viewer'},data:{command:{clientId:'denied-fixture',sequence:1,operationId:crypto.randomUUID(),generation:flow.generation,expectedRevision:flow.revision,action,savedId:saved.id,reason:'Synthetic'}}});
+     assert.equal(r.status(),403);
+   }
+   let posts=0,lookups=0,readable=false,submitOperationId;
+   await actor.route('**/api/routine-equipment/workflow?*',async route=>{
+     const req=route.request(),u=new URL(req.url());
+     if(req.method()==='POST'&&req.postDataJSON()?.command?.action==='submit'){
+       posts++;submitOperationId=req.postDataJSON().command.operationId;const response=await route.fetch();assert.equal(response.status(),200);
+       if(submitter==='writer')return route.abort('failed');
+       await new Promise(resolve=>setTimeout(resolve,16000));return route.fulfill({response});
+     }
+     if(u.searchParams.has('operationId')){lookups++;assert.equal(u.searchParams.get('operationId'),submitOperationId);if(!readable&&submitter==='writer')return route.fulfill({status:404,json:{error:'OPERATION_NOT_FOUND'}});}
+     return route.fallback();
+   });
+   await actor.locator('#routine-submit').click();const dialog=actor.locator('dialog.vd-confirm');
+   await dialog.locator('textarea').fill('Independent review '+submitter);
+   await dialog.locator('button[type=submit]').click();
+   if(submitter==='writer'){
+     await actor.locator('#routine-begin-recheck').waitFor();
+     assert(await actor.locator('#routine-submit').isDisabled());assert(await actor.locator('#routine-save').isDisabled());
+     await actor.locator('#routine-begin-recheck').click();await actor.locator('.routine-message').filter({hasText:/尚未查到|Chưa tìm thấy/}).waitFor();
+     assert(await actor.evaluate(()=>window.sharedDraftAccountState().unknown));assert.equal(posts,1);
+     readable=true;await actor.locator('#routine-begin-recheck').click();
+   }
+   await actor.waitForFunction(()=>!window.sharedDraftAccountState().unknown&&!window.sharedDraftAccountState().queued&&!document.querySelector('#routine-submit'),null,{timeout:30000});
+   assert.equal(posts,1);if(submitter==='frank')assert.equal(lookups,0);else assert(lookups>=3);
+   const reviewer=await login('reviewer');await reviewer.goto(origin+'/process/?system=quality&view=approval&approvalTab=quality');await ready(reviewer,'approval');
+   const reviewed=await read(reviewer),cases=reviewed.cases.filter(row=>row.status==='pending');
+   assert.equal(cases.length,1);assert.equal(cases[0].id,reviewed.pendingId);assert.equal(cases[0].savedId,saved.id);assert.equal(cases[0].actor.id,submitter);
+   await reviewer.locator('#review-equipment [data-routine-review][data-version="'+reviewed.pendingId+'"]').first().waitFor({state:'attached'});
+   assert.equal(await reviewer.locator('#review-equipment article').filter({has:reviewer.locator('[data-routine-review="approve"]')}).count(),1);
+   t.diagnostic(JSON.stringify({submitter,first,firstAt:prior.at,changedAt:saved.at,lookups,posts,pending:cases.length}));
+ }finally{for(const c of contexts)await c.close();await s.close();}
+});

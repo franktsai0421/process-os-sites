@@ -6,6 +6,7 @@
   };
   const displayDraftError = error => {
     const message=typeof error==='string'?error:error?.message||String(error??'');
+    if(message==='RESULT_UNKNOWN_CHECK_BEFORE_RETRY'||message==='PREVIOUS_OPERATION_UNKNOWN')return t('操作結果尚未確認。請查詢原操作收據，暫勿重送。','Chưa xác nhận kết quả. Hãy kiểm tra biên nhận gốc trước khi gửi lại.');
     const code=Object.keys(identityErrors).find(key=>message.includes(key));
     return code?t(...identityErrors[code]):window.sharedDraftErrorMessage?.(error)??message;
   };
@@ -137,7 +138,11 @@
       }
       // Receipt lookup never sends the retained input. Keep its original comparison basis.
       await read(true);
-      if(local){working=local;syncBase=base;}
+      const submitted=result?.equipmentCommand?.action==='submit';
+      if(submitted&&!hasLocalDraftInput()){
+        working=open()?.status==='draft'?snapshotOf(open()):null;
+        syncBase=working&&clone(working);syncGeneration=control.workflow?.generation;
+      }else if(local){working=local;syncBase=base;}
       let recoveredContent;
       if (result?.equipmentCommand?.action === 'save') {
         const flow = control.workflow, receipt = result.receipt;
@@ -163,7 +168,7 @@
       }
       else if(!local&&open()?.status==='draft'){working=snapshotOf(open());syncBase=clone(working);syncGeneration=control.workflow.generation;}
       selectedVersionId=open()?.id||selectedVersionId;readUnavailable=false;rememberInputOwner();
-      message=t('已查原操作收據；請核對已存草稿，保留的本機修改不會自動重送。','Đã kiểm tra biên nhận gốc; đối chiếu bản nháp đã lưu. Không tự gửi lại thay đổi cục bộ.');
+      message=submitted?t('原送審收據已確認，可在版本確認平台核對案件。','Đã xác nhận biên nhận gửi duyệt. Kiểm tra hồ sơ trong mục duyệt phiên bản.'):t('已查原操作收據；請核對已存草稿，保留的本機修改不會自動重送。','Đã kiểm tra biên nhận gốc; đối chiếu bản nháp đã lưu. Không tự gửi lại thay đổi cục bộ.');
     }catch(error){
       message=error.message==='OPERATION_NOT_FOUND'
         ? t('尚未查到這次操作的收據。請稍後再查；在結果確認前，這次修改仍不能送審。','Chưa tìm thấy biên nhận của thao tác này. Hãy kiểm tra lại sau. Chỉ có thể gửi duyệt sau khi xác nhận kết quả.')
@@ -375,7 +380,7 @@
     const sentNodeDialog=nodeDialog,sentAddForm=newEquipmentForm,inputStamp=()=>JSON.stringify([nodeDialog,newEquipmentForm,editingEquipmentId]);
     let local=working&&clone(working);const sentInput=local&&clone(local),base=clone(syncBase||open()&&snapshotOf(open())||null),sentPhotos=new Map([...pendingPhotos].map(([id,entry])=>[id,{entry,file:entry.file,url:entry.url}])),stamp=inputStamp();
     const uploadedPhotos=new Map();let chosenPhotos=sentPhotos,comparedSave=false,comparisonAttempt=null;const samePhoto=(id,pin)=>{const entry=pendingPhotos.get(id);return entry===pin.entry&&entry.file===pin.file&&entry.url===pin.url;};
-    writeShared.attempt=attempt;busy=true;readIntent++;updateEquipmentLocalStatus();
+    writeShared.attempt=attempt;busy=true;readIntent++;message='';host?.querySelector('.routine-message')?.remove();updateEquipmentLocalStatus();
     const priorFocusedId=host?.contains(document.activeElement)?document.activeElement.id:'';
     host?.querySelectorAll('#routine-save,#routine-submit').forEach(button=>{button.disabled=true;});
     const saveButton=host?.querySelector('#routine-save');if(saveButton&&action==='save')saveButton.textContent=t('儲存中…','Đang lưu…');
@@ -474,7 +479,7 @@
       }
       if(action==='save'){pendingSaveBatch=null;if(!nextInput)localBeginReceipt=null;}
       if(['approve','reject','withdraw'].includes(action)&&!nextInput)localBeginReceipt=null;
-      message=nextInput?t('本批已確認；後續輸入仍未套用，請明確套用並核對來源。','Đã xác nhận đợt này; dữ liệu nhập sau chưa áp dụng, hãy áp dụng rõ ràng và đối chiếu nguồn.'):action==='save'?t('共用快照已儲存至伺服器','Đã lưu bản chụp chung trên máy chủ'):action==='apply'?t('已同步 · 尚未手動儲存','Đã đồng bộ · chưa lưu thủ công'):t('操作已由伺服器確認','Máy chủ đã xác nhận');
+      message=nextInput?t('本批已確認；後續輸入仍未套用，請明確套用並核對來源。','Đã xác nhận đợt này; dữ liệu nhập sau chưa áp dụng, hãy áp dụng rõ ràng và đối chiếu nguồn.'):action==='save'?(result.receipt.unchanged?t('內容與上次儲存相同，沿用原快照、儲存者與時間。','Nội dung giống lần lưu trước. Giữ nguyên bản đã lưu, người lưu và thời điểm.'):t('共用快照已儲存至伺服器','Đã lưu bản chụp chung trên máy chủ')):action==='apply'?t('已同步 · 尚未手動儲存','Đã đồng bộ · chưa lưu thủ công'):t('操作已由伺服器確認','Máy chủ đã xác nhận');
       if(action==='save'){const allocations=detail.patches.filter(p=>p.op==='insert'&&p.path[0]==='categories'&&p.value.code).map(p=>{const row=confirmed.control.workflow.working.categories.find(r=>r.id===p.value.id);return row&&row.code!==p.value.code?p.value.code+' → '+row.code:null;}).filter(Boolean);if(allocations.length)message+=' · '+t('伺服器分配編碼','Mã do máy chủ cấp')+': '+allocations.join('、');}
       window.dispatchEvent(new CustomEvent('routine-equipment-updated',{detail:{revision,activeVersionId:control.activeVersionId,action}}));return owns()?result:null;
     }catch(error){
@@ -681,6 +686,7 @@
   }
 
   const snapshotOf = version => {
+    if(version?.status==='draft'&&version.id===open()?.id&&control?.workflow?.working)return clone(control.workflow.working);
     if(control?.workflow&&version.snapshot)return clone(version.snapshot);
     const tree = structure(version);
     const snap = clone({ equipment: version.equipment, ...tree, issues: (version.issues || control?.issues || []).map((issue,index)=>({...issue,id:issue.id||'source-issue-'+index})) });
@@ -3699,13 +3705,21 @@
     bind();
     host.querySelector('#routine-begin-recheck')?.addEventListener('click', guardWorking(host.querySelector('#routine-begin-recheck'),enterExistingDraft));
     host.querySelector('#routine-load-retry')?.addEventListener('click',guardWorking(host.querySelector('#routine-load-retry'),async()=>{if(addingEquipment&&newEquipmentForm&&inputOwnerCurrent()){await recoverAddEquipmentRead();return;}const preserveInput=isDirty()||pendingPhotos.size>0;try{await read(preserveInput,true);message=preserveInput?t('已載入最新版，未套用輸入仍保留；套用時重新核對來源。','Đã tải bản mới; giữ đầu vào chưa áp dụng, kiểm tra nguồn khi áp dụng.'):'';render();}catch(error){message=error.message;render();}}));
-    if(readUnavailable)host.querySelectorAll('#routine-save,#routine-submit,#routine-begin').forEach(button=>{button.disabled=true;});
+    if(readUnavailable||sharedClient?.hasUnknown())host.querySelectorAll('#routine-save,#routine-submit,#routine-begin').forEach(button=>{button.disabled=true;});
     if(control.workflow){const flow=control.workflow,panel=document.createElement('section');panel.className='routine-card';panel.id='routine-shared-status';panel.setAttribute('role','status');panel.innerHTML=`<b>${t('共用範圍：檢具全庫','Phạm vi chung: toàn bộ thiết bị')}</b><p>${sharedClient?.hasUnknown()?t('結果未知；請查詢原操作收據','Kết quả chưa rõ; kiểm tra biên nhận gốc'):busy?t('儲存中…','Đang lưu…'):readUnavailable?t('讀取失敗；請重新核對','Lỗi đọc; hãy kiểm tra lại'):hasLocalDraftInput()?t('本地未套用／未儲存','Chưa áp dụng / lưu dữ liệu cục bộ'):flow.pendingId?t('待審鎖定','Khóa chờ duyệt'):!flow.saved||JSON.stringify(flow.saved.content)!==JSON.stringify(flow.working)?t('已同步 · 尚未手動儲存','Đã đồng bộ · chưa lưu thủ công'):t('已儲存','Đã lưu')}</p>${flow.saved?`<p>${t('儲存者','Người lưu')}: ${h(flow.saved.actor.name)} · ${h(flow.saved.at)}</p>`:''}`;host.querySelector('#routine-page')?.prepend(panel);
-      if(sharedClient?.hasUnknown())for(const [label,method]of [[t('查詢上次操作','Kiểm tra thao tác trước'),'resolveUnknown']]){const b=document.createElement('button');b.textContent=label;b.onclick=guardWorking(b,async()=>{try{await sharedTransport()[method]();await read();render();}catch(e){failed(e);}});panel.append(b);}
     }
     sharedClient?.gatePermissions?.();
     if(readUnavailable)showEquipmentReadRecovery(message);
     window.VersionDraftUI?.mount(host,{header:'.routine-version',historyClient:sharedTransport,mountApprovedHistory,module:t('檢具與測試設備','Dưỡng kiểm và thiết bị đo'),scope:t('檢具全庫','Toàn bộ thiết bị'),version,versions:control.versions,active:active(),flow:control.workflow,busy,localUnsaved:hasLocalDraftInput(),failed:readUnavailable||!busy&&sharedClient?.hasUnknown()&&!sharedClient?.confirmedOperation?.(),actions:{begin:'#routine-begin',save:'#routine-save',submit:'#routine-submit',withdraw:'#routine-withdraw'},review:()=>{state.view='approval';state.approvalTab='quality';window.render();},errors:'[data-routine-issue-kind="error"]',missing:'.routine-issues-card,[data-routine-issue-kind="missing"]',history:['.routine-history-card','[data-routine-issue-kind="warning"]'],status:['#routine-shared-status'],remove:['.routine-top','#routine-case-history']});
+    const stamp=host?.querySelector('[data-vd-saver]');
+    const saved=control?.workflow?.saved;
+    if(stamp&&selected()?.status==='draft'&&saved?.actor?.name&&Number.isFinite(Date.parse(saved.at))){
+      const time=document.createElement('time');
+      time.dateTime=saved.at;
+      time.textContent=new Intl.DateTimeFormat(document.documentElement.lang==='vi'?'vi-VN':'zh-TW',{dateStyle:'short',timeStyle:'medium'}).format(new Date(saved.at));
+      stamp.textContent=t('最後儲存者與時間：','Người lưu cuối và thời gian: ')+saved.actor.name+' · ';
+      stamp.append(time);
+    }
     updateEquipmentLocalStatus();
   }
 
@@ -3719,7 +3733,7 @@
       hasLocalDraftInput()?t('本地編輯／未套用未儲存','Đang sửa cục bộ / chưa áp dụng hoặc lưu'):
       !flow.saved||!equipmentContentEqual(flow.saved.content,flow.working)?t('已套用至共用草稿；尚未儲存','Đã áp dụng vào bản nháp chung; chưa lưu'):
       t('已持久化至伺服器','Đã lưu bền vững trên máy chủ');
-    for(const selector of ['[data-vd-saved]','[data-vd-sync]','#routine-shared-status > p']){const node=host?.querySelector(selector);if(node)node.textContent=state;}
+    const sync=host?.querySelector('[data-vd-sync]');if(sync)sync.textContent=state;
   }
 
   function fitEquipmentEditor() {
