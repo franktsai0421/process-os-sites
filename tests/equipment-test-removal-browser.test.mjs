@@ -1028,3 +1028,173 @@ test('an empty current calibration ledger retains earlier fixture use through it
     await f.close();
   }
 });
+
+test('read-only TEST proof returns exact pins, including for active rows, with the removal binding off', async () => {
+  const f = await setup('1', '1', {
+    transfer: true,
+    sparePiece: true,
+    restartable: true,
+  });
+  try {
+    const { dispatch, grants, birth } = await scenario(f, 'mixed');
+    const from = new Date(Date.now() - 3600_000).toISOString(),
+      through = new Date().toISOString();
+    const settings = (g) => {
+      const row = birth.equipment.find((e) => e.id === g.pieceId);
+      return {
+        purpose: 'inspect-test-fixture-pins-v1',
+        projectId: g.projectId,
+        origin: g.origin,
+        dbTarget: g.dbTarget,
+        transferId: g.transferId,
+        ownerId: g.ownerId,
+        bootstrapAttemptId: g.bootstrapAttemptId,
+        programCommit: g.programCommit,
+        issuedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        pieceId: g.pieceId,
+        assetCode: row.assetCode,
+        pieceMark: row.pieceMark,
+        adminActorId: 'frank',
+        creationFrom: from,
+        creationThrough: through,
+        witnessedResets: [
+          { scope: 'round', includesPiece: g.pieceId === grants[0].pieceId },
+          {
+            scope: 'all',
+            includesPiece: grants
+              .slice(0, 4)
+              .some((item) => item.pieceId === g.pieceId),
+          },
+        ],
+      };
+    };
+    const config = async (g) =>
+      f.restart({
+        PROCESS_EQUIPMENT_TEST_REMOVAL: '',
+        PROCESS_EQUIPMENT_TEST_PROOF: JSON.stringify(g),
+      });
+    const path = (id) => '/api/routine-equipment/fixture-proof?piece=' + id;
+    const pins = async (g) => {
+      const r = await dispatch(path(g.pieceId));
+      assert.equal(r.status, 200, await r.clone().text());
+      const { revision, ...body } = await r.json();
+      assert(Number.isSafeInteger(revision));
+      assert.deepEqual(body, {
+        pieceId: g.pieceId,
+        creationCaseId: g.creationCaseId,
+        creationSaveOperationId: g.creationSaveOperationId,
+        creationRowSha256: g.creationRowSha256,
+        ledgerSha256: g.ledgerSha256,
+        resetCheckpoints: g.resetCheckpoints || [],
+      });
+    };
+    const g = grants[0],
+      before = await f.db
+        .prepare('SELECT revision,"values" FROM shared_state WHERE id=1')
+        .first();
+    assert.equal((await dispatch(path(g.pieceId))).status, 403);
+    const seed = settings(g);
+    for (const invalid of [
+      { ...seed, programCommit: '0'.repeat(40) },
+      { ...seed, transferId: 'different-generation' },
+      { ...seed, adminActorId: 'other' },
+      { ...seed, expiresAt: new Date(0).toISOString() },
+    ]) {
+      await config(invalid);
+      assert.equal((await dispatch(path(g.pieceId))).status, 403);
+    }
+    await config(seed);
+    assert.equal((await dispatch(path(grants[1].pieceId))).status, 403);
+    assert.equal(
+      (await dispatch(path(g.pieceId), 'GET', null, {}, 'viewer')).status,
+      403,
+    );
+    assert.equal((await dispatch(path(g.pieceId), 'POST', '{}')).status, 405);
+    assert.equal(
+      (await dispatch('/api/routine-equipment?fixtureRemoval=' + g.pieceId))
+        .status,
+      403,
+    );
+    for (const item of grants) {
+      await config(settings(item));
+      await pins(item);
+    }
+    assert.deepEqual(
+      await f.db
+        .prepare('SELECT revision,"values" FROM shared_state WHERE id=1')
+        .first(),
+      before,
+    );
+    await config({
+      ...seed,
+      witnessedResets: seed.witnessedResets.map((r) => ({
+        ...r,
+        includesPiece: false,
+      })),
+    });
+    assert.deepEqual(await (await dispatch(path(g.pieceId))).json(), {
+      error: 'FIXTURE_PROOF_INCOMPLETE',
+    });
+    await config({ ...seed, pieceMark: 'incorrect-exact-mark' });
+    const rejected = await dispatch(path(g.pieceId));
+    assert.equal(rejected.status, 422);
+    assert.deepEqual(await rejected.json(), {
+      error: 'FIXTURE_PROOF_INCOMPLETE',
+    });
+    await config(seed);
+    await withInterveningChange(
+      f,
+      'routineEquipmentControl',
+      (control) => {
+        control.versions
+          .find((v) => v.id === control.activeVersionId)
+          .equipment.find((r) => r.id === g.pieceId).enabled = true;
+        return control;
+      },
+      () => pins(g),
+    );
+    await withInterveningChange(
+      f,
+      'routineEquipmentControl',
+      (control) => {
+        delete control.workflow.receipts[g.creationSaveOperationId];
+        return control;
+      },
+      async () => {
+        const r = await dispatch(path(g.pieceId));
+        assert.equal(r.status, 422);
+        assert.deepEqual(await r.json(), { error: 'FIXTURE_PROOF_INCOMPLETE' });
+      },
+    );
+    const bucket = await f.mf.getR2Bucket('STATE_ARCHIVE'),
+      key = 'piece-calibration/recovery/v1/' + g.resetCheckpoints[0] + '.json';
+    const refs = JSON.parse(before.values).__processRecords.values;
+    const control = await (
+      await bucket.get(refs.routineEquipmentControl.key)
+    ).json();
+    // Neither another module nor the post-birth disable save participates in pin discovery.
+    for (const unrelated of [
+      refs.iqcMasterControl.key,
+      control.workflow.saves.at(-1).content.__immutableBody.key,
+    ]) {
+      const other = await bucket.get(unrelated),
+        bytes = await other.arrayBuffer();
+      await bucket.delete(unrelated);
+      await pins(g);
+      assert.equal(await bucket.head(unrelated), null);
+      await bucket.put(unrelated, bytes, { httpMetadata: other.httpMetadata });
+    }
+    const object = await bucket.get(key),
+      bytes = await object.arrayBuffer();
+    await bucket.delete(key);
+    assert.deepEqual(await (await dispatch(path(g.pieceId))).json(), {
+      error: 'FIXTURE_PROOF_INCOMPLETE',
+    });
+    assert.equal(await bucket.head(key), null);
+    await bucket.put(key, bytes, { httpMetadata: object.httpMetadata });
+    await pins(g);
+  } finally {
+    await f.close();
+  }
+});
