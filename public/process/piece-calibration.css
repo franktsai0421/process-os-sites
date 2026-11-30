@@ -145,3 +145,7 @@
 
 .piece-cal [data-latest-round]{display:inline-block;padding:.16rem .42rem;margin-inline-start:.25rem;border-radius:99px;background:#dbeaf2;color:#12445e;font-weight:750;white-space:nowrap}
 .piece-cal [data-round-block]{overflow-wrap:anywhere;color:#7a451e}
+
+.piece-cal .cal-saved-photo { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; }
+.piece-cal .cal-saved-photo label { display:inline-flex; align-items:center; min-height:44px; gap:.4rem; }
+.piece-cal .cal-saved-photo input[type=checkbox] { width:auto; }
