@@ -36,7 +36,10 @@ test('initial and retest draft evidence stays visible through list, reopen, remo
    await page.locator('[data-act=save]').click();
    await page.waitForFunction(({id,count})=>document.querySelector('[data-doc="'+id+'"]')?.querySelectorAll('.cal-saved-photo').length===count&&!document.querySelector('[data-act=submit]')?.disabled,{id,count});
   };
-  const matches=async(id,expected)=>assert.deepEqual(await row(id).locator('.cal-saved-photo a').evaluateAll(as=>as.map(a=>new URL(a.href).searchParams.get('id'))),expected.map(hash));
+  const matches=async(id,expected)=>{
+   await row(id).waitFor();
+   assert.deepEqual(await row(id).locator('.cal-saved-photo a').evaluateAll(as=>as.map(a=>new URL(a.href).searchParams.get('id'))),expected.map(hash));
+  };
   const report=await documentId('initial');
   await page.goto(home);await open(report).click();await fill('source',1,'fail');await fill('target',2,'pass');
   await saved(report,2);await matches('source',[1]);await matches('target',[2]);
@@ -82,13 +85,15 @@ test('initial and retest draft evidence stays visible through list, reopen, remo
 test('approved calibration alerts follow each piece into the equipment list, details and active master draft',async()=>{
  const f=await setup('1','1',{transfer:false,sparePiece:true});let browser;
  try{
-  // The two extra master entries are ordinary inactive and overdue equipment.
+  // Seed ordinary inactive and overdue equipment before any calibration result exists.
   const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),codec=f.load('lib/state-records.ts');
   const stored=await f.db.prepare('SELECT revision,"values" FROM shared_state WHERE id=1').first();
   const {values}=await codec.decodeRecordValues(bucket,JSON.parse(stored.values));
   const control=JSON.parse(values.routineEquipmentControl),active=control.versions.find(v=>v.id===control.activeVersionId);
   const spare=active.equipment.find(r=>r.id==='spare');spare.enabled=false;
-  active.equipment.push({...spare,id:'overdue',assetCode:'SYN-X-3',pieceMark:'SYN-X-3-1',enabled:true,expiresAt:'2020-01-01'});
+  active.equipment.find(r=>r.id==='target').expiresAt='2020-01-01';
+  const working=control.workflow?.working?.equipment;
+  if(working){working.find(r=>r.id==='spare').enabled=false;working.find(r=>r.id==='target').expiresAt='2020-01-01';}
   const encoded=await codec.encodeRecordValues(bucket,{...values,routineEquipmentControl:JSON.stringify(control)});
   assert.equal((await f.db.prepare('UPDATE shared_state SET revision=revision+1,"values"=? WHERE id=1 AND revision=?').bind(encoded,stored.revision).run()).meta.changes,1);
   const origin=f.url.origin,master='/api/routine-equipment?caseMetadata=1',home=origin+'/process/?system=quality&view=data&dataTab=quality-routine-equipment';
@@ -112,7 +117,8 @@ test('approved calibration alerts follow each piece into the equipment list, det
    return {context,page};
   }
   const card=(p,id)=>p.locator('[data-equipment-select="'+id+'"]');
-  const pre=await visit(1280,'zh');await card(pre.page,'source').waitFor();
+  const initialFacts=(await f.json(master,'frank')).calibrationFacts;assert.equal(initialFacts.spare.status,'disabled');assert.equal(initialFacts.target.status,'expired');
+  const pre=await visit(1280,'zh');await card(pre.page,'source').waitFor();await card(pre.page,'target').waitFor();await card(pre.page,'spare').waitFor();
   assert.equal(await pre.page.locator('.routine-calibration-alert').count(),0);await pre.context.close();
   await f.send('reviewer',{action:'approve',doc:initial});
   const begin=await f.request('/api/routine-equipment/workflow?caseMetadata=1','frank','POST',{action:'begin'},{'X-Process-Expected-Actor':'frank'});assert.equal(begin.status,200);
@@ -134,7 +140,7 @@ test('approved calibration alerts follow each piece into the equipment list, det
     await page.locator('[data-equipment-edit="'+id+'"]').click();await check(label,page.locator('#routine-editor'),true);
     assert(await page.locator('#routine-editor [data-field=expiresAt]').isDisabled());await page.locator('#routine-close').click();
    }
-   for(const id of ['spare','overdue']){await card(page,id).waitFor();assert.equal(await card(page,id).locator('.routine-calibration-alert').count(),0);}
+   await card(page,'spare').waitFor();assert.equal(await card(page,'spare').locator('.routine-calibration-alert').count(),0);
    await context.close();
   }
   await f.send('operator',{action:'branch',doc:await idOf('failure','source'),kind:'retestRequest'});
