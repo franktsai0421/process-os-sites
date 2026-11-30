@@ -1,3 +1,4 @@
+import {testRemovalGrant,fixtureRemovalActor,verifyFixtureRemoval} from '@/lib/equipment-test-removal';
 import {calibrationFacts,lockedDateChanges} from '@/lib/piece-calibration-master';
 import {restoreEffects} from '@/lib/draft-restore-access';
 import { env } from 'cloudflare:workers';
@@ -59,13 +60,24 @@ async function effectiveCatalog(request: Request) {
 export async function GET(request: Request) {
   try {
     if (new URL(request.url).searchParams.get('catalog') === 'effective') return await effectiveCatalog(request);
-    const caseMetadata=new URL(request.url).searchParams.get('caseMetadata')==='1';
+    const query=new URL(request.url).searchParams;
+    if(query.has('fixtureRemoval')){
+      const auth=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode']});
+      const grant=testRemovalGrant(request);
+      if(!grant||grant.pieceId!==query.get('fixtureRemoval')||!await fixtureRemovalActor(request,auth,grant))return reply({error:'FORBIDDEN'},403);
+      const state=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode',KEY,'pieceCalibrationLedger','qualityMasterControl','iqcMasterControl','ipqcABMasterControl','ipqcCMasterControl'],modelKey:KEY});
+      const model=parseEquipmentWorkflow(state.values[KEY],state.recordStorage?.models.get(KEY));
+      return reply({pieceId:grant.pieceId,eligible:await verifyFixtureRemoval(request,state,model,grant)});
+    }
+    const caseMetadata=query.get('caseMetadata')==='1';
     const state = await readState({aggregateReadAhead:true,keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',KEY,'pieceCalibrationLedger'],modelKey:KEY,deferHistory:true,deferDependencyHistory:true});
     const actor = await identity(request, state);
     if (!actor || !(await can(request, state, 'equipment.view')))
       return reply({ error: '沒有查看檢具資料的權限' }, 403);
     const prepared=state.recordStorage?.models.get(KEY),control=prepared?parseEquipmentWorkflow(state.values[KEY],prepared):controlFrom(state.values[KEY]);
-    const body={ revision: state.revision, calibrationFacts:calibrationFacts(control.versions.find(v=>v.id===control.activeVersionId)?.equipment||[],state.values.pieceCalibrationLedger),control:'workflow'in control?visibleSharedControl(parseEquipmentWorkflow(state.values[KEY],prepared),await can(request,state,'approval.compare'),caseMetadata):control };
+    const grant=testRemovalGrant(request);
+    const testFixtureRemoval=grant&&await fixtureRemovalActor(request,state,grant)?grant.pieceId:null;
+    const body={ revision: state.revision, ...(testFixtureRemoval?{testFixtureRemoval}:{}), calibrationFacts:calibrationFacts(control.versions.find(v=>v.id===control.activeVersionId)?.equipment||[],state.values.pieceCalibrationLedger),control:'workflow'in control?visibleSharedControl(parseEquipmentWorkflow(state.values[KEY],prepared),await can(request,state,'approval.compare'),caseMetadata):control };
     return state.recordStorage&&!caseMetadata?recordJSONResponse(body,env.STATE_ARCHIVE,headers):reply(body);
   } catch (error) {
     console.error('[routine-equipment] load failed', error);

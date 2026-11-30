@@ -51,6 +51,7 @@ function fqcAggregateReadAheadCommand(command:ModuleDraftCommand|undefined){
 }
 export type WorkflowAdapter<T,C extends VersionedControl<T>>={
   key:string;scope:string;parse:(raw:string|undefined,prepared?:unknown)=>C;empty:()=>T;preparedModel?:boolean;
+  commitFence?:(state:State)=>{predicate:string;params:(string|number)[]}|undefined;
   prepareWrite?:(command:ModuleDraftCommand|undefined)=>Promise<{state:State;encode:(model:unknown)=>Promise<string>}|null>;
   // Opt in only when access reads identity/role state, never domain content.
   permissionOnlyRead?:boolean;
@@ -399,7 +400,9 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
         // Recheck session after immutable storage for original Begin, BOM atomic Save and exact equipment workflow.
         if((begin||(['fqc','iqc'].includes(adapter.scope)&&!!body.command)||adapter.key==='masterDataControl'&&['master:AB.catalog','master:C.catalog','master:LINES'].includes(adapter.scope)||adapter.key==='bomMasterControl'&&adapter.scope==='bom'&&body.command?.action==='save'&&body.command.moduleAction==='save-local-v1'||adapter.key==='routineEquipmentControl'&&adapter.scope==='routine-equipment')&&!await identity(request,state))return reply({error:'LOGIN_REQUIRED'},401);
         stage('state-cas');
-        const changed=await env.DB.prepare('UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?').bind(state.revision+1,encoded,at,state.revision).run();
+        const fence=adapter.commitFence?.(state);
+        const statement='UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?';
+        const changed=await env.DB.prepare(fence?statement+' AND '+fence.predicate:statement).bind(state.revision+1,encoded,at,state.revision,...(fence?.params||[])).run();
         if(changed.meta.changes!==1)continue;
         stage('response');
         if(transferSave&&equipmentTransferView(request))return reply({revision:state.revision+1,requestId,receipt});

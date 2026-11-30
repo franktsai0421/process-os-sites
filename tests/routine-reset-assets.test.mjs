@@ -137,7 +137,7 @@ void test('the proposed shell delta is confined to the four routine asset tags',
   expected=expected.replace(script('piece-calibration.js?v=20261127'),script('piece-calibration.js?v=20261130-calibration-list'));
   expected=expected.replace('piece-calibration.js?v=20261130-calibration-list','piece-calibration.js?v=20261130-report-evidence');
   expected=expected.replace('piece-calibration.css?v=20261127','piece-calibration.css?v=20261130-report-evidence');
-  expected=expected.replace('routine-equipment.js?v=20261128-calibration-transfer-dialog','routine-equipment.js?v=20261130-report-evidence');
+  expected=expected.replace('routine-equipment.js?v=20261128-calibration-transfer-dialog','routine-equipment.js?v=20261130-fixture-removal');
   expected=expected.replace('routine-equipment.css?v=20261128-transfer-dialog','routine-equipment.css?v=20261130-report-evidence');
   assert.equal(shell.replace(/\r\n/g,'\n'),expected.replace(/\r\n/g,'\n'));
 });

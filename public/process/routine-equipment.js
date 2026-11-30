@@ -20,6 +20,7 @@
   const pendingPhotos = new Map();
   const photo = item => pendingPhotos.get(item?.id)?.url || (item?.photoHidden ? '' : item?.photoId ? `${api}/photo?id=${item.photoId}` : item?.photoSource?.webPath || '');
   let calibrationFacts={};
+  let testFixtureRemoval=null;
   const vietnamToday = () => {
     try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date()); }
     catch { return new Date().toISOString().slice(0, 10); }
@@ -756,6 +757,7 @@
     if(localBeginReceipt&&body.control.workflow?.generation!==localBeginReceipt.generation)throw Error('STALE_GENERATION');
     if(controlActor!==actor){submitProblems=[];problemSnapshot=null;openErrors=false;}
     if(deliveryRecheck)readClient.confirmEquipmentDelivery(access);
+    testFixtureRemoval=body.testFixtureRemoval??null;
     if(body.calibrationFacts)calibrationFacts=body.calibrationFacts;
     control = body.control; revision = body.revision;controlActor=actor;readUnavailable=recovery;
     const version = selected();
@@ -1713,6 +1715,9 @@
       working === originalWorking && syncGeneration === originalGeneration &&
       selectedVersionId === originalVersion && editable() && permitted('master.delete') &&
       working.equipment.find(record => record.id === id) === item;
+    const effectiveRow=(active()?.equipment || []).find(record=>record.id===id);
+    const fixtureCandidate=id===testFixtureRemoval&&effectiveRow?.enabled===false&&item.enabled===false;
+    const cannotDelete = !!item.sourceRow || !!item.effectiveAt || (effectiveRow&&!fixtureCandidate);
     const owner=captureTransferOwner(),before=JSON.stringify(item),action={id,owner,controller:new AbortController()};
     referenceAction=action;
     const timer=setTimeout(()=>action.controller.abort(),45000);
@@ -1723,6 +1728,14 @@
       // A display cache may be stale or partial; destructive actions require a
       // complete fresh check and retain their original actor/draft context.
       refs = await queryAllQualityReferences(id, { strict: true, signal:action.controller.signal });
+      if(fixtureCandidate){
+        const response=await fetch(api+'?fixtureRemoval='+encodeURIComponent(id),{cache:'no-store',headers:headers(),signal:action.controller.signal});
+        const proof=response.ok?await response.json():null;
+        if(!sameContext()||!transferOwnerCurrent(owner)||referenceAction!==action)return;
+        if(proof?.pieceId!==id||proof.eligible!==true){
+          message=t('無法核實這件測試檢具的刪除資格，已保留草稿。','Không xác minh được điều kiện xóa thiết bị thử nghiệm; đã giữ bản nháp.');return;
+        }
+      }
       if(referenceAction===action)message=t('引用檢查已完成；尚未刪除。','Đã kiểm tra tham chiếu; chưa xóa.');
     } catch {
       if (sameContext()&&referenceAction===action&&transferOwnerCurrent(owner)) {
@@ -1762,15 +1775,15 @@
       return;
     }
 
-    const cannotDelete = !!item.sourceRow || !!item.effectiveAt || (active()?.equipment || []).some(record => record.id === id);
     if (cannotDelete) {
       message = t(
-        '已生效或來源檢具不可刪除；如已停用，請於編輯表單中將設備狀態改為「未啟用」。',
-        'Thiết bị đã hiệu lực hoặc từ nguồn không thể xóa; nếu ngưng dùng, hãy đổi trạng thái thành "Chưa kích hoạt" trong biểu mẫu.'
+        '這件已生效或有來源紀錄的檢具受保護；停用後仍保留在主檔。',
+        'Thiết bị đã có hiệu lực hoặc có hồ sơ nguồn được bảo vệ và vẫn được lưu trong danh mục sau khi ngừng sử dụng.'
       );
       render();
       return;
     }
+
 
     const title = `${item.assetCode} · ${displayName(item) || item.pieceMark}`;
     if (!confirm(t(`確定刪除【${title}】？`, `Bạn có chắc muốn xóa 【${title}】?`))) return;

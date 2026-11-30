@@ -9,7 +9,7 @@ const empty=()=>{
 };
 async function deletionCase(mode){let settle,reject;const original={equipment:[{id:'synthetic-equipment',assetCode:'QA',name:'Synthetic'},{id:'retain'}]},calls={writes:0,confirms:0,query:0};
  const context={actor:'qa',identity:()=>({id:context.actor}),controlActor:'qa',working:original,syncGeneration:'g1',selectedVersionId:'draft1',enabled:true,editable:()=>context.enabled,permitted:()=>true,
-  referenceAction:null,AbortController,setTimeout,clearTimeout,captureTransferOwner:()=>context.actor,transferOwnerCurrent:owner=>owner===context.actor,
+  testFixtureRemoval:null,referenceAction:null,AbortController,setTimeout,clearTimeout,captureTransferOwner:()=>context.actor,transferOwnerCurrent:owner=>owner===context.actor,
   equipmentRefCache:new Map([['synthetic-equipment',empty()]]),queryAllQualityReferences:(_id,options)=>{assert.equal(options.strict,true);calls.query++;return new Promise((resolve,fail)=>{settle=resolve;reject=fail;});},active:()=>({equipment:[]}),t:zh=>zh,displayName:item=>item.name,
   confirm:()=>{calls.confirms++;if(mode==='cancel')return false;if(mode==='confirm-actor'&&calls.confirms===2)context.actor='other';return true;},alert(){},render(){},pendingPhotos:new Map(),selectedEquipmentId:'',editingEquipmentId:'',formSnapshot:null,
   writeShared:async()=>{calls.writes++;}};

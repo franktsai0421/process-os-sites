@@ -5,6 +5,10 @@ on:
     paths:
       - 'app/api/piece-calibration/**'
       - 'lib/piece-calibration*'
+      - 'lib/equipment-test-removal.ts'
+      - 'lib/equipment-workflow.ts'
+      - 'app/api/routine-equipment/**'
+      - 'tests/equipment-test-removal-browser.test.mjs'
       - 'public/process/piece-calibration.*'
       - 'tests/piece-calibration*'
       - '.github/workflows/piece-calibration-review.yml'
@@ -30,4 +34,4 @@ jobs:
       - run: npx tsc --noEmit --incremental false
       - run: npx playwright install --with-deps chromium
       - run: npm run build
-      - run: node --test --test-concurrency=1 tests/piece-calibration-reset-model.test.mjs tests/piece-calibration-native-integration.test.mjs tests/piece-calibration-native-browser.test.mjs tests/piece-calibration-workflow-browser.test.mjs tests/piece-calibration-evidence-browser.test.mjs tests/piece-calibration-scoped-storage.test.mjs tests/piece-calibration-checkpoint-io.test.mjs tests/piece-calibration-checkpoint-preflight.test.mjs
+      - run: node --test --test-concurrency=1 tests/piece-calibration-reset-model.test.mjs tests/piece-calibration-native-integration.test.mjs tests/piece-calibration-native-browser.test.mjs tests/piece-calibration-workflow-browser.test.mjs tests/piece-calibration-evidence-browser.test.mjs tests/equipment-test-removal-browser.test.mjs tests/piece-calibration-scoped-storage.test.mjs tests/piece-calibration-checkpoint-io.test.mjs tests/piece-calibration-checkpoint-preflight.test.mjs
