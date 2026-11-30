@@ -227,6 +227,7 @@ export async function verifyFixtureRemoval(
     const text = state.values[key];
     if (text.includes('__immutableBody') || text.includes(id)) return false;
   }
+  if (!state.values.pieceCalibrationLedger) return false;
   const ledger = readLedger(state.values.pieceCalibrationLedger);
   if (
     digest(stableDraftJSON(ledger)) !== g.ledgerSha256 ||

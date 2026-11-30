@@ -263,7 +263,9 @@ async function withInterveningChange(f, key, change, check) {
   const previous = JSON.parse(row.values);
   const { values } = await records.decodeRecordValues(bucket, previous, {});
   const input = key in values ? JSON.parse(values[key]) : null;
-  values[key] = JSON.stringify(change(input));
+  const value = change(input);
+  if (value === undefined) delete values[key];
+  else values[key] = JSON.stringify(value);
   const encoded = await records.encodeRecordValues(bucket, values);
   const update = await f.db
     .prepare(
@@ -373,6 +375,12 @@ async function checkApprovalGuards(f, read, dispatch, piece) {
       cannotApprove,
     );
   }
+  await withInterveningChange(
+    f,
+    'pieceCalibrationLedger',
+    () => undefined,
+    cannotApprove,
+  );
   await withInterveningChange(
     f,
     'pieceCalibrationLedger',
