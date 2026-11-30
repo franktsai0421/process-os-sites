@@ -196,3 +196,47 @@ test('after IQC Reset, same-day frequency approval previews only jobs a new plan
   assert.equal(planned.documents.length,1);assert(planned.jobs.every(j=>j.canPlan===false));
   assert.equal(planned.jobs.filter(j=>j.planId===planned.documents[0].id).length,3);
 });
+
+test('V36 preview and activation open only authoritative bodies in the Vietnam calendar window',async t=>{
+  const {origin}=require('../scripts/routine-reset-authority-fixture.cjs');
+  const day='2026-11-30';
+  t.mock.timers.enable({apis:['Date'],now:new Date(day+'T00:05:00+07:00')});
+  const {f,cookie}=await require('../scripts/fqc-reset-request-fixture.cjs')(t,{format:'records'});
+  const stored=()=>f.db.prepare('SELECT revision,"values" FROM shared_state WHERE id=1').get();
+  await f.mutate(values=>{
+    const snapshot={categories:[],suppliers:[],parts:[part('v36')],errors:[{id:'error-v36',partCode:'CODE-v36',code:'SYN'}],
+      items:Array.from({length:8},(_,i)=>item('rule-'+i,'v36',[rule('month-'+i,'month')]))};
+    const versions=Array.from({length:36},(_,i)=>{
+      const at=new Date(Date.UTC(2026,8,1+i)).toISOString();
+      return {id:'v'+(i+1),number:i+1,status:i===35?'approved':'superseded',createdAt:at,creatorId:'author',
+        baseVersionId:i?'v'+i:null,history:[{at,actorId:'reviewer',action:'approve'}],snapshot:{...snapshot,archiveNumber:i}};
+    });
+    const active=versions.at(-1);
+    const review={id:active.id,status:'approved',savedId:'save-36',baseId:active.baseVersionId,
+      at:active.createdAt,actor:{id:'author'},result:{actor:{id:'reviewer',name:'Reviewer'},at:active.createdAt},content:snapshot};
+    values.iqcMasterControl=JSON.stringify({activeVersionId:active.id,versions,workflow:{working:{items:[]},cases:[review]}});
+  });
+  const before=stored(),refs=JSON.parse(before.values).__processRecords.values;
+  const master=JSON.parse(f.objects.get(refs.iqcMasterControl.key));
+  const irrelevant=new Set(master.versions.map(v=>v.snapshot.__immutableBody.key));
+  irrelevant.add(master.workflow.working.__immutableBody.key);
+  const required=master.workflow.cases[0].content.__immutableBody.key;
+  const route=f.load('app/api/routine-iqc/route.ts'),headers={origin,cookie:await cookie('frank'),'content-type':'application/json'};
+  const request=(query='',body)=>route[body?'POST':'GET'](new Request(origin+'/api/routine-iqc'+query,
+    {method:body?'POST':'GET',headers,...(body?{body:JSON.stringify(body)}:{})}));
+  f.hooks.get=key=>{if(irrelevant.has(key))throw Error('Irrelevant archive read');};
+  const preview=await request('?preview=1&start='+day);
+  assert.equal(preview.status,200);
+  const p=await preview.json();assert.equal(p.total,8);assert.deepEqual(stored(),before);
+  const cmd={action:'configure',operationId:'v36-schedule-start',expectedRevision:0,expectedStateRevision:p.stateRevision,
+    start:day,confirm:'START IQC',startAck:true,reason:'synthetic regression',scope:'routine-iqc-only'};
+  f.hooks.get=key=>{if(key===required)throw Error('Required approved snapshot unavailable');};
+  assert.equal((await request('?preview=1&start='+day)).status,503);
+  assert.equal((await request('',cmd)).status,503);assert.deepEqual(stored(),before);
+  f.hooks.get=key=>{if(irrelevant.has(key))throw Error('Irrelevant archive read');};
+  assert.equal((await request('',cmd)).status,200);
+  const state=await (await request()).json();assert.equal(state.jobs.length,8);
+  assert.deepEqual(state.jobs.map(job=>[job.source.code,job.start,job.end]),p.jobs.map(job=>[job.code,job.start,job.end]));
+  const after=JSON.parse(stored().values).__processRecords.values;
+  for(const [key,ref] of Object.entries(refs))if(key!=='routineIqcControl')assert.deepEqual(after[key],ref);
+});

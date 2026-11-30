@@ -292,18 +292,13 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
 
 // Prepare only the IQC calendar target. Keep other modules' immutable refs
 // intact. The general encoder continues to reject partial state writes.
-export async function prepareRoutineIqcStart(bucket:Bucket,raw:string,authority:string[]){
- return prepareRoutineStart(bucket,raw,'routineIqcControl',{keys:[...authority,'routineIqcControl','iqcMasterControl'],aggregateReadAhead:true,projectValue:(key,value)=>{
-  if(key!=='iqcMasterControl')return value;
-  const master=JSON.parse(value);
-  if(!Array.isArray(master?.versions)||master.workflow&&!Array.isArray(master.workflow.cases))return value;
-  // Timeline resolution still needs retired versions and their case metadata,
-  // including rejected cases which must never establish an approved baseline.
-  const versions=master.versions.filter((v:{id:string;status:string})=>v.id===master.activeVersionId||v.status==='approved'||v.status==='superseded');
-  const ids=new Set(versions.map((v:{id:string})=>v.id));
-  return JSON.stringify({activeVersionId:master.activeVersionId,versions,
-   ...(master.workflow?{workflow:{cases:master.workflow.cases.filter((c:{id:string})=>ids.has(c.id))}}:{})});
- }});
+export async function prepareRoutineIqcStart(bucket:Bucket,raw:string,authority:string[],
+ projectMaster:(raw:string,values:Record<string,string>)=>string){
+ const selected=await prepareRoutineStart(bucket,raw,'routineIqcControl',{keys:[...authority,'routineIqcControl'],aggregateReadAhead:true});
+ if(!selected)return null;
+ const master=await decodeRecordValues(bucket,JSON.parse(raw),{keys:['iqcMasterControl'],
+  projectValue:(_key,value)=>projectMaster(value,selected.values)});
+ return {...selected,values:{...selected.values,...master.values}};
 }
 
 // Legacy routine schedules consume the effective AB product catalog. Page-v1
