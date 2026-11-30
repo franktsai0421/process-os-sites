@@ -30,4 +30,4 @@ jobs:
       - run: npx tsc --noEmit --incremental false
       - run: npx playwright install --with-deps chromium
       - run: npm run build
-      - run: node --test --test-concurrency=1 tests/piece-calibration-reset-model.test.mjs tests/piece-calibration-native-integration.test.mjs tests/piece-calibration-native-browser.test.mjs
+      - run: node --test --test-concurrency=1 tests/piece-calibration-reset-model.test.mjs tests/piece-calibration-native-integration.test.mjs tests/piece-calibration-native-browser.test.mjs tests/piece-calibration-workflow-browser.test.mjs tests/piece-calibration-scoped-storage.test.mjs tests/piece-calibration-checkpoint-io.test.mjs tests/piece-calibration-checkpoint-preflight.test.mjs

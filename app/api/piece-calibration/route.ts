@@ -1,7 +1,8 @@
 import {env} from 'cloudflare:workers';
-import {readState,readSharedStateRow,stateRevisionIsCurrent,identity,can,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
+import {readState,readSharedStateRow,stateRevisionIsCurrent,calibrationPermissionPhase,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
 import {preparePieceCalibrationRecords,isImmutableRecordBody,readImmutableRecord} from '@/lib/state-records';
 import {archivedPieces,catalog,readLedger,effective,transition,stateFor} from '@/lib/piece-calibration.mjs';
+import {calibrationMetadata} from '@/lib/piece-calibration-metadata.mjs';
 import {prepareResetCheckpoint} from '@/lib/piece-calibration-checkpoint.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
 import {blockingEquipmentStandards,blockingStoredEquipmentStandards,ledgerKey} from '@/lib/piece-calibration-master';
@@ -9,51 +10,61 @@ import {calibrationCode,vietnamToday} from '@/lib/routine-equipment';
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:responseHeaders});
 const masterKey='routineEquipmentControl';
 const rights:Record<string,string[]>={newPlan:['routine.create','routine.save'],save:['routine.edit','routine.save'],discard:['routine.edit','routine.save'],branch:['routine.create'],submit:['routine.submit'],withdraw:['routine.withdraw'],approve:['approval.view','routine.approve'],return:['approval.view','routine.return'],resetPreview:['routine.settings','routine.delete'],reset:['routine.settings','routine.delete']};
+function resetRevisionConflict(stage:'confirm-start'|'before-archive'|'commit'){
+ // Only fixed stage names may enter diagnostics. Keep the public error stable.
+ console.warn('calibration-reset-revision',stage);
+ return reply({error:'REVISION'},409);
+}
 async function handle(request:Request,write:boolean){
  const flags=env as unknown as Record<string,string>;
  if(flags.PIECE_CALIBRATION_ENABLED!=='1')return reply({error:'DISABLED'},404);
  if(write&&!sameOrigin(request))return reply({error:'ORIGIN'},403);
  let checkingScrapReferences=false;
  try{
-  const row=await readSharedStateRow();
-  if(!row)throw Error('CALIBRATION_UNAVAILABLE');
-  const scoped=await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row);
-  const state=scoped?.state??await readState(),v=state.values,actor=await identity(request,state);
-  if(!actor||!await can(request,state,'routine.view')||!await can(request,state,'equipment.view'))return reply({error:'FORBIDDEN'},403);
-  async function allowed(action:string){
+  const countOnly=!write&&new URL(request.url).searchParams.get('pending-count')==='1';
+  const row=countOnly?null:await readSharedStateRow();
+  if(!countOnly&&!row)throw Error('CALIBRATION_UNAVAILABLE');
+  const scoped=row&&await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row);
+  const state=scoped?.state??await readState(countOnly?{
+   keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',ledgerKey],aggregateReadAhead:true
+  }:{}),v=state.values;
+  const phase=await calibrationPermissionPhase(request,state),actor=phase.actor;
+  if(!actor||!phase.allowed('routine.view')||!phase.allowed('equipment.view'))return reply({error:'FORBIDDEN'},403);
+  function allowed(action:string){
    if(!Object.hasOwn(rights,action))return false;
    if(action.startsWith('reset')&&(actor?.role!=='admin'||flags.PIECE_CALIBRATION_RESET_ENABLED!=='1'))return false;
-   for(const key of rights[action])if(!await can(request,state,key))return false;
-   return true;
+   return rights[action].every(key=>phase.allowed(key));
   }
-  const revision=state.revision,now=new Date().toISOString(),today=vietnamToday();
-  const ledger=readLedger(v[ledgerKey]),master=effective(v[masterKey],calibrationCode);
-  if(!write){
-   if(new URL(request.url).searchParams.get('pending-count')==='1'){
-    if(!await can(request,state,'approval.view'))return reply({error:'FORBIDDEN'},403);
+  const revision=state.revision;
+  const ledger=readLedger(v[ledgerKey]);
+  if(countOnly){
+    if(!phase.allowed('approval.view')||!await phase.current())return reply({error:'FORBIDDEN'},403);
     return reply({identityId:actor.id,revision,pendingCount:ledger.docs.filter((d:{status:string})=>d.status==='pending').length});
-   }
-   const actions=[];for(const action of Object.keys(rights))if(await allowed(action))actions.push(action);
+  }
+  const now=new Date().toISOString(),today=vietnamToday(),master=effective(v[masterKey],calibrationCode);
+  if(!write){
+   const actions=Object.keys(rights).filter(allowed);
    const items=catalog(ledger,master,today);
+   if(!await phase.current())return reply({error:'FORBIDDEN'},403);
    return reply({revision,actions,items,docs:ledger.docs,archive:archivedPieces(ledger,master,items),today,photoUploadAllowed:actions.includes('save')});
   }
   if(v.maintenanceMode==='1')return reply({error:'MAINTENANCE'},503);
   const cmd=await request.json() as {action:string;id?:string|null;planId?:string;doc?:string;revision?:number;confirm?:string;token?:string};
   if(!cmd||typeof cmd.action!=='string')return reply({error:'ACTION'},400);
-  if(!await allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
+  if(!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
   const all=cmd.id===null&&cmd.planId===undefined;
   if(cmd.action==='reset'&&!all&&(typeof cmd.planId!=='string'||!cmd.planId||cmd.id!==undefined))return reply({error:'SCOPE'},400);
   if(cmd.action==='reset'&&cmd.confirm===(all?'RESET all':'RESET round')&&typeof cmd.token==='string'){
    const prior=ledger.audit.find((a:{intentDigest:string;action:string;actorId:string;baseRevision:number;planId:string|null;scope:string})=>a.action==='calibration-reset'&&a.intentDigest===cmd.token&&a.actorId===actor.id&&a.baseRevision===cmd.revision&&a.scope===(all?'all':'round')&&a.planId===(all?null:cmd.planId));
-   if(prior)return reply({revision,resetAppliedAtRevision:prior.resultRevision});
+   if(prior)return await phase.current()?reply({revision,resetAppliedAtRevision:prior.resultRevision}):reply({error:'FORBIDDEN'},403);
   }
-  if(cmd.revision!==revision)return reply({error:'REVISION'},409);
+  if(cmd.revision!==revision)return cmd.action==='reset'?resetRevisionConflict('confirm-start'):reply({error:'REVISION'},409);
   let next,doc,resetPreview;
   if(cmd.action.startsWith('reset')){
    if(!master)return reply({error:'EMPTY'},422);
    const intent=resetIntent({master:JSON.parse(v[masterKey]),ledger,revision},cmd.id,today,cmd.planId);
    const token=await resetToken({...intent.preview,actorId:actor.id});
-   if(cmd.action==='resetPreview')return reply({...intent.preview,token});
+   if(cmd.action==='resetPreview')return await phase.current()?reply({...intent.preview,token}):reply({error:'FORBIDDEN'},403);
    if(cmd.confirm!==(all?'RESET all':'RESET round')||token!==cmd.token)return reply({error:'CONFIRM'},400);
    resetPreview=intent.preview;
    next=applyReset(intent,{actorId:actor.id,at:now,token});
@@ -62,7 +73,10 @@ async function handle(request:Request,write:boolean){
    const target=next.docs.find((d:{id:string})=>d.id===cmd.doc);
    if(cmd.action==='newPlan')doc=next.docs.at(-1)?.id;
    if(target&&['save','submit','approve'].includes(cmd.action)){
-    for(const id of new Set<string>(target.rows.flatMap((r:{photos:string[]})=>r.photos)))if(ledger.revokedPhotos?.includes(id)||!await env.STATE_ARCHIVE.head('piece-calibration/photos/'+id))return reply({error:'PHOTO_MISSING'},422);
+    const photos=[...new Set<string>(target.rows.flatMap((r:{photos:string[]})=>r.photos))];
+    for await(const present of calibrationMetadata(photos,(id:string)=>!ledger.revokedPhotos?.includes(id)&&env.STATE_ARCHIVE.head('piece-calibration/photos/'+id))){
+     if(!present)return reply({error:'PHOTO_MISSING'},422);
+    }
     if(cmd.action==='approve'&&target.kind==='scrapRequest'){
      checkingScrapReferences=true;
      const id=target.ids[0];
@@ -100,14 +114,15 @@ async function handle(request:Request,write:boolean){
   const ledgerValue=JSON.stringify(next);
   const encoded=scoped?await scoped.encode(ledgerValue,masterChanged?full:null):
    await encodeValues({...v,[ledgerKey]:ledgerValue,...(masterChanged?{[masterKey]:JSON.stringify(full)}:{})},state);
-  if(!await allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
+  if(!await phase.current()||!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
   await confirmSources?.();
   const sql='UPDATE shared_state SET revision=?, "values"=?, updated_at=? WHERE id=1 AND revision=?';
-  const result=scoped?await env.DB.prepare(sql+' AND "values"=?').bind(revision+1,encoded,now,revision,row.values).run():
+  const result=scoped&&row?await env.DB.prepare(sql+' AND "values"=?').bind(revision+1,encoded,now,revision,row.values).run():
    await env.DB.prepare(sql).bind(revision+1,encoded,now,revision).run();
-  return result.meta.changes===1?reply({revision:revision+1,...(doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})}):reply({error:'REVISION'},409);
+  if(result.meta.changes!==1)return cmd.action==='reset'?resetRevisionConflict('commit'):reply({error:'REVISION'},409);
+  return reply({revision:revision+1,...(doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})});
  }catch(e){
-  if(e instanceof Error&&e.message==='CALIBRATION_RESET_STALE')return reply({error:'REVISION'},409);
+  if(e instanceof Error&&e.message==='CALIBRATION_RESET_STALE')return resetRevisionConflict('before-archive');
   if(e instanceof ResetConflict)return reply({error:e.message,blockers:e.blockers},409);
   const code=e instanceof Error?e.message:'';
   if(checkingScrapReferences){

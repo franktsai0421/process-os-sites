@@ -197,3 +197,33 @@ test('scrap checks hidden live rows, pending cases and open saved selections wit
   assert.deepEqual(await snap(f),before);assert.deepEqual(puts,[]);
  }finally{await f.close();}
 });
+
+void test('pending badge reads authorized ledger only and session revocation at delivery or commit denies the operation',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  const {doc}=await f.send('operator',{action:'newPlan',ids:['source']});
+  await f.send('operator',{action:'save',doc,start:'2026-01-01',end:'2026-12-31'});
+  await f.send('operator',{action:'submit',doc});
+  const before=await snap(f),refs=JSON.parse(before.values).__processRecords.values;
+  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE');
+  const keys=[];
+  let missing,atFence=false,revocations=0;
+  const db={prepare(sql){
+   if(!sql.includes('process_revoked_sessions'))return f.db.prepare(sql);
+   return {bind:(...args)=>({first:()=>++revocations===2&&atFence?{expires_at:Date.now()+60000}:f.db.prepare(sql).bind(...args).first()})};
+  }};
+  const store={get:key=>{keys.push(key);return key===missing?null:bucket.get(key);},head:key=>bucket.head(key),put:(...args)=>bucket.put(...args)};
+  const route=loader({...f.settings.syntheticBindings,PROCESS_SESSION_REVOCATION_ENABLED:'1',DB:db,STATE_ARCHIVE:store})('app/api/piece-calibration/route.ts');
+  const badge=actor=>route.GET(new Request(f.url.origin+endpoint+'?pending-count=1',{headers:{cookie:'process_demo='+f.cookie(actor)}}));
+  missing=refs.routineEquipmentControl.key;
+  assert.deepEqual(await (await badge('reviewer')).json(),{identityId:'reviewer',revision:before.revision,pendingCount:1});
+  assert(!keys.includes(missing));assert(keys.includes(refs.pieceCalibrationLedger.key));
+  assert.equal((await badge('viewer')).status,403);assert.equal((await badge('outsider')).status,403);
+  missing=refs.pieceCalibrationLedger.key;assert.equal((await badge('reviewer')).status,503);
+  missing=null;atFence=true;revocations=0;
+  assert.equal((await badge('reviewer')).status,403);
+  revocations=0;
+  const res=await route.POST(new Request(f.url.origin+endpoint,{method:'POST',headers:{origin:f.url.origin,cookie:'process_demo='+f.cookie('reviewer'),'content-type':'application/json'},body:JSON.stringify({action:'approve',revision:before.revision,doc})}));
+  assert.equal(res.status,403);assert.deepEqual(await snap(f),before);
+ }finally{await f.close();}
+});

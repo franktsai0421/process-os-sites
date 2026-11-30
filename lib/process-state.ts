@@ -271,6 +271,11 @@ export async function createFqcPermissionPhase(request:Request,state:State){
   if(url.pathname!=='/api/fqc/workflow'||url.searchParams.has('scope'))throw Error('INVALID_PERMISSION_PHASE');
   return createWorkflowPermissionPhase(request,state);
 }
+// One authority snapshot per calibration request. Recheck the session at delivery or CAS.
+export function calibrationPermissionPhase(request:Request,state:State){
+  if(new URL(request.url).pathname!=='/api/piece-calibration')throw Error('INVALID_PERMISSION_PHASE');
+  return createWorkflowPermissionPhase(request,state);
+}
 // Only the routine entry reads share one permission evaluation per snapshot.
 export async function createRoutineEntryPermissionPhase(request:Request,state:State){
   const url=new URL(request.url),query=url.searchParams;

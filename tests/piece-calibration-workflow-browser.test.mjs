@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {setup,endpoint,photoBytes} from './piece-calibration-native-fixture.mjs';
+
+void test('calibration forms and version confirmation carry a failed piece through retest and retirement',async t=>{
+  const f=await setup('1','1',{transfer:false});
+  let browser;
+  try {
+    browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
+    const origin=f.url.origin;
+    const home=origin+'/process/?system=quality&view=quality-inspections&rfModule=calibration';
+    const review=origin+'/process/?system=quality&view=approval&approvalTab=routine&rfModule=calibration';
+    async function open(actor) {
+      const page=await browser.newPage({serviceWorkers:'block'});
+      await page.context().addCookies([{name:'process_demo',value:f.cookie(actor),url:origin}]);
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      page.setDefaultTimeout(10000);
+      return page;
+    }
+    const editor=await open('operator'),reviewer=await open('reviewer');
+    const measurements=[];
+    async function click(page,selector,action) {
+      const start=performance.now();
+      const isCalibration=r=>new URL(r.url()).pathname===endpoint;
+      let expected;
+      const persisted=page.waitForResponse(async r=>isCalibration(r)&&r.request().method()==='GET'&&!new URL(r.url()).search&&(await r.json()).revision===expected);
+      const [result,read]=await Promise.all([
+        page.waitForResponse(r=>{
+          if(!isCalibration(r)||r.request().method()!=='POST')return false;
+          const cmd=r.request().postDataJSON();if(cmd.action!==action)return false;
+          expected=cmd.revision+1;return true;
+        }), persisted,
+        page.locator(selector).click()
+      ]);
+      const receipt=await result.json(),state=await read.json();
+      assert.equal(result.status(),200,JSON.stringify(receipt));
+      assert.equal(state.revision,receipt.revision);
+      measurements.push([action,Math.round(performance.now()-start)]);
+      return {receipt,state};
+    }
+    const day=(await f.state()).today;
+    const start=performance.now();
+    await editor.goto(home);
+    await editor.locator('[data-id="source"]').check();
+    measurements.push(['open and select',Math.round(performance.now()-start)]);
+    const {receipt:{doc:plan}}=await click(editor,'[data-create]','newPlan');
+    await editor.locator('[name=start]').fill(day);
+    await editor.locator('[name=end]').fill(day);
+    await click(editor,'[data-act=save]','save');
+    await click(editor,'[data-act=submit]','submit');
+    await click(editor,'[data-act=withdraw]','withdraw');
+    async function approve(doc) {
+      await click(editor,'[data-act=submit]','submit');
+      await reviewer.goto(review);
+      await reviewer.locator('[data-open="'+doc+'"]').click();
+      await reviewer.locator('[data-act=approve]').click();
+      const {state}=await click(reviewer,'[data-confirm-approve]','approve');
+      assert.equal(state.docs.find(d=>d.id===doc).status,'approved');
+      return state;
+    }
+    let state=await approve(plan);
+    async function edit(kind,stage) {
+      const doc=state.docs.findLast(d=>d.kind===kind&&d.status==='draft').id;
+      await editor.goto(home+'&calStage='+stage);
+      await editor.locator('[data-open="'+doc+'"]').click();
+      return doc;
+    }
+    async function failedReport(kind) {
+      const doc=await edit(kind,'initial');
+      await editor.locator('[name=day]').fill(day);
+      await editor.locator('[name=outcome]').selectOption('fail');
+      await editor.locator('[name=photos]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:photoBytes});
+      const saved=await click(editor,'[data-act=save]','save');
+      assert.equal(saved.state.docs.find(d=>d.id===doc).rows[0].photos.length,1);
+      state=await approve(doc);
+    }
+    async function branch(kind) {
+      await editor.goto(home+'&calStage=failure');
+      ({state}=await click(editor,'[data-branch="'+kind+'"]','branch'));
+      return edit(kind,'failure');
+    }
+    await failedReport('initial');
+    const scheduled=await branch('retestRequest');
+    await editor.locator('[name=scheduled]').fill(day+'T08:00');
+    await click(editor,'[data-act=save]','save');
+    state=await approve(scheduled);
+    await failedReport('retest');
+    const scrap=await branch('scrapRequest');
+    await editor.locator('[name=reason]').fill('Synthetic retirement after retest');
+    await click(editor,'[data-act=save]','save');
+    state=await approve(scrap);
+    assert.equal(state.items.find(row=>row.id==='source').status,'retired');
+    t.diagnostic('Local Chromium milliseconds through persisted readback '+JSON.stringify(measurements));
+  } finally {await browser?.close();await f.close();}
+});
+
+void test('closing a stale all-reset and previewing again reads the peer edit and requires a new confirmation',async()=>{
+  const f=await setup('1','1',{transfer:false});
+  let browser;
+  try {
+    const {doc}=await f.send('operator',{action:'newPlan',ids:['source','target']});
+    browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
+    const page=await browser.newPage({serviceWorkers:'block'});
+    await page.context().addCookies([{name:'process_demo',value:f.cookie('frank'),url:f.url.origin}]);
+    await page.route('**/*',route=>new URL(route.request().url()).origin===f.url.origin?route.continue():route.abort());
+    page.setDefaultTimeout(8000);
+    let confirmations=0;
+    page.on('request',r=>{if(new URL(r.url()).pathname===endpoint&&r.method()==='POST'&&r.postDataJSON().action==='reset')confirmations++;});
+    await page.goto(f.url.origin+'/process/?system=quality&view=quality-inspections&rfModule=calibration');
+    async function click(selector,action,status){
+      const [response]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='POST'&&r.request().postDataJSON().action===action),page.locator(selector).click()]);
+      assert.equal(response.status(),status);
+      return response.json();
+    }
+    const original=await click('[data-reset]','resetPreview',200);
+    const peer=await f.send('operator',{action:'save',doc,start:'2026-01-01',end:'2026-12-31'});
+    assert.deepEqual(await click('[data-reset-confirm]','reset',409),{error:'REVISION'});
+    assert(await page.locator('[data-reset-confirm]').isDisabled());
+    await page.locator('[data-reset-close]').click();
+    const fresh=await click('[data-reset]','resetPreview',200);
+    assert.equal(fresh.revision,peer.revision);assert.notEqual(fresh.token,original.token);
+    assert.equal(confirmations,1);assert.equal((await f.state()).docs[0].end,'2026-12-31');
+    const receipt=await click('[data-reset-confirm]','reset',200);
+    assert.equal(receipt.resetAppliedAtRevision,fresh.revision+1);
+    assert.equal((await f.state()).docs.length,0);
+  }finally{await browser?.close();await f.close();}
+});

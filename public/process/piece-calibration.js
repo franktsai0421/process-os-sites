@@ -398,7 +398,7 @@ async function api(cmd){
 }
 async function sync(){const seq=++gen;const next=await api();if(seq!==gen||!context.current())return;state=next;indexPieceLabels([...next.items,...(next.archive||[])]);reconcile();if(state.actions.includes('approve')||state.actions.includes('return'))context.recordCount?.(next.revision,next.docs.filter(d=>d.status==='pending').length);for(const id of selected)if(!state.items.some(r=>r.id===id&&r.selectable))selected.delete(id);
  get('[data-count]').textContent=context.review?n('review')+' · '+state.docs.filter(d=>d.status==='pending').length:t('設備主檔已核准單件','Thiết bị theo danh mục đã duyệt')+' · '+state.items.length;paintStage();renderFilters();renderRows();renderDocs();get('[data-reset]').hidden=context.review||!allowed('reset');}
-let resetPreview=null,resetFocus=null;
+let resetPreview=null,resetFocus=null,staleResetPreview=false;
 const resetIssue=code=>({
  EMPTY:t('沒有可重設的校準輪次。','Không có đợt hiệu chuẩn để đặt lại.'),
  RESET_CHECKPOINT_UNVERIFIED:t('無法完整驗證本次重設的復原資料。請保留現有紀錄並聯絡管理者。','Không thể xác minh đầy đủ bản khôi phục cho lần đặt lại này. Hãy giữ nguyên hồ sơ và liên hệ quản trị viên.'),
@@ -418,7 +418,10 @@ function renderReset(){
 }
 async function previewReset(id,button,planId){
  if(dirty)throw Error(t('請先儲存或放棄尚未儲存的內容。','Hãy lưu hoặc bỏ thay đổi chưa lưu trước.'));
- const p=await api({action:'resetPreview',id,planId}).catch(e=>{throw Error(resetIssue(e.message)+(e.blockers?.length?' '+e.blockers.map(b=>[b.assetCode,b.mark,b.planId].filter(Boolean).join(' · ')).join('；'):''));});
+ // A stale confirmation leaves the page on its old revision. Closing and opening
+ // the preview again must read a new snapshot, while confirmation always uses the displayed token.
+ if(staleResetPreview){await sync();if(!context.current())return;staleResetPreview=false;}
+ const p=await api({action:'resetPreview',id,planId}).catch(e=>{if(e.message==='REVISION')staleResetPreview=true;throw Error(resetIssue(e.message)+(e.blockers?.length?' '+e.blockers.map(b=>[b.assetCode,b.mark,b.planId].filter(Boolean).join(' · ')).join('；'):''));});
  if(!context.current())return;
  resetPreview=p;resetFocus=button;get('[data-reset-dialog]').showModal();renderReset();get('[data-reset-close]').focus();
 }
@@ -432,6 +435,7 @@ async function confirmReset(button){
   chosen=null;docFilter='';selected.clear();confirmation=null;get('[data-reset-dialog]').close();if(get('[data-piece-dialog]').open)get('[data-piece-dialog]').close();
   await sync();tell(t('校準資料已重設，設備仍保留。','Đã đặt lại dữ liệu hiệu chuẩn và giữ nguyên thiết bị.'));
  }catch(e){
+  if(e.message==='REVISION')staleResetPreview=true;
   const target=get('[data-reset-feedback]');if(target)target.textContent=resetIssue(e.message);else tell(resetIssue(e.message));
   if(e.message==='REVISION'||e.message==='CONFIRM'||e.message==='BASELINE_UNVERIFIED'||e.message==='RESET_CHECKPOINT_UNVERIFIED'){button.disabled=true;return;}
   button.disabled=false;
