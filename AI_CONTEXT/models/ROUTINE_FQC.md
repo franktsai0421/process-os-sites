@@ -1,3 +1,9 @@
+## FQC／IQC Reset 與開始日期
+
+特殊功能展開時會讀取 Reset capability。只有符合應用程式 Admin 與模組權限、對應站台、程式版本、資料庫來源及模組範圍的 v2 限時授權，才會顯示明確的到期原因。其他無法驗證的授權維持停用。讀取失敗可收合後重開查詢。要再次啟用，須由測試站管理員重新核對站台版本、資料庫來源與模組範圍，另行核准限時授權。
+
+IQC 已有開始日期就鎖定日期，即使尚未建立計畫或報告。未設日期時，已有文件、案件、計畫關聯、完成或停止的工作也會鎖定。經核准完成該模組的 Reset 後，可重新預覽並設定開始日期。
+
 ## FQC draft recovery
 
 An unanswered Apply, Save or Submit retains the original actor and operation reference in the browser. The receipt lookup can recover a retained receipt from the original document. A matching actor, operation and authenticated state readback are required before releasing the reference.

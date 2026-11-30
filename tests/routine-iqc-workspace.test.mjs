@@ -268,7 +268,8 @@ for (const mode of ['edit','read-only','pending receipt','review','left IQC']) {
   if(mode==='review')assert.doesNotMatch(ui.iqcRoot.innerHTML,/有待產生的應檢工作/);
   else assert.match(ui.iqcRoot.innerHTML,mode==='read-only'?/Có công việc kiểm tra cần tạo/:/有待產生的應檢工作/);
   if(mode==='edit'){
-   assert.match(ui.iqcRoot.innerHTML,/已啟動 · 日期鎖定/);
+   assert.match(ui.iqcRoot.innerHTML,/排程已啟動。要重新設定日期，請先完成 IQC Reset/);
+   assert.doesNotMatch(ui.iqcRoot.innerHTML,/已有計畫、報告或處理紀錄/);
    assert.doesNotMatch(ui.iqcRoot.innerHTML,/RESET/);
   }
 

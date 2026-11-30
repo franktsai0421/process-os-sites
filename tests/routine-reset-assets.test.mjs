@@ -14,7 +14,7 @@ const dependencies = ['routine-reset.js', 'routine-fqc-page.js', 'routine-iqc.js
 void test('the routine reset control loads once before all three renderers on a cold boot', () => {
   const urls = Array.from(shell.matchAll(/<script data-process-src="([^"]+)"><\/script>/g), match => match[1]);
   const selected = urls.filter(url => dependencies.includes(url.split('?')[0]));
-  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reconfirm', 'routine-fqc-page.js?v=20261126-full-item-code1', 'routine-iqc.js?v=20261127-calibration', 'routine-fqc.js?v=20261130-product-card']);
+  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reset-status', 'routine-fqc-page.js?v=20261126-full-item-code1', 'routine-iqc.js?v=20261130-start-lock', 'routine-fqc.js?v=20261130-product-card']);
   assert.deepEqual(Array.from(shell.matchAll(/href="(routine-fqc\.css\?v=[^"]+)"/g), m => m[1]),
     ['routine-fqc.css?v=20261124-vi-layout1']);
 });
@@ -133,6 +133,7 @@ void test('the proposed shell delta is confined to the four routine asset tags',
   const transferTag = script('routine-equipment.js?v=20261128-transfer-dialog');
   assert.equal(expected.split(transferTag).length, 2);
   expected = expected.replace(transferTag, script('routine-equipment.js?v=20261128-calibration-transfer-dialog'));
+  expected=expected.replace('routine-reset.js?v=20261130-reconfirm','routine-reset.js?v=20261130-reset-status').replace('routine-iqc.js?v=20261127-calibration','routine-iqc.js?v=20261130-start-lock');
   assert.equal(shell.replace(/\r\n/g,'\n'),expected.replace(/\r\n/g,'\n'));
 });
 

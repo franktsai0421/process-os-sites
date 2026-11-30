@@ -81,3 +81,24 @@ for(const lang of ['zh','vi'])void test('whole-page FQC viewer sees disabled Adm
  await context.RoutineFqcPage.mount(root);const panel=root.querySelector('details');panel.open=true;panel.dispatchEvent({type:'toggle'});await new Promise(resolve=>setImmediate(resolve));
  assert.equal(panel.querySelector('button').disabled,true);assert.equal(panel.querySelectorAll('button').find(b=>b.textContent.startsWith('RESET FQC')).disabled,true);assert.match(panel.textContent,lang==='vi'?/Chỉ Admin được sử dụng/:/僅 Admin 可操作/);
 });
+
+for(const lang of ['zh','vi'])void test('Reset status distinguishes loading, expiry, denial and failed reads in '+lang,async()=>{
+ const {document}=canvasDOM(),panel=document.createElement('details');
+ panel.className='rf-fqc-administration';panel.open=true;document.body.append(panel);
+ let reply;
+ const context={document,window:{},sessionStorage:{getItem:()=>null},fetch:()=>new Promise(resolve=>{reply=resolve;})};
+ runInNewContext(readFileSync('public/process/routine-reset.js','utf8'),context);
+ const matches=(zh,vi)=>lang==='zh'?zh:vi;
+ for(const [response,expected] of [
+  [Response.json({available:false,reason:'ACTIVATION_EXPIRED'}),matches(/授權已到期/,/đã hết hạn/)],
+  [Response.json({available:false}),matches(/確認此模組的限時授權/,/kiểm tra quyền có thời hạn/)],
+  [Response.json({error:'FORBIDDEN'},{status:403}),matches(/目前帳號無法執行/,/Tài khoản hiện tại/)],
+  [Response.json({error:'RECEIPT_UNAVAILABLE'},{status:503}),matches(/重新開啟本區再試/,/mở lại mục này để thử lại/)],
+ ]){
+  panel.replaceChildren();
+  const check=context.window.RoutineReset.bind(document.body,'iqc','user',(zh,vi)=>matches(zh,vi),()=>true,()=>{});
+  assert.match(panel.textContent,matches(/正在確認/,/Đang kiểm tra/));
+  reply(response);await check;
+  assert.match(panel.textContent,expected);assert.equal(panel.querySelector('button').disabled,true);
+ }
+});

@@ -36,7 +36,7 @@
     REVISION_CONFLICT:['資料已更新。請重新整理後核對，輸入仍保留。','Dữ liệu đã thay đổi. Hãy tải lại để đối chiếu. Dữ liệu nhập được giữ.'],
     FORBIDDEN:['沒有此操作權限。','Không có quyền thực hiện.'],
     PHOTO_NOT_UPLOADED:['照片尚未保存。','Ảnh chưa được lưu.'],
-    START_DATE_LOCKED:['已有計畫、報告或處理紀錄，不能重算開始日期。','Đã có kế hoạch, báo cáo hoặc hồ sơ xử lý, không thể tính lại ngày bắt đầu.'],
+    START_DATE_LOCKED:['開始日期已鎖定。','Ngày bắt đầu đã bị khóa.'],
     IQC_TITLE_REQUIRED:['請填寫文件名稱。','Điền tên hồ sơ.'],
     IQC_REPORT_TOO_LARGE:['項目與批號組合超過 1,000 列。請減少本計畫的項目或批號。','Số dòng kết hợp hạng mục và lô vượt quá 1.000. Hãy giảm số hạng mục hoặc lô trong kế hoạch.'],
     IQC_DATE_REQUIRED:['請選擇有效的開始日期。','Chọn ngày bắt đầu hợp lệ.'],
@@ -858,7 +858,7 @@
       `<button type="button" class="rf-btn ${v.workState===key?'primary':''}" data-ri-action="work:${key}" aria-pressed="${v.workState===key}">${h(title)} · ${count}</button>`).join('')}</nav>`;
   }
   const canConfigure=v=>v.data.identity.role==='admin'&&permissions(v).settings&&permissions(v).edit;
-  const startLocked=v=>v.data.startLocked??!!(v.data.documents.length||v.data.cases.length||
+  const startLocked=v=>v.data.startLocked??!!(v.data.startDate||v.data.documents.length||v.data.cases.length||
     v.data.jobs.some(job=>job.planId||job.completion||job.calendar?.stopped));
   const receiptNotice=()=>t('請先查上一筆操作結果。','Kiểm tra biên nhận trước.');
   async function recoverFirstStart(v){
@@ -897,8 +897,10 @@
       <p>${t('僅管理例行 IQC 流程，保留來源主檔、頻率、照片及其他模組。','Chỉ quản lý IQC định kỳ, giữ dữ liệu nguồn, tần suất, ảnh và mô-đun khác.')}</p>
       ${!v.data.startDate&&[0,1].includes(v.data.revision)?button('recover-first-start',t('查證舊的首次啟動','Xác minh yêu cầu khởi động đầu cũ'),v.busy||edited(v)):''}
       <div class="rf-actions"><button type="button" class="rf-btn" data-ri-action="configure" aria-haspopup="dialog" ${locked||busy||!canConfigure(v)?'disabled':''}>${locked?
-        t('已啟動 · 日期鎖定','Đã khởi động · Khóa ngày'):t('設定開始日期並啟動','Đặt ngày bắt đầu và khởi động')}</button>
-      </div>${!canConfigure(v)?`<small>${t(v.data.identity.role!=='admin'?'僅 Admin 可操作':'缺少模組設定權限',v.data.identity.role!=='admin'?'Chỉ Admin được sử dụng':'Thiếu quyền thiết lập mô-đun')}</small>`:''}${locked?`<small>${errorText('START_DATE_LOCKED')}</small>`: ''}</details>`;
+        errorText('START_DATE_LOCKED'):t('設定開始日期並啟動','Đặt ngày bắt đầu và khởi động')}</button>
+      </div>${!canConfigure(v)?`<small>${t(v.data.identity.role!=='admin'?'僅 Admin 可操作':'缺少模組設定權限',v.data.identity.role!=='admin'?'Chỉ Admin được sử dụng':'Thiếu quyền thiết lập mô-đun')}</small>`:''}${locked?`<small>${v.data.startDate?
+        t('排程已啟動。要重新設定日期，請先完成 IQC Reset。','Lịch đã khởi động. Để đặt lại ngày, hãy hoàn tất RESET IQC trước.'):
+        t('已有計畫、報告或處理紀錄，無法設定開始日期。','Đã có kế hoạch, báo cáo hoặc hồ sơ xử lý nên không thể đặt ngày bắt đầu.')}</small>`: ''}</details>`;
   }
   function checkAdministration(v) {
     if(v.review||!canConfigure(v))throw Error('FORBIDDEN');

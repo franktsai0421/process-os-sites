@@ -20,3 +20,27 @@ for(const lane of ['fqc','iqc'])test(lane+' second Admin can set date; named sta
 
 test('whole-page configure also requires current app Admin',async t=>{const s=await setup(t),page=require('../scripts/test-routine-whole-page.cjs').fixture();page.root.jobs=[];await s.f.mutate(v=>v.routineFqcControl=JSON.stringify(page.root));const route=s.f.load('app/api/routine-fqc/page/route.ts');const command=page.command('save',{moduleAction:'domain-v1',input:{action:'configure',startDate:'2026-11-23'}});async function send(id){return route.POST(new Request(a.origin+'/api/routine-fqc/page',{method:'POST',headers:{cookie:await s.cookie(id),origin:a.origin,'content-type':'application/json'},body:JSON.stringify({command})}));}assert.equal((await send('staff')).status,403);const r=await send('admin-two');assert.equal(r.status,200,await r.text());});
 test('late role revocation cannot commit Admin Reset',async t=>{const s=await setup(t),before=await s.f.core.readState();let changed=false;s.f.hooks.put=async()=>{if(changed)return;changed=true;delete s.f.hooks.put;await s.f.mutate(v=>{const users=JSON.parse(v.platformUsers);users.find(u=>u.id==='admin-two').role='staff';v.platformUsers=JSON.stringify(users);});};const r=await s.call('iqc','admin-two',{id:crypto.randomUUID(),scope:'iqc',confirm:'RESET IQC',irreversibleAck:true,reason:'synthetic race',pendingCount:0,revision:before.revision});assert.equal(r.status,409);const after=await s.f.core.readState();assert.equal(after.values.routineIqcControl,before.values.routineIqcControl);});
+
+for(const scope of ['fqc','iqc'])test(scope+' expiry is a read-only explanation for an otherwise authorized Admin',async t=>{
+ const {f,config,call}=await setup(t);
+ const before=await f.core.readState();
+ const expired={...config,expiresAt:new Date(Date.now()-1000).toISOString()};
+ const set=patch=>{f.env.PROCESS_ROUTINE_RESET_ACTIVATION=JSON.stringify({...expired,...patch});};
+ const unavailable={available:false};
+ set({});
+ assert.deepEqual((await call(scope,'admin-two')).body,{...unavailable,reason:'ACTIVATION_EXPIRED'});
+ for(const user of ['staff','disabled',''])assert.deepEqual((await call(scope,user)).body,unavailable);
+ const body={id:crypto.randomUUID(),scope,confirm:'RESET '+scope.toUpperCase(),irreversibleAck:true,reason:'Synthetic',pendingCount:0,revision:before.revision};
+ assert.deepEqual(await call(scope,'admin-two',body),{status:403,body:{error:'RESET_UNAVAILABLE'}});
+ for(const patch of [{dbTarget:'e'.repeat(64)},{programCommit:'d'.repeat(40)},{scopes:{...config.scopes,[scope]:false}},{expiresAt:'invalid'}]){
+  set(patch);assert.deepEqual((await call(scope,'admin-two')).body,unavailable);
+ }
+ set({});assert.deepEqual((await call(scope,'admin-two',undefined,{urlOrigin:'https://other.invalid'})).body,unavailable);
+ assert.deepEqual(await f.core.readState(),before);
+ await f.mutate(values=>{
+  const users=JSON.parse(values.platformUsers);
+  users.find(user=>user.id==='admin-two').accessOverrides['routine.delete']=false;
+  values.platformUsers=JSON.stringify(users);
+ });
+ assert.deepEqual((await call(scope,'admin-two')).body,unavailable);
+});
