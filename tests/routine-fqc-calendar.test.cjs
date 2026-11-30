@@ -9,7 +9,7 @@ let seq=0;const command=(c,action,extra={})=>({action,operationId:'synthetic-ope
 void test('calendar months, quarters, half years and years never use last report anniversary',()=>{for(const [frequency,start,end]of [['monthly','2026-05-01','2026-05-31'],['quarterly','2026-04-01','2026-06-30'],['semiannual','2026-01-01','2026-06-30'],['yearly','2026-01-01','2026-12-31']])assert.deepEqual(copy(r.periodAt('2026-05-23',frequency)),{start,end,period:frequency+':'+start});});
 void test('never-inspected products and lines are independent, generation is idempotent and no early backfill',()=>{const c=state(),sources=[source(),source({line:'B'})];assert.equal(cal.generateCalendar(c,sources,'2026-05-20','now'),4);assert.equal(new Set(c.jobs.map(j=>j.id)).size,4);assert(c.jobs.every(j=>j.start==='2026-05-01'&&j.source.products.length===1));assert.equal(cal.generateCalendar(c,sources,'2026-05-20','later'),0);});
 void test('pending-confirmation/non-time sources do not generate',()=>{const c=state();assert.equal(cal.generateCalendar(c,[source({frequency:null})],'2026-05-20','now'),0);});
-void test('queue persists and duplicate selection never duplicates jobs',()=>{const c=state();r.executeRoutine(c,command(c,'generate'),[source()],context());const ids=c.jobs.map(j=>j.id),q=command(c,'queue',{jobIds:ids});r.executeRoutine(c,q,[source()],context());r.executeRoutine(c,q,[source()],context());assert.equal(c.jobs.length,2);assert(c.jobs.every(j=>j.calendar.queuedAt));});
+void test('queue persists and duplicate selection never duplicates jobs',()=>{const c=state();r.executeRoutine(c,command(c,'generate'),[source()],context());const ids=c.jobs.map(j=>j.id),q=command(c,'queue',{jobIds:ids});r.executeRoutine(c,q,[source()],context());r.executeRoutine(c,q,[source()],context());assert.equal(c.jobs.length,1);assert(c.jobs.every(j=>j.calendar.queuedAt));});
 void test('ordinary old-period planning rejected; next period independently available',()=>{const c=state();cal.generateCalendar(c,[source()],'2026-06-02','now');const old=c.jobs.find(j=>j.end==='2026-05-31'),next=c.jobs.find(j=>j.start==='2026-06-01');assert.throws(()=>cal.validatePlanDates([old],'2026-06-01','2026-06-02','2026-06-02'),/EXPIRED_PERIOD_NO_NEW_PLAN/);cal.validatePlanDates([next],'2026-06-02','2026-06-30','2026-06-02');assert.throws(()=>cal.validatePlanDates([next],'2026-06-02','2026-07-01','2026-06-02'),/PLAN_DATES_OUTSIDE_PERIOD/);});
 void test('multiple plans keep separate items/dates and freeze approved source at creation',()=>{const c=state(),a=source();cal.generateCalendar(c,[a],'2026-05-20','now');const newer=source({versionId:'approved-v2',version:'2',description:'Newly approved'});for(const job of c.jobs){const result=r.executeRoutine(c,command(c,'create-plan',{jobIds:[job.id],startDate:'2026-05-20',endDate:'2026-05-25'}),[newer],context());const d=c.documents.find(d=>d.id===result.documentId);assert.equal(d.flow.working.lines[0].source.versionId,'approved-v2');assert.equal(d.flow.working.planEnd,'2026-05-25');}assert.equal(c.documents.length,2);newer.description='Later mutation';assert(c.documents.every(d=>d.flow.working.lines[0].source.description==='Newly approved'));assert.throws(()=>r.executeRoutine(c,command(c,'create-plan',{jobIds:[c.jobs[0].id],startDate:'2026-05-20',endDate:'2026-05-25'}),[newer],context()),/JOB_ALREADY_ASSIGNED/);});
 void test('retest may cross original quarter without ordinary catch-up exemption',()=>{const j={id:'retest',start:'2026-01-01',end:'2026-03-31',planId:null,completion:null,calendar:{retestCaseId:'case'}};cal.validatePlanDates([j],'2026-05-20','2026-05-25','2026-05-20');delete j.calendar.retestCaseId;assert.throws(()=>cal.validatePlanDates([j],'2026-05-20','2026-05-25','2026-05-20'),/EXPIRED/);});
@@ -17,7 +17,7 @@ void test('more frequent starts new current period without credit for old freque
 void test('frequency change uses current quarter for unplanned product and waits for committed product',()=>{const c=state();cal.generateCalendar(c,[source()],'2026-05-20','old');c.jobs[0].planId='kept';cal.generateCalendar(c,[source({frequency:'quarterly',effectiveDate:'2026-05-20'})],'2026-06-15','new');assert.equal(c.jobs.filter(j=>j.calendar.frequency==='quarterly').length,1);assert.equal(c.jobs[0].planId,'kept');assert(!c.jobs[0].calendar.stopped);assert(c.jobs[1].calendar.stopped);cal.generateCalendar(c,[source({frequency:'quarterly',effectiveDate:'2026-05-20'})],'2026-07-01','new');assert.equal(c.jobs.filter(j=>j.start==='2026-07-01').length,2);});
 void test('disabled source retains expired work and all legacy bytes',()=>{const c=state();cal.generateCalendar(c,[source()],'2026-06-20','now');const legacy={id:'legacy',itemId:'old',start:'2026-01-01',end:'2026-12-31',source:source(),planId:'legacy-plan',completion:null,createdAt:'old',period:'legacy'};c.jobs.push(legacy);const before=JSON.stringify(legacy);cal.generateCalendar(c,[],'2026-06-20','disabled');assert(c.jobs.filter(j=>j.end==='2026-05-31').every(j=>!j.calendar.stopped));assert(c.jobs.filter(j=>j.start==='2026-06-01').every(j=>j.calendar.stopped));assert.equal(JSON.stringify(legacy),before);});
 void test('request creation is draft only, no review/skip/official effects',()=>{const c=state();cal.generateCalendar(c,[source()],'2026-05-20','now');const result=r.executeRoutine(c,command(c,'request',{requestKind:'skip',jobIds:c.jobs.map(j=>j.id)}),[source()],context());const d=c.documents.find(d=>d.id===result.documentId);assert.equal(d.requestKind,'skip');assert.equal(d.flow.pendingId,null);assert.equal(d.flow.active.id,null);assert(c.jobs.every(j=>!j.completion&&!j.calendar.requestId));});
-void test('new rules are opt-in and normal legacy generation identity remains unchanged',()=>{const c={...r.emptyRoutine(),startDate:'2026-05-01'};r.executeRoutine(c,command(c,'generate'),[source()],context());assert.equal(c.jobs.length,1);assert.equal(c.jobs[0].calendar,undefined);assert.equal(c.jobs[0].source.products.length,2);});
+void test('legacy document layout generates one item job without switching document model',()=>{const c={...r.emptyRoutine(),startDate:'2026-05-01'};r.executeRoutine(c,command(c,'generate'),[source()],context());assert.equal(c.jobs.length,1);assert.equal(c.calendarPolicy,undefined);assert.equal(c.jobs[0].source.samplePolicy,'one-per-item');assert.equal(c.jobs[0].source.products.length,2);});
 void test('calendar report validation uses three outcomes and conditional photos/reason',()=>{
  const c=state();cal.generateCalendar(c,[source()],'2026-05-20','now');const result=r.executeRoutine(c,command(c,'create-plan',{jobIds:[c.jobs[0].id],startDate:'2026-05-20',endDate:'2026-05-25'}),[source()],context());const plan=c.documents.find(d=>d.id===result.documentId),doc={...plan,kind:'report'},value=copy(plan.flow.working),line=value.lines[0];
  line.results=[{id:'result',samples:['P1'],outcome:'pass',value:'',notes:'',photos:[]}];
@@ -361,7 +361,8 @@ void test('calendar v2 activates only through first setup and never converts leg
   r.executeRoutine(c,command(c,'generate'),[src],ctx);
   r.executeRoutine(c,command(c,'generate'),[src],ctx);
   assert.equal(c.jobs.length,1,mode);
-  assert.equal(Boolean(c.jobs[0].calendar),mode==='fresh-v2',mode);
+  assert.equal(c.jobs[0].source.samplePolicy,'one-per-item',mode);
+  assert.equal(Boolean(c.calendarPolicy),mode==='fresh-v2',mode);
   assert.deepEqual([c.jobs[0].start,c.jobs[0].end],['2026-11-16','2026-11-22']);
  }
 });
@@ -384,14 +385,15 @@ test('source lookups retain first-match names and error codes, missing codes and
 test('renumbered FQC items keep a single period and use the code captured by each document', () => {
   const c=state(), old=source({code:'SYN / QA / A',errorCode:'E4'});
   const approved={...old,code:'INSP FINAL 738',versionId:'v2',version:'2'};
-  cal.generateCalendar(c,[old],'2026-05-20','now');
+  const later={...old,id:'next-item'};
+  r.executeRoutine(c,command(c,'generate'),[old,later],context());
   const [started, waiting]=c.jobs;
   const open=job=>r.executeRoutine(c,command(c,'create-plan',{jobIds:[job.id],startDate:job.start,endDate:job.end}),
-    [job===started ? old : approved],context());
+    [old,{...approved,id:later.id}],context());
   const first=open(started), before=JSON.stringify(c);
-  const shown=r.fqcPlannerJobs(c,[approved]);
+  const shown=r.fqcPlannerJobs(c,[approved,{...approved,id:later.id}]);
   assert.deepEqual(Array.from(shown,job=>[job.id,job.period,job.itemId,job.source.code]),[
-    [started.id,started.period,old.id,old.code],[waiting.id,waiting.period,old.id,approved.code]]);
+    [started.id,started.period,old.id,old.code],[waiting.id,waiting.period,later.id,approved.code]]);
   assert.equal(JSON.stringify(c),before);
   assert.deepEqual(copy(shown.map(job=>[job.start,job.end,job.calendar,job.source.errorCode])),
     copy(c.jobs.map(job=>[job.start,job.end,job.calendar,job.source.errorCode])));
@@ -410,11 +412,129 @@ test('renumbered FQC items keep a single period and use the code captured by eac
   const repeatLine=c.documents.find(doc=>doc.id===repeat.documentId).flow.working.lines[0];
   assert.deepEqual([repeatLine.source.id,repeatLine.source.code],[old.id,old.code]);
   const repeatReport=projectedReport(c,'repeat-pass',retest,'pass');
+  repeatReport.doc.flow={active:{id:'repeat-version',content:repeatReport.value}};
   r.applyRoutineDocumentApprovalEffects(c,repeatReport.doc,repeatReport.value,context());
   assert.equal(abnormal.status,'closed');
   assert.equal(repeatReport.value.lines[0].source.code,old.code);
   assert.equal(JSON.stringify(originalReport.doc.flow.active.content),archived);
   assert.equal(originalReport.doc.flow.active.content.lines[0].source.code,old.code);
-  assert.equal(cal.generateCalendar(c,[approved],'2026-06-02','later'),2);
+  r.executeRoutine(c,command(c,'generate'),[approved],context('2026-06-02'));
+  assert.equal(c.jobs.filter(job=>job.start==='2026-06-01').length,1);
   assert(c.jobs.filter(job=>job.start==='2026-06-01').every(job=>job.source.code===approved.code&&job.itemId===old.id));
+});
+
+const itemCalendar=load('lib/routine-fqc-item-period.ts');
+const generateItems=(c,sources,day='2026-05-20')=>itemCalendar.generateItemPeriods(c,sources,day,day+'T08:00:00Z');
+const products=(...codes)=>codes.map(code=>({code,name:'Sample '+code}));
+test('FQC stable items retain line/category identity, nine or zero candidates, and the approved version only',()=>{
+ const c=state(),a=source({products:products(...'ABCDEFGHI')});
+ const all=[a,{...a,id:'other',products:[]},{...a,line:'B'},{...a,category:'D'},{...a,id:'custom',frequency:null}];
+ assert.equal(generateItems(c,all),4);
+ assert.deepEqual(Array.from(c.jobs,j=>j.source.products.length),[9,0,9,9]);
+ const again=JSON.stringify(c);
+ assert.equal(generateItems(c,all),0);
+ assert.equal(JSON.stringify(c),again);
+ const version=(id,status,items)=>({id,status,createdAt:'2026-05-01T10:00:00Z',snapshot:{items,errors:[]}});
+ const item={id:'live',isEnabled:true,line:'A',category:'C',productCodes:[],rule:{cadence:'time',timeFrequency:'monthly'}};
+ const versions=['draft','pending','rejected','superseded'].map(status=>version(status,status,[{...item,id:status}]));
+ versions.push(version('active','approved',[item,{...item,id:'deleted',isDeleted:true},{...item,id:'disabled',isEnabled:false}]));
+ const approved=r.routineSources({values:{qualityMasterControl:JSON.stringify({libraries:{fqc:{activeVersionId:'active',versions}}})}});
+ assert.deepEqual(Array.from(approved,s=>s.id),['live']);
+});
+
+test('FQC snapshots freeze at creation, new approvals and no-production waivers affect their own periods only',()=>{
+ const c=state(),ab=source({products:products('A','B')}),ctx=context();
+ generateItems(c,[ab]);
+ const first=c.jobs[0],makePlan=(job,src,day)=>r.executeRoutine(c,command(c,'create-plan',{jobIds:[job.id],startDate:day,endDate:day}),[src],context(day));
+ const plan=makePlan(first,ab,ctx.today);
+ const ac={...ab,products:products('A','C'),effectiveDate:'2026-06-03',versionId:'new'};
+ const joined={...ac,id:'joined',effectiveDate:'2026-06-03'};
+ assert.equal(generateItems(c,[ac,joined],'2026-06-08'),2);
+ assert.deepEqual(Array.from(c.documents.find(d=>d.id===plan.documentId).flow.working.lines[0].source.products,p=>p.code),['A','B']);
+ assert.deepEqual(Array.from(first.source.products,p=>p.code),['A','B']);
+ const current=c.jobs.find(j=>j.itemId===ab.id&&j.start==='2026-06-01');
+ makePlan(current,ac,'2026-06-08');
+ assert.deepEqual(Array.from(current.source.products,p=>p.code),['A','C']);
+ const j=c.jobs.find(j=>j.itemId==='joined');
+ assert.equal(j.start,'2026-06-01');
+ const result=r.executeRoutine(c,command(c,'request',{jobIds:[j.id],requestKind:'skip'}),[ac,joined],context('2026-06-08'));
+ const waiver=c.documents.find(d=>d.id===result.documentId);
+ assert(r.routineDocumentReviewIssues(c,waiver,waiver.flow.working).some(v=>v.message==='REASON_REQUIRED'));
+ assert.equal(j.completion,null);
+ waiver.flow.working.reason='No applicable product was manufactured in June';
+ r.applyRoutineDocumentApprovalEffects(c,waiver,waiver.flow.working,context('2026-06-08'));
+ assert.equal(j.completion.kind,'skip');
+ generateItems(c,[joined],'2026-07-05');
+ assert.equal(c.jobs.find(j=>j.itemId==='joined'&&j.start==='2026-07-01').completion,null);
+ assert(!c.jobs.some(j=>j.itemId===ab.id&&j.start==='2026-07-01'));
+});
+
+test('upgrade keeps product documents, pending requests, evidence and receipts and suppresses overlaps',()=>{
+ const c=state(),src=source({products:products('A','B','C','D','E')});
+ cal.generateCalendar(c,[src],'2026-05-20','before-upgrade');
+ const [planned,pending,reported,unused,other]=c.jobs;
+ planned.planId='draft';reported.completion={kind:'fail',reportId:'report',at:'old'};
+ const makeDoc=(id,job,kind,pin)=>{
+   const built=r.buildRoutineDocumentDraft(c,kind,[job],context());
+   const content=built.content;
+   if(kind==='report')content.lines[0].results[0]={id:'result',samples:['C'],outcome:'fail',value:'5',notes:'Retained',photos:['f'.repeat(64)]};
+   const flow=load('lib/shared-draft.ts').createSharedDraft('routine-fqc:'+id,content,null,'legacy');
+   if(pin==='pending'){flow.pendingId='review';flow.cases.push({id:'review',content:copy(content)});}
+   if(pin==='approved')flow.active={id:'approved',content:copy(content)};
+   return {...built.metadata,id,flow};
+ };
+ c.documents.push(makeDoc('draft',planned,'plan'),makeDoc('pending',pending,'plan','pending'),makeDoc('report',reported,'report','approved'));
+ c.receipts.old={actorId:'editor',fingerprint:'past',result:{documentId:'draft'}};
+ const prior=JSON.stringify([c.documents,c.receipts,...[planned,pending,reported]]);
+ assert.equal(generateItems(c,[src]),0);
+ assert.equal(JSON.stringify([c.documents,c.receipts,...[planned,pending,reported]]),prior);
+ assert.equal(c.jobs.length,5);
+ assert.throws(()=>r.executeRoutine(c,command(c,'create-plan',{jobIds:[pending.id],startDate:'2026-05-20',endDate:'2026-05-22'}),[src],context()),/JOB_ALREADY_ASSIGNED/);
+ assert([unused,other].every(j=>j.calendar.stopped.reason==='item-schedule-upgrade'));
+ assert.deepEqual(Array.from(r.fqcPlannerJobs(c,[src]),j=>j.id),[planned.id,pending.id,reported.id]);
+ assert.equal(generateItems(c,[src],'2026-06-02'),1);
+ assert.equal(generateItems(c,[src],'2026-06-02'),0);
+ assert.equal(c.jobs.at(-1).source.products.length,5);
+});
+
+test('FQC candidate validation allows a repeat in another period or no assigned product, rejects extra/wrong samples',()=>{
+ const c=state(),src=source({products:products('A','B')});generateItems(c,[src],'2026-06-05');
+ for(const job of c.jobs){
+  const built=r.buildRoutineDocumentDraft(c,'report',[job],context());built.metadata.calendarVersion=2;
+  const line=built.content.lines[0],row=line.results[0];row.outcome='pass';row.value='5';
+  for(const [samples,valid] of [[[],false],[['B'],true],[['B','A'],false],[['X'],false]]){
+   row.samples=samples;assert.equal(r.routineDocumentReviewIssues(c,built.metadata,built.content).length===0,valid);
+  }
+  line.source.products=[];row.samples=[];
+  assert.equal(r.routineDocumentReviewIssues(c,built.metadata,built.content).length,0);
+ }
+});
+
+test('109 FQC timed items with 690 mappings migrate in place to 109 current jobs',()=>{
+ const c=state(),all=Array.from({length:109},(_,index)=>source({id:'S'+index,products:products(...'ABCDEFG'.slice(0,index<36?7:6))}));
+ assert.equal(cal.generateCalendar(c,all,'2026-05-20','old'),690);
+ assert.equal(generateItems(c,all),109);
+ assert.equal(r.fqcPlannerJobs(c,all).length,109);
+ assert.equal(generateItems(c,all),0);
+ assert.equal(c.jobs.length,799);
+ assert.equal(new Set(c.jobs.map(j=>j.id)).size,799);
+});
+
+test('unobserved revisions never create closed preapproval periods under the later master',()=>{
+ const c=state(),old=source();generateItems(c,[old]);
+ const current={...old,versionId:'reactivated',effectiveDate:'2026-08-19'};
+ assert.equal(generateItems(c,[current],'2026-08-20'),1);
+ assert.deepEqual(Array.from(c.jobs,j=>j.start),['2026-05-01','2026-08-01']);
+});
+
+test('item cadence handoff waits for a committed period and leaves its source untouched',()=>{
+ const c=state(),monthly=source();generateItems(c,[monthly]);
+ const plan=r.executeRoutine(c,command(c,'create-plan',{jobIds:[c.jobs[0].id],startDate:'2026-05-20',endDate:'2026-05-22'}),[monthly],context());
+ const before=JSON.stringify(c.documents.find(d=>d.id===plan.documentId));
+ const next={...monthly,frequency:'quarterly',effectiveDate:'2026-05-21',versionId:'quarter'};
+ assert.equal(generateItems(c,[next],'2026-06-15'),0);
+ assert.equal(generateItems(c,[next],'2026-07-01'),1);
+ assert.equal(c.jobs.at(-1).start,'2026-07-01');
+ assert.equal(c.jobs.at(-1).end,'2026-09-30');
+ assert.equal(JSON.stringify(c.documents.find(d=>d.id===plan.documentId)),before);
 });

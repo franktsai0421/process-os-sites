@@ -18,7 +18,8 @@ import {
   responseHeaders,
 } from '@/lib/process-state';
 import { DraftConflict } from '@/lib/shared-draft';
-import { generateCalendar, reconcileCalendar, validCalendarDate } from '@/lib/routine-fqc-calendar';
+import {generateItemPeriods} from '@/lib/routine-fqc-item-period';
+import { validCalendarDate } from '@/lib/routine-fqc-calendar';
 import {
   RF_KEY,
   emptyRoutine,
@@ -40,7 +41,6 @@ import {
   routineCaseOutcome,
   routineDocumentReviewIssues,
   reportIssues,
-  routineSourceTimeline,
   type RoutineCommand,
 } from '@/lib/routine-fqc';
 
@@ -120,7 +120,7 @@ export async function GET(request: Request) {
             const fqc=JSON.parse(raw)?.libraries?.fqc;
             if(!Array.isArray(fqc?.versions))return raw;
             return JSON.stringify({libraries:{fqc:{activeVersionId:fqc.activeVersionId,
-              versions:fqc.versions.filter((v:{status:string})=>v.status==='approved'||v.status==='superseded')}}});
+              versions:fqc.versions.filter((v:{id:string;status:string})=>v.status==='approved'&&v.id===fqc.activeVersionId)}}});
           }} : {}),
         deferHistory: !calendarPreview,
         deferDependencyHistory: !calendarPreview,
@@ -219,8 +219,7 @@ export async function GET(request: Request) {
         const projection = emptyRoutine();
         projection.startDate = start;
         projection.calendarPolicy = {version:2,adoptedAt:new Date(start+'T00:00:00+07:00').toISOString(),scopes:{}};
-        reconcileCalendar(projection,routineSourceTimeline(state),horizon,now.toISOString());
-        generateCalendar(projection,sources,horizon,now.toISOString());
+        generateItemPeriods(projection,sources,horizon,now.toISOString());
         const response = reply({jobs:projection.jobs.filter(job=>!job.calendar?.stopped),unresolved:sources.filter(source=>!source.frequency)});
         if (!await stateRevisionIsCurrent(state)) return reply({error:'CONCURRENT_CHANGE_RETRY'},409);
         const current = await identity(request,state);
@@ -421,16 +420,8 @@ export async function POST(request: Request) {
       }
       if (!enabled(request, state))
         return reply({ error: 'FQC_NOT_ENABLED' }, 404);
-      // Calendar writes need the approved transition snapshots. Keep the
-      // ordinary GET path on its bounded, active-version-only projection.
-      let sourceState = state;
-      if (command.action!=='reconcile-draft'&&!existing && control.calendarPolicy && !(selected && scheduleAction === 'generate')) {
-        const source = await readState({keys:['qualityMasterControl','masterDataControl'],deferHistory:false});
-        if (source.revision !== state.revision) continue;
-        sourceState = {...state,values:{...state.values,...source.values}};
-      }
       const previousRevision=control.revision;
-      const result = executeRoutine(control, command, command.action==='reconcile-draft'?[]:routineSources(sourceState), {
+      const result = executeRoutine(control, command, command.action==='reconcile-draft'?[]:routineSources(state), {
         actor: {
           id: actor.id,
           name: actor.name,
@@ -438,7 +429,7 @@ export async function POST(request: Request) {
         },
         at,
         today: companyDate(),
-        sourceTimeline:command.action!=='reconcile-draft'&&!existing&&control.calendarPolicy?routineSourceTimeline(sourceState):undefined,
+        reconcileItems:command.action!=='reconcile-draft'&&!existing,
         allowed: (p) => permissions[p],
         settings: permissions.settings,
         revoke: permissions.revoke,

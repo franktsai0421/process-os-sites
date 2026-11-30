@@ -1,9 +1,10 @@
+import {committed, documentJobs, itemScope} from './routine-fqc-item-period';
 /** Product/line calendar scheduling. Pure staged state changes; caller owns auth/CAS/receipt. */
 import type {RoutineFqc,Source,Job,Frequency} from './routine-fqc';
 import {periodAt,nextDate} from './routine-fqc';
 import {DraftConflict,cloneDraft} from './shared-draft';
 export type CalendarTimelineEntry={id:string;at:string;day:string;sources:Source[]};
-export type CalendarPolicy={version:2;adoptedAt:string;appliedVersions?:string[];transitions?:{scope:string;at:string;from:Frequency;to:Frequency|null;starts:string|null}[];scopes:Record<string,{source:Source;from:string;until?:string}>};
+export type CalendarPolicy={version:2;scheduleUnit?:'item';adoptedAt:string;appliedVersions?:string[];transitions?:{scope:string;at:string;from:Frequency;to:Frequency|null;starts:string|null}[];scopes:Record<string,{source:Source;from:string;until?:string}>};
 export type CalendarWork={scope:string;productCode:string;frequency:Frequency;queuedAt?:string;resumeHistory?:{stopped:{at:string;reason:string};resumedAt:string;sourceVersionId:string}[];stopped?:{at:string;reason:string};requestId?:string;retestCaseId?:string;originJobId?:string};
 // Renumbering changes the planner label by stable ID. Once work has a document,
 // its captured source also owns the labels shown for subsequent reports and retests.
@@ -89,11 +90,21 @@ export function reconcileCalendar(c:RoutineFqc,history:CalendarTimelineEntry[],t
 }
 /** Read-only next-date projection. Caller commits created work and locks atomically. */
 export function calendarNextSelection(c:RoutineFqc,job:Job,next:string,at:string){
- if(!job.calendar&&job.source.products.length===1&&job.source.frequency)job={...job,calendar:{scope:calendarScope(job.source,job.source.products[0].code),productCode:job.source.products[0].code,frequency:job.source.frequency}};
- if(!validCalendarDate(next)||!job.calendar||!job.source.frequency)throw new DraftConflict('NEXT_DATE_REQUIRED',422);
- const policy=c.calendarPolicy?.scopes[job.calendar.scope];
+ const currentScope=itemScope(job.source);
+ const itemRule=c.calendarPolicy?.scopes[currentScope];
+ let work=job.calendar;
+ if(itemRule && !itemRule.until && job.source.frequency){
+   work={scope:currentScope,productCode:'',frequency:job.source.frequency};
+ }else if(!work && job.source.products.length===1 && job.source.frequency){
+   const product=job.source.products[0].code;
+   work={scope:calendarScope(job.source,product),productCode:product,frequency:job.source.frequency};
+ }
+ if(!validCalendarDate(next)||!work||!job.source.frequency)throw new DraftConflict('NEXT_DATE_REQUIRED',422);
+ const productCode=work.productCode;
+ const policy=c.calendarPolicy?.scopes[work.scope];
  if(!policy||policy.until)throw new DraftConflict('NEXT_DATE_SOURCE_DISABLED',409);
  const source=policy.source,frequency=source.frequency!;
+ const documents=source.samplePolicy?documentJobs(c):new Set<string>();
  const targetPeriod=periodAt(next,frequency);
  if(targetPeriod.start<=job.start)throw new DraftConflict('NEXT_PERIOD_REQUIRED',422);
  if(targetPeriod.start<policy.from)throw new DraftConflict('NEXT_DATE_FREQUENCY_TRANSITION',422);
@@ -101,9 +112,9 @@ export function calendarNextSelection(c:RoutineFqc,job:Job,next:string,at:string
  while(cursor<=targetPeriod.start&&limit++<600){
   const p=periodAt(cursor,frequency);cursor=nextDate(p.end);
   if(p.start<policy.from||p.start<=job.start)continue;
-  const id='calendar:'+encodeURIComponent(job.calendar.scope)+'@'+p.period;
-  let candidate=c.jobs.find(j=>j.id===id)||c.jobs.find(j=>!j.calendar&&j.itemId===source.id&&j.source.line===source.line&&j.source.products.some(p=>p.code===job.calendar!.productCode)&&j.start===p.start&&j.end===p.end&&(j.planId||j.completion));
-  if(!candidate){candidate={id,itemId:source.id,period:p.period,start:p.start,end:p.end,source:cloneDraft(source),planId:null,completion:null,createdAt:at,calendar:{scope:job.calendar.scope,productCode:job.calendar.productCode,frequency}};created.push(candidate);}
+  const id='calendar:'+encodeURIComponent(work.scope)+'@'+p.period;
+  let candidate=(source.samplePolicy ? c.jobs.find(j=>!j.calendar?.retestCaseId&&itemScope(j.source)===currentScope&&committed(j,documents)&&j.start<=p.end&&j.end>=p.start) : undefined) || c.jobs.find(j=>j.id===id)||c.jobs.find(j=>!j.calendar&&j.itemId===source.id&&j.source.line===source.line&&j.source.products.some(p=>p.code===productCode)&&j.start===p.start&&j.end===p.end&&(j.planId||j.completion));
+  if(!candidate){candidate={id,itemId:source.id,period:p.period,start:p.start,end:p.end,source:cloneDraft(source),planId:null,completion:null,createdAt:at,calendar:{scope:work.scope,productCode:work.productCode,frequency}};created.push(candidate);}
   if(p.start===targetPeriod.start){target=candidate;continue;}
   if(candidate.completion||candidate.calendar?.stopped)continue;
   if(candidate.planId)throw new DraftConflict('NEXT_DATE_EXISTING_PLAN_CONFLICT',409);

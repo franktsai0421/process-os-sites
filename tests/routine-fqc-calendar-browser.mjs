@@ -14,7 +14,7 @@ const allowed = new Set(['configure', 'generate', 'request', 'create-plan', 'cre
 const action = (root, name) => root.locator(`button[data-action="${name}"]:visible`);
 const find = (rows, id) => rows.find(row => row.id === id);
 
-export async function seedRoutineCalendarFixture(fixture, secret) {
+export async function seedRoutineCalendarFixture(fixture, secret, itemPeriods = false) {
   const bucket = await fixture.mf.getR2Bucket('STATE_ARCHIVE');
   const load = require('../scripts/ipqc-ab-import-harness.cjs')({STATE_ARCHIVE:bucket});
   const {encodeRecordValues} = load('lib/state-records.ts');
@@ -31,6 +31,12 @@ export async function seedRoutineCalendarFixture(fixture, secret) {
     {...baseItem, id:'time', checkNo:'TEST-TIME', name:'Synthetic time item', rule:{cadence:'time', timeFrequency:'monthly'}},
     {...baseItem, id:'unresolved', checkNo:'TEST-UNRESOLVED', name:'Synthetic unresolved item', rule:{cadence:'pending_confirmation'}},
   ];
+  if(itemPeriods){
+    const base = items.shift();
+    const nine = Array.from({length:9},(_,i)=>'SYN-P'+(i+1));
+    items.unshift(...codes.map((id,index)=>({...base,id,checkNo:'CHECK-'+id,name:'Synthetic item '+id,
+      productCodes:index===0?codes:index===1?nine:[]})));
+  }
   const version = {id:'approved-synthetic', number:1, status:'approved', createdAt:'2025-01-01T00:00:00.000Z', snapshot:{errors:[],items}};
   const users = [
     ...[...writers].map(id => ({id,name:'Synthetic '+id,role:'admin',primary:id==='frank',enabled:true,authMode:'platform',authEpoch:1})),
@@ -60,8 +66,8 @@ export async function seedRoutineCalendarFixture(fixture, secret) {
   return {cookie,today,start,tomorrow:nextDate(today)};
 }
 
-export async function runRoutineFqcCalendarBrowser() {
-  assert.equal(process.env.CI, 'true', 'Use the authorized native CI runner');
+export async function runRoutineFqcCalendarBrowser({localChromium} = {}) {
+  if (!localChromium) assert.equal(process.env.CI, 'true', 'Use the authorized native CI runner');
   const {chromium} = await import('playwright');
   const secret = randomBytes(32).toString('hex');
   const report = {checks:[], programCommit:process.env.PROCESS_PROGRAM_COMMIT};
@@ -71,10 +77,10 @@ export async function runRoutineFqcCalendarBrowser() {
     fixture = await createRootEntryFixture({syntheticBindings:{PROCESS_IMPORT_ENABLED:'0',PROCESS_SESSION_SECRET:secret}});
     const origin = fixture.url.origin;
     assert.equal(fixture.url.hostname,'127.0.0.1');
-    const {cookie,today,start,tomorrow} = await seedRoutineCalendarFixture(fixture,secret);
+    const {cookie,today,start,tomorrow} = await seedRoutineCalendarFixture(fixture,secret,true);
     report.buildEntrySha256 = fixture.buildEntrySha256;
     stage = 'native Chromium';
-    browser = await chromium.launch({headless:true});
+    browser = await chromium.launch({headless:true,executablePath:localChromium});
     const posted = [], postedIqc = [], blocked = [];
     async function open(actor, viewport) {
       const context = await browser.newContext({serviceWorkers:'block',viewport});
@@ -123,7 +129,7 @@ export async function runRoutineFqcCalendarBrowser() {
     const viewer = await open('routine-reader',{width:390,height:844});
     await viewer.page.goto(origin+inspection,{waitUntil:'domcontentloaded'});
     await viewer.root.locator('.rf-calendar-setup').waitFor();
-    assert.equal(await action(viewer.root,'settings').count(),0);
+    assert.equal(await viewer.root.locator('[data-action=settings]:enabled').count(),0);
     const refused = await viewer.context.request.get(origin+endpoint+`?preview=1&calendar=2&start=${start}`);
     assert.equal(refused.status(),403);
     assert.equal((await fixture.db.prepare('SELECT revision FROM shared_state WHERE id=1').first()).revision,1);
@@ -180,9 +186,10 @@ export async function runRoutineFqcCalendarBrowser() {
     const response = await nextResponse;
     assert.equal(response.status(),200);
     const projection = await response.json();
-    assert.deepEqual(projection.jobs.map(job=>job.calendar.productCode).sort(),codes);
+    assert.deepEqual(projection.jobs.map(job=>job.itemId).sort(),codes);
+    assert.deepEqual(projection.jobs.map(j=>j.source.products.length),[3,9,0]);
     assert.deepEqual(projection.unresolved.map(item=>item.id),['unresolved']);
-    await dialog.locator('.rf-preview').getByText(/Synthetic time item · SYN-P1/).waitFor();
+    await dialog.locator('.rf-preview').getByText(/Synthetic item SYN-P1/).waitFor();
     assert.deepEqual(posted,[]);
 
     stage = 'activation and grouped work';
@@ -194,7 +201,7 @@ export async function runRoutineFqcCalendarBrowser() {
     assert.deepEqual(posted.map(row=>row.command),['configure','generate']);
     const periods = jobs => jobs.map(job=>[job.id,job.start,job.end,job.calendar.productCode]).sort();
     assert.deepEqual(periods(state.jobs),periods(projection.jobs));
-    const target = state.jobs.find(job=>job.calendar.productCode===codes[0]);
+    const target = state.jobs.find(job=>job.itemId===codes[0]);
     assert(target && target.start===start && target.end>=today);
     assert.equal(await root.locator('.rf-period-group').count(),codes.length);
     await root.locator('.rf-period-group').filter({hasText:codes[0]}).locator('[data-period-toggle]').click();
@@ -269,7 +276,7 @@ export async function runRoutineFqcCalendarBrowser() {
     stage = 'current-period waiver pending and authorized approval';
     await row.locator('[data-period-exempt]').click();
     const document = root.locator('.rf-document');
-    await document.locator('[data-field="reason"]').fill('Synthetic current-period waiver');
+    await document.locator('[data-field="reason"]').fill('No applicable products produced during this period');
     assert.equal(await action(document,'submit').isDisabled(),true);
     const pending = await submitDocument();
     const waiver = pending.documents.find(item=>item.requestKind==='skip');
@@ -279,9 +286,9 @@ export async function runRoutineFqcCalendarBrowser() {
     assert.equal(find(waiver.flow.cases,waiver.flow.pendingId).savedId,saved);
     const waived = await review(waiver.id,waiver.flow.pendingId,true);
     assert.equal(find(waived.jobs,target.id).completion.kind,'skip');
-    assert(waived.jobs.filter(job=>job.id!==target.id).every(job=>!job.completion), 'approval does not apply to another product');
+    assert(waived.jobs.filter(job=>job.id!==target.id).every(job=>!job.completion), 'approval does not apply to another inspection item');
     assert.deepEqual(posted.map(item=>item.command),['configure','generate','request','save','submit','approve']);
-    report.checks.push('only the selected product closes after separate approval in the routine queue; self-confirm defaults locked');
+    report.checks.push('only the selected item period closes after separate approval in the routine queue; self-confirm defaults locked');
 
 
     // Use a separate browser context and IQC records. A failed IQC assertion
@@ -305,6 +312,8 @@ export async function runRoutineFqcCalendarBrowser() {
         await click(panel.locator('.ri-empty'),'configure');
         const setup = iqc.page.locator('dialog.ri-admin-dialog[open]');
         await setup.locator('[name="start"]').fill(today);
+        await setup.locator('[data-ri-preview]').click();
+        await setup.locator('[data-ri-preview-result] tbody tr').first().waitFor();
         await setup.locator('[name="reason"]').fill('Synthetic IQC start');
         await setup.locator('[name="ack"]').check();
         await setup.locator('[name="confirm"]').fill('START IQC');
@@ -414,9 +423,9 @@ export async function runRoutineFqcCalendarBrowser() {
     async function initialAbnormal(code) {
       await tab('sources');
       const live = await read();
-      const job = live.jobs.find(item=>item.calendar?.productCode===code && item.start<=today && item.end>=today && !item.calendar.retestCaseId);
+      const job = live.jobs.find(item=>item.itemId===code && item.start<=today && item.end>=today && !item.calendar.retestCaseId);
       assert(job,`Authoritative GET lost current work for ${code}`);
-      assert.equal(job.id,state.jobs.find(item=>item.calendar.productCode===code)?.id);
+      assert.equal(job.id,state.jobs.find(item=>item.itemId===code)?.id);
       assert.deepEqual([job.planId,job.completion,job.calendar.stopped??null,job.calendar.requestId??null],[null,null,null,null],
         'Authoritative period is still eligible');
       const route = new URL(page.url());
@@ -453,6 +462,12 @@ export async function runRoutineFqcCalendarBrowser() {
       assert.equal(admission.documents.some(item=>item.planId===plan.id),false,'pending plan has no report');
       await review(plan.id,plan.flow.pendingId);
       await enterReport(plan.id,'abnormal');
+      if(job.source.products.length){
+        await document.locator('.rf-samples summary').click();
+        const samples=document.locator('[data-sample]');
+        assert.equal(await samples.count(),9);
+        await samples.nth(8).check();
+      } else assert.equal(await document.locator('[data-sample]').count(),0);
       await document.locator('[data-result-field="notes"]').fill('Synthetic original abnormal report for '+code);
       const reported = await submitDocument();
       const original = reported.documents.find(item=>item.kind==='report'&&item.planId===plan.id);
@@ -484,6 +499,7 @@ export async function runRoutineFqcCalendarBrowser() {
     const retested = await submitDocument();
     const retestReport = retested.documents.find(item=>item.kind==='report'&&item.planId===retest.id);
     assert(retestReport?.flow.pendingId);
+    assert.deepEqual(retestReport.flow.saved.content.lines[0].results[0].samples,['SYN-P9']);
     assert.notEqual(find(retested.cases,retestOrigin.item.id).status,'closed');
     const closed = await review(retestReport.id,retestReport.flow.pendingId);
     assert.equal(find(closed.cases,retestOrigin.item.id).status,'closed');
