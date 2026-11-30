@@ -19,10 +19,12 @@ for(const lang of ['zh','vi']){
     f.api.setData(structuredClone(f.remote));f.paint();
     for(const job of jobs){
       const group=()=>f.root.querySelector('[data-period-group="'+job.calendar.scope+'"]');
-      group().querySelector('[data-period-toggle]').click();
+      const toggle=group().querySelector('[data-period-toggle]');
+      assert.match(toggle.textContent,new RegExp(job.calendar.productCode+' · Linked product'));
+      toggle.click();
       assert.match(group().textContent,/Torque check/);
       assert.match(group().textContent,/INSP-9/);
-      assert.doesNotMatch(group().textContent,/PART-|Linked product/);
+
       for(const node of group().querySelectorAll('[title],[aria-label],[alt]')){
         for(const key of ['title','aria-label','alt'])assert.doesNotMatch(node.getAttribute(key)||'',/PART-|Linked product/);
       }
