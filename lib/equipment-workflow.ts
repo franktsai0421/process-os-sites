@@ -26,12 +26,12 @@ export function parseEquipmentWorkflow(raw?:string,prepared?:unknown):EquipmentS
 const fields:Record<keyof EquipmentSnapshot,string[]>={equipment:['assetCode','pieceMark','name','unit','spec','owner','enabled','calibrationMethod','calibrationCycle','customCycle','calibratedAt','expiresAt','notes','intakeDate','confirmed','photoId','photoHidden','groupId'],groups:['name','nameZh','nameVi','photoId','spec','notes','categoryId','subcategoryId'],categories:['name','photoId'],subcategories:['name','categoryId','photoId'],issues:['status','resolution']};
 export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<EquipmentSnapshot,EquipmentSharedControl>{
  const grant=request&&testRemovalGrant(request);
- let verifiedState:State|undefined;
+ let verifiedState:State|undefined,verifiedLineage:import('./equipment-test-lineage').EquipmentLineage|undefined;
  type RemovalContext=DraftContext<EquipmentSnapshot>&{removableFixture?:string};
  const adapter:WorkflowAdapter<EquipmentSnapshot,EquipmentSharedControl>={
  key:'routineEquipmentControl',scope:'routine-equipment',parse:parseEquipmentWorkflow,empty,photoPrefix:'routine-equipment/photos/',
   preparedModel:true,permissionOnlyRead:true,
-  commitFence:state=>grant&&verifiedState===state?fixtureRemovalFence(grant):undefined,
+  commitFence:state=>grant&&verifiedLineage&&verifiedState===state?fixtureRemovalFence(grant,verifiedLineage):undefined,
  async prepareWrite(command){
    const row=await readSharedStateRow();
    if(!row)return null;
@@ -51,7 +51,8 @@ export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<Eq
    if(!referenceHistory)prepared=await prepareEquipmentWrite(env.STATE_ARCHIVE,row,{...options,referenceHistory:true});
    if(prepared){
      const state=prepared.state,full=state.recordStorage.models.get('routineEquipmentControl') as EquipmentSharedControl;
-     if(await verifyFixtureRemoval(request,state,full,grant))verifiedState=state;
+     const lineage=await verifyFixtureRemoval(request,state,full,grant);
+     if(lineage){verifiedState=state;verifiedLineage=lineage;}
    }
    return prepared;
  },

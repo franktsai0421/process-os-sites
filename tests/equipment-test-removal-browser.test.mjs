@@ -1,3 +1,4 @@
+import loadWorkerModules from '../scripts/ipqc-ab-import-harness.cjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright';
@@ -275,18 +276,41 @@ async function scenario(f, usedBeforeReset = false) {
     createHash('sha256').update(stable(value)).digest('hex');
   const target = 'a'.repeat(64);
   const { origin, project } = isolatedSite;
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const importResource = (revision) => {
+    const bytes = JSON.stringify([
+      { id: 1, revision, values: '{}', updated_at: '2025-01-01T00:00:00Z' },
+    ]);
+    const manifest = JSON.stringify({
+      source: { revision },
+      chunks: [
+        {
+          id: 'c0',
+          resource: 'db/shared_state',
+          offset: 0,
+          bytes: bytes.length,
+          totalBytes: bytes.length,
+          sha256: sha(bytes),
+        },
+      ],
+    });
+    return { bytes, manifest };
+  };
+  const transferId = sha(
+    JSON.stringify([project, target, sha(importResource(1).manifest)]),
+  );
   await f.db
     .prepare(
       'INSERT INTO process_snapshot_target(id,target,transfer_id) VALUES(1,?,?)',
     )
-    .bind(target, 'synthetic-x')
+    .bind(target, transferId)
     .run();
   await f.db
     .prepare(
       'INSERT INTO process_snapshot_transfers(id,project_id,target,manifest_sha,manifest_key,owner_id,phase,version,verify_cursor,chunk_count,total_bytes,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     .bind(
-      'synthetic-x',
+      transferId,
       project,
       target,
       'b'.repeat(64),
@@ -319,31 +343,15 @@ async function scenario(f, usedBeforeReset = false) {
   const modelImport = async (revision) => {
     const bucket = await f.mf.getR2Bucket('STATE_ARCHIVE');
     // Model the sealed import inventory and resource of a previously activated local D1.
-    const bytes = JSON.stringify([
-      { id: 1, revision, values: '{}', updated_at: '2025-01-01T00:00:00Z' },
-    ]);
-    const sha = (s) => createHash('sha256').update(s).digest('hex');
-    const prefix = 'process-import/v1/synthetic-x/';
-    const manifest = JSON.stringify({
-      source: { revision },
-      chunks: [
-        {
-          id: 'c0',
-          resource: 'db/shared_state',
-          offset: 0,
-          bytes: bytes.length,
-          totalBytes: bytes.length,
-          sha256: sha(bytes),
-        },
-      ],
-    });
+    const { bytes, manifest } = importResource(revision);
+    const prefix = 'process-import/v1/' + transferId + '/';
     await bucket.put(prefix + 'manifest.json', manifest);
     await bucket.put(prefix + 'chunks/c0', bytes);
     await f.db
       .prepare(
         'UPDATE process_snapshot_transfers SET manifest_key=?,manifest_sha=? WHERE id=?',
       )
-      .bind(prefix + 'manifest.json', sha(manifest), 'synthetic-x')
+      .bind(prefix + 'manifest.json', sha(manifest), transferId)
       .run();
     await f.db
       .prepare('UPDATE process_owner_bootstrap SET manifest_sha=? WHERE id=1')
@@ -353,22 +361,22 @@ async function scenario(f, usedBeforeReset = false) {
       .prepare(
         "INSERT OR IGNORE INTO process_snapshot_activations VALUES(?, 'active',1,1,1,1,?)",
       )
-      .bind('synthetic-x', 'a'.repeat(64))
+      .bind(transferId, 'a'.repeat(64))
       .run();
     await f.db
       .prepare(
         "INSERT OR REPLACE INTO process_snapshot_resource_audits (transfer_id,resource,ordinal,bytes,sha256,refs,copy_version) VALUES(?,'db/shared_state',0,?,?,'[]',0)",
       )
-      .bind('synthetic-x', bytes.length, sha(bytes))
+      .bind(transferId, bytes.length, sha(bytes))
       .run();
   };
-  if (mixed) await modelImport(1);
+  await modelImport(1);
   const grant = {
     purpose: 'remove-verified-test-fixture-v1',
     projectId: project,
     origin,
     dbTarget: target,
-    transferId: 'synthetic-x',
+    transferId: transferId,
     ownerId: 'frank',
     bootstrapAttemptId: 'bootstrap',
     programCommit: process.env.PROCESS_PROGRAM_COMMIT,
@@ -470,7 +478,7 @@ async function withInterveningChange(f, key, change, check) {
     );
   }
 }
-async function checkApprovalGuards(f, read, dispatch, piece) {
+async function checkApprovalGuards(f, read, dispatch, piece, transferId) {
   const state = await read(),
     flow = state.workflow;
   async function cannotApprove() {
@@ -582,7 +590,7 @@ async function checkApprovalGuards(f, read, dispatch, piece) {
   } finally {
     await f.db
       .prepare('UPDATE process_snapshot_target SET transfer_id=? WHERE id=1')
-      .bind('synthetic-x')
+      .bind(transferId)
       .run();
   }
   assert.equal((await read()).workflow.pendingId, flow.pendingId);
@@ -660,20 +668,20 @@ async function exerciseRemoval(mode) {
       assert.equal(await probe(piece), true);
       const binding = await f.db
         .prepare('SELECT created_at FROM process_snapshot_transfers WHERE id=?')
-        .bind('synthetic-x')
+        .bind(grants[0].transferId)
         .first();
       await f.db
         .prepare(
           'UPDATE process_snapshot_transfers SET created_at=? WHERE id=?',
         )
-        .bind(Date.now() + 60000, 'synthetic-x')
+        .bind(Date.now() + 60000, grants[0].transferId)
         .run();
       assert.equal(await probe(piece), false);
       await f.db
         .prepare(
           'UPDATE process_snapshot_transfers SET created_at=? WHERE id=?',
         )
-        .bind(binding.created_at, 'synthetic-x')
+        .bind(binding.created_at, grants[0].transferId)
         .run();
       for (const change of [
         (value) => {
@@ -871,7 +879,7 @@ async function exerciseRemoval(mode) {
     await submit.locator('button[type=submit]').click();
     assert.equal((await sending).status(), 200);
     assert.equal((await read()).activeVersionId, old.activeVersionId);
-    await checkApprovalGuards(f, read, dispatch, piece);
+    await checkApprovalGuards(f, read, dispatch, piece, grants[0].transferId);
     await page.goto(
       origin + '/process/?system=quality&view=approval&approvalTab=quality',
     );
@@ -1194,6 +1202,277 @@ test('read-only TEST proof returns exact pins, including for active rows, with t
     assert.equal(await bucket.head(key), null);
     await bucket.put(key, bytes, { httpMetadata: object.httpMetadata });
     await pins(g);
+  } finally {
+    await f.close();
+  }
+});
+
+test('completed cancelled-import successor supports proof and separately approved unused and Reset-backed removal', async () => {
+  const f = await setup('1', '1', {
+    transfer: true,
+    sparePiece: true,
+    restartable: true,
+  });
+  try {
+    const { dispatch, grants, birth, read, begin } = await scenario(f, 'mixed');
+    const { retiredImport } = await import(
+      './equipment-retired-import-fixture.mjs'
+    );
+    const { next, old } = await retiredImport(f, grants[0]);
+    const used = { ...grants[0], transferId: next },
+      unused = { ...grants[4], transferId: next };
+    const proof = (g) => {
+      const row = birth.equipment.find((e) => e.id === g.pieceId),
+        now = Date.now();
+      return {
+        ...g,
+        purpose: 'inspect-test-fixture-pins-v1',
+        adminActorId: 'frank',
+        assetCode: row.assetCode,
+        pieceMark: row.pieceMark,
+        issuedAt: new Date(now - 1000).toISOString(),
+        expiresAt: new Date(now + 600000).toISOString(),
+        creationFrom: new Date(now - 3600000).toISOString(),
+        creationThrough: new Date(now).toISOString(),
+        witnessedResets: [
+          { scope: 'round', includesPiece: g === used },
+          { scope: 'all', includesPiece: g === used },
+        ],
+      };
+    };
+    const configure = (g) =>
+      f.restart({
+        PROCESS_EQUIPMENT_TEST_PROOF: JSON.stringify(proof(g)),
+        PROCESS_EQUIPMENT_TEST_REMOVAL: JSON.stringify(g),
+      });
+    const lookup = (g) =>
+      dispatch('/api/routine-equipment/fixture-proof?piece=' + g.pieceId);
+    const eligible = (g) =>
+      dispatch('/api/routine-equipment?fixtureRemoval=' + g.pieceId);
+    await configure(unused);
+    const load = loadWorkerModules({ DB: f.db })(
+      'lib/equipment-test-lineage.ts',
+    );
+    // Pin the final predicate before changing D1 evidence, as an in-flight command would.
+    const predicate = await load.equipmentTestLineage(unused);
+    assert(predicate);
+    const current = async () =>
+      !!(await f.db
+        .prepare('SELECT 1 WHERE EXISTS (' + predicate.sql + ')')
+        .bind(...predicate.params)
+        .first());
+    const retirement = await f.db
+      .prepare('SELECT * FROM process_import_retirements WHERE transfer_id=?')
+      .bind(old)
+      .first();
+    const other = 'f'.repeat(64);
+    for (const [column, bad] of [
+      ['state', 'fenced'],
+      ['next_manifest_sha', other],
+      ['manifest_sha', other],
+      ['target', other],
+      ['policy_sha', other],
+      ['next_policy_sha', other],
+      ['archive', '{}'],
+    ]) {
+      await f.db
+        .prepare(
+          'UPDATE process_import_retirements SET ' +
+            column +
+            '=? WHERE transfer_id=?',
+        )
+        .bind(bad, old)
+        .run();
+      assert.equal(await current(), false, column);
+      assert.equal((await lookup(unused)).status, 403, column);
+      assert.equal((await eligible(unused)).status, 403, column);
+      await f.db
+        .prepare(
+          'UPDATE process_import_retirements SET ' +
+            column +
+            '=? WHERE transfer_id=?',
+        )
+        .bind(retirement[column], old)
+        .run();
+    }
+
+    const budget = await f.db
+      .prepare('SELECT policy FROM process_import_budget WHERE id=1')
+      .first();
+    await f.db
+      .prepare('UPDATE process_import_budget SET policy=? WHERE id=1')
+      .bind(
+        JSON.stringify({
+          ...JSON.parse(budget.policy),
+          ownerId: 'another-owner',
+        }),
+      )
+      .run();
+    assert.equal(await current(), false);
+    assert.equal((await lookup(unused)).status, 403);
+    await f.db
+      .prepare('UPDATE process_import_budget SET policy=? WHERE id=1')
+      .bind(budget.policy)
+      .run();
+    const altered = JSON.parse(retirement.archive);
+    altered.transfer.owner_id = 'another-owner';
+    await f.db
+      .prepare(
+        'UPDATE process_import_retirements SET archive=? WHERE transfer_id=?',
+      )
+      .bind(JSON.stringify(altered), old)
+      .run();
+    assert.equal((await lookup(unused)).status, 403);
+    await f.db
+      .prepare(
+        'UPDATE process_import_retirements SET archive=? WHERE transfer_id=?',
+      )
+      .bind(retirement.archive, old)
+      .run();
+    // Fully activated, correctly named transfer in the same DB, but never selected by this retirement.
+    const manifest = createHash('sha256')
+      .update('unrelated synthetic manifest')
+      .digest('hex');
+    const rogue = createHash('sha256')
+      .update(JSON.stringify([unused.projectId, unused.dbTarget, manifest]))
+      .digest('hex');
+    for (const [table, id, changes] of [
+      [
+        'process_snapshot_transfers',
+        'id',
+        {
+          id: rogue,
+          manifest_sha: manifest,
+          manifest_key: 'process-import/v1/' + rogue + '/manifest.json',
+        },
+      ],
+      ['process_snapshot_activations', 'transfer_id', { transfer_id: rogue }],
+    ]) {
+      const source = await f.db
+        .prepare('SELECT * FROM ' + table + ' WHERE ' + id + '=?')
+        .bind(next)
+        .first();
+      const row = { ...source, ...changes };
+      await f.db
+        .prepare(
+          'INSERT INTO ' +
+            table +
+            ' (' +
+            Object.keys(row).join(',') +
+            ') VALUES (' +
+            Object.keys(row)
+              .map(() => '?')
+              .join(',') +
+            ')',
+        )
+        .bind(...Object.values(row))
+        .run();
+    }
+    await f.db
+      .prepare('UPDATE process_snapshot_target SET transfer_id=? WHERE id=1')
+      .bind(rogue)
+      .run();
+    await configure({ ...unused, transferId: rogue });
+    const { resetDbProofSQL } = loadWorkerModules({ DB: f.db })(
+      'lib/routine-reset-authority.ts',
+    );
+    assert.equal(
+      (
+        await f.db
+          .prepare(resetDbProofSQL)
+          .bind(
+            unused.dbTarget,
+            rogue,
+            unused.projectId,
+            unused.ownerId,
+            unused.bootstrapAttemptId,
+          )
+          .first()
+      ).ok,
+      1,
+    );
+    assert.equal(await current(), false);
+    assert.equal((await lookup(unused)).status, 403);
+    assert.equal((await eligible(unused)).status, 403);
+    await f.db
+      .prepare('UPDATE process_snapshot_target SET transfer_id=? WHERE id=1')
+      .bind(next)
+      .run();
+    await configure(unused);
+    assert.equal(await current(), true);
+    let sequence = 0;
+    const command = async (action, extra = {}, expected = 200) => {
+      const flow = (await read()).workflow;
+      const r = await dispatch(
+        api,
+        'POST',
+        JSON.stringify({
+          command: {
+            action,
+            ...extra,
+            operationId: randomUUID(),
+            clientId: 'successor-review',
+            sequence: ++sequence,
+            expectedRevision: flow.revision,
+            generation: flow.generation,
+          },
+        }),
+      );
+      assert.equal(r.status, expected, await r.clone().text());
+      return (await r.json()).receipt;
+    };
+    for (const item of [unused, used]) {
+      await configure(item);
+      const r = await lookup(item);
+      assert.equal(r.status, 200, await r.clone().text());
+      const pins = await r.json();
+      assert.deepEqual(pins.resetCheckpoints, item.resetCheckpoints || []);
+      assert.equal(pins.creationSaveOperationId, item.creationSaveOperationId);
+      assert.equal((await (await eligible(item)).json()).eligible, true);
+      const path = ['equipment', { id: item.pieceId }];
+      const row = (await read()).workflow.working.equipment.find(
+        (e) => e.id === item.pieceId,
+      );
+      await command('apply', {
+        patches: [{ op: 'remove', path }],
+        guards: [{ path, value: row }],
+      });
+      const saved = await command('save'),
+        submitted = await command('submit', {
+          savedId: saved.savedId,
+          reason: 'Isolated approved fixture removal',
+        });
+      const approval = { caseId: submitted.caseId, selfReviewConfirmed: true };
+      if (item === unused) {
+        await f.db
+          .prepare(
+            "UPDATE process_import_retirements SET state='fenced' WHERE transfer_id=?",
+          )
+          .bind(old)
+          .run();
+        await command('approve', approval, 422);
+        const pending = await read();
+        assert(
+          pending.versions
+            .find((v) => v.id === pending.activeVersionId)
+            .equipment.some((e) => e.id === item.pieceId),
+        );
+        await f.db
+          .prepare(
+            "UPDATE process_import_retirements SET state='retired' WHERE transfer_id=?",
+          )
+          .bind(old)
+          .run();
+      }
+      await command('approve', approval);
+      const c = await read();
+      assert(
+        !c.versions
+          .find((v) => v.id === c.activeVersionId)
+          .equipment.some((e) => e.id === item.pieceId),
+      );
+      await begin();
+    }
   } finally {
     await f.close();
   }
