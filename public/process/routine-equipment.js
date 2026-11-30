@@ -866,10 +866,19 @@
     finally { busy = false; render(); }
   }
 
+  function calibrationAlertLabel(item,version){
+    if(version?.status==='superseded')return '';
+    const status=calibrationFacts[item.id]?.status;
+    if(status==='retired')return t('已報廢','Đã thanh lý');
+    return ['failed','suspended'].includes(status)?t('不合格','Không đạt'):'';
+  }
+  function calibrationAlert(item,version){
+    const label=calibrationAlertLabel(item,version);
+    return label?`<strong class="routine-calibration-alert" data-i18n-skip="true">${h(label)}</strong>`:'';
+  }
   function itemUse(item, version) {
+    const alert=calibrationAlertLabel(item,version);if(alert)return alert;
     const fact=version?.status!=='superseded'&&calibrationFacts[item.id];
-    if(fact?.status==='retired')return t('已報廢','Đã thanh lý');
-    if(['failed','suspended'].includes(fact?.status))return t('不合格','Không đạt');
     if(fact?.locked)item={...item,...fact.dates};
     const estimated = version?.status !== 'approved' && version?.status !== 'superseded';
     const show = value => estimated ? `${t('預估：', 'Dự kiến: ')}${value}` : value;
@@ -1053,7 +1062,7 @@
         <div class="routine-editor-scroll">
         <div class="routine-modal-header">
           <div>
-            <h3 data-i18n-skip="true">${h(details(item))}</h3>
+            <h3 data-i18n-skip="true">${h(details(item))} ${calibrationAlert(item,selected())}</h3>
             <p class="routine-source">ID：${h(item.id)}　${t('來源列：', 'Dòng nguồn: ')}${h(item.sourceRow || t('本次新增', 'Thêm mới lần này'))}</p>
           </div>
           <div class="routine-modal-tools"><button type="button" id="routine-language-toggle">${t('切換語言', 'Đổi ngôn ngữ')}</button><button type="button" id="routine-close" title="${t('關閉', 'Đóng')}">✕</button></div>
@@ -1220,7 +1229,7 @@
       <div class="routine-equipment-list">${shown.map(record => `<div class="routine-equipment-card ${record.id === selectedEquipmentId ? 'active' : ''}">
         <button type="button" class="routine-equipment-select" data-equipment-select="${h(record.id)}">
           ${photo(record) ? `<img decoding="async" src="${h(photo(record))}" loading="lazy" alt="">` : '<span class="routine-tile-placeholder">◇</span>'}
-          <span><b data-i18n-skip="true">${h(record.assetCode)}</b><small>${t('固定分件號：', 'Ký hiệu cố định: ')}<em data-i18n-skip="true">${h(record.pieceMark)}</em> · ${t('第幾件：', 'Thiết bị thứ: ')}<em data-i18n-skip="true">${h(record.pieceIndex || t('待核對', 'Chờ đối soát'))}</em></small><small data-i18n-skip="true">${h(displayName(record))}</small><small>${h(itemUse(record, version))}</small></span>
+          <span><b data-i18n-skip="true">${h(record.assetCode)}</b><small>${t('固定分件號：', 'Ký hiệu cố định: ')}<em data-i18n-skip="true">${h(record.pieceMark)}</em> · ${t('第幾件：', 'Thiết bị thứ: ')}<em data-i18n-skip="true">${h(record.pieceIndex || t('待核對', 'Chờ đối soát'))}</em></small><small data-i18n-skip="true">${h(displayName(record))}</small>${calibrationAlert(record,version)||`<small>${h(itemUse(record, version))}</small>`}</span>
         </button>
         <div class="routine-equipment-actions">
           <button type="button" data-equipment-view="${h(record.id)}" title="${t('查看完整資訊', 'Xem thông tin')}">${t('查看資訊', 'Xem thông tin')}</button>
@@ -3448,7 +3457,7 @@
       <div class="routine-dialog-backdrop" id="routine-view-modal-backdrop">
         <div class="routine-view-dialog" role="dialog" aria-modal="true" aria-label="${h(title)}">
           <div class="routine-dialog-head">
-            <h3>${h(title)}</h3>
+            <h3>${h(title)} ${kind==='equipment'?calibrationAlert(data,selected()):''}</h3>
             <button type="button" id="routine-view-close" style="border:none;background:transparent;font-size:1.2rem;cursor:pointer">✕</button>
           </div>
           <div class="routine-view-body">

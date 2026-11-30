@@ -279,3 +279,20 @@ body:has(#wf-launcher) #routine-list-card { padding-bottom:76px; }
 .routine-classification :is(p,label) { margin-block:6px; }
 #routine-classification-choices { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
 #routine-classification-choices select { min-height:44px; width:100%; }
+
+.routine-equipment-card .routine-calibration-alert,
+.routine-modal-header .routine-calibration-alert,
+.routine-dialog-head .routine-calibration-alert {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  padding: .18rem .55rem;
+  border: 1px solid #a32026;
+  border-radius: .35rem;
+  background: #fff0f0;
+  color: #901821;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.4;
+  vertical-align: middle;
+}

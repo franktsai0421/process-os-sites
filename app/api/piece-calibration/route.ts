@@ -34,7 +34,7 @@ async function handle(request:Request,write:boolean){
   const scoped=countOnly||list?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row,edit?raw=>listMaster(raw,'edit'):undefined);
   const state=scoped?.state??await readState(countOnly||list?{
    keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',ledgerKey,...(list&&!review?[masterKey]:[])],aggregateReadAhead:true,
-   projectValue:(key,raw)=>key===masterKey?listMaster(raw,work&&!query.has('document')?'labels':'list'):list&&key===ledgerKey?listLedger(raw,query.get('document'),query.get('piece'),review||work):raw
+   projectValue:(key,raw)=>key===masterKey?listMaster(raw,work&&!query.has('document')?'labels':'list'):list&&key===ledgerKey?listLedger(raw,query.get('document'),query.get('piece'),review||work,review?'pending':stage&&stage!=='initial'?'none':'all'):raw
   }:{},row),v=state.values;
   const phase=await calibrationPermissionPhase(request,state),actor=phase.actor;
   if(!actor||!phase.allowed('routine.view')||!phase.allowed('equipment.view'))return reply({error:'FORBIDDEN'},403);

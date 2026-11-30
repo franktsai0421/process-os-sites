@@ -302,6 +302,19 @@ function actualDayIssue(day,kind){
  if(day<=state.today)return '';
  return t(label+' '+day+' 晚於越南今日 '+state.today+'。請在完成後填寫實際日期。',label+' '+day+' sau ngày hôm nay tại Việt Nam ('+state.today+'). Hãy ghi ngày thực tế sau khi thực hiện.');
 }
+function savedPhotoCount(doc){
+ if(!['initial','retest'].includes(doc.kind))return '';
+ const count=doc.photoCount??(doc.rows||[]).reduce((n,row)=>n+(row.photos?.length||0),0);
+ return '<small data-photo-count>'+t('已存照片','Ảnh đã lưu')+' · '+count+'</small>';
+}
+function savedDraftPhotos(row){
+ return (row?.photos||[]).map((id,i)=>'<div class="cal-saved-photo"><a class="rf-photo cal-evidence" href="'+photoRead+encodeURIComponent(id)+'" target="_blank" rel="noopener">'+t('照片','Ảnh')+' '+(i+1)+'</a>'+
+   (allowed('save')?'<label><input type="checkbox" name="remove-photo" value="'+h(id)+'">'+t('儲存時移除照片 ','Bỏ ảnh khi lưu ')+(i+1)+'</label>':'')+'</div>').join('');
+}
+function keptPhotos(row,field){
+ const removed=new Set(Array.from(field.querySelectorAll('[name=remove-photo]:checked'),input=>input.value));
+ return (row?.photos||[]).filter(id=>!removed.has(id));
+}
 function renderDocs(){
 
  const queue=state.docs.filter(d=>inStage(d,stage)).reverse();
@@ -310,13 +323,13 @@ function renderDocs(){
  get('[data-doc-tools]').hidden=context.review;
  get('[data-doc-tools]').innerHTML=['','draft','pending'].map(status=>'<button type="button" class="rf-btn '+(status===docFilter?'primary':'')+'" data-doc-filter="'+status+'" aria-pressed="'+(status===docFilter)+'">'+(status?h(n(status)):t('全部','Tất cả'))+' · '+queue.filter(d=>!status||d.status===status).length+'</button>').join('');
  get('[data-doc-layout]').classList.toggle('has-selection',!!selectedDoc);
- documents.innerHTML=rows.map(d=>d.kind==='failure'?'<article class="rf-calendar-document"><strong>'+d.ids.map(reference).join(', ')+'</strong><span>'+n('failed')+'</span>'+(allowed('branch')?['retestRequest','scrapRequest'].map(k=>'<button class="rf-btn" data-branch="'+k+'" data-source="'+h(d.id)+'">'+(k==='retestRequest'?t('復測','Kiểm tra lại'):t('報廢','Thanh lý'))+'</button>').join(''):'')+'</article>':'<button type="button" class="rf-calendar-document '+(d.id===chosen?'selected':'')+'" data-open="'+h(d.id)+'"><span class="rf-calendar-doc-top"><strong>'+h(n(d.kind))+'</strong><span class="rf-tag">'+h(n(d.status))+'</span></span><small>'+d.ids.map(reference).join(' / ')+'</small>'+(d.status==='pending'&&submittedInfo(d)?'<small>'+submittedInfo(d)+'</small>':'')+'</button>').join('')||empty(t('此階段沒有工作','Không có việc ở bước này'));
+ documents.innerHTML=rows.map(d=>d.kind==='failure'?'<article class="rf-calendar-document"><strong>'+d.ids.map(reference).join(', ')+'</strong><span>'+n('failed')+'</span>'+(allowed('branch')?['retestRequest','scrapRequest'].map(k=>'<button class="rf-btn" data-branch="'+k+'" data-source="'+h(d.id)+'">'+(k==='retestRequest'?t('復測','Kiểm tra lại'):t('報廢','Thanh lý'))+'</button>').join(''):'')+'</article>':'<button type="button" class="rf-calendar-document '+(d.id===chosen?'selected':'')+'" data-open="'+h(d.id)+'"><span class="rf-calendar-doc-top"><strong>'+h(n(d.kind))+'</strong><span class="rf-tag">'+h(n(d.status))+'</span></span><small>'+d.ids.map(reference).join(' / ')+'</small>'+savedPhotoCount(d)+(d.status==='pending'&&submittedInfo(d)?'<small>'+submittedInfo(d)+'</small>':'')+'</button>').join('')||empty(t('此階段沒有工作','Không có việc ở bước này'));
  get('[data-doc-detail]').innerHTML=selectedDoc?[selectedDoc].map(d=>{
  const button=(a,name)=>allowed(a)?'<button class="rf-btn '+(['save','submit','approve'].includes(a)?'primary':'')+'" type="button" data-act="'+a+'" '+(a==='approve'&&(busy||uncertain.has(d.id)||confirmation?.id===d.id)?'disabled':'')+'>'+name+'</button>':'';
  const retestWindow=approvedRetestWindow(d);
  const evidence=(d.rows||[]).map(r=>'<article class="ri-batch"><strong>'+reference(r.id)+'</strong><p>'+(d.kind==='retest'?t('實際復測日','Ngày kiểm tra lại thực tế'):t('實際校準日','Ngày hiệu chuẩn thực tế'))+' '+h(r.date)+' · <b>'+t('本次判定','Kết quả lần này')+' '+h(n(r.outcome))+'</b>'+ (lateText(r.date,retestWindow)?' · <strong data-late>'+h(lateText(r.date,retestWindow))+'</strong>':'')+'</p>'+(r.photos||[]).map((id,i)=>'<a class="rf-photo" target="_blank" rel="noopener" href="'+photoRead+encodeURIComponent(id)+'">'+t('照片','Ảnh')+' '+(i+1)+'</a>').join(' ')+'</article>').join('');
  const fields=d.ids.map(id=>{const row=(d.rows||[]).find(r=>r.id===id);
- return '<fieldset data-row="'+h(id)+'"><legend>'+reference(id)+'</legend><label>'+(d.kind==='retest'?t('實際復測日','Ngày kiểm tra lại thực tế'):t('實際校準日','Ngày hiệu chuẩn thực tế'))+'<input type="date" name="day" aria-describedby="cal-day-'+h(id)+'" max="'+h(state.today)+'" value="'+h(row?.date)+'"><small id="cal-day-'+h(id)+'" data-date-error aria-live="polite"></small><small data-retest-late aria-live="polite"></small></label><label>'+t('判定','Kết quả')+choices('outcome',d.flow===2?['pass','fail']:['pass','fail','abnormal']).replace('value="'+h(row?.outcome)+'"','selected value="'+h(row?.outcome)+'"')+'</label><label>'+t('照片（至少一張）','Ảnh (ít nhất một)')+'<input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/gif" multiple></label><small>'+t('已存照片','Ảnh đã lưu')+' '+(row?.photos?.length||0)+'</small><small data-new-photos></small></fieldset>';}).join('');
+ return '<fieldset data-row="'+h(id)+'"><legend>'+reference(id)+'</legend><label>'+(d.kind==='retest'?t('實際復測日','Ngày kiểm tra lại thực tế'):t('實際校準日','Ngày hiệu chuẩn thực tế'))+'<input type="date" name="day" aria-describedby="cal-day-'+h(id)+'" max="'+h(state.today)+'" value="'+h(row?.date)+'"><small id="cal-day-'+h(id)+'" data-date-error aria-live="polite"></small><small data-retest-late aria-live="polite"></small></label><label>'+t('判定','Kết quả')+choices('outcome',d.flow===2?['pass','fail']:['pass','fail','abnormal']).replace('value="'+h(row?.outcome)+'"','selected value="'+h(row?.outcome)+'"')+'</label><label>'+t('照片（至少一張）','Ảnh (ít nhất một)')+'<input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/gif" multiple></label><small>'+t('已存照片','Ảnh đã lưu')+' '+(row?.photos?.length||0)+'</small>'+savedDraftPhotos(row)+'<small data-new-photos></small></fieldset>';}).join('');
  const reason='<label>'+t('原因','Lý do')+'<textarea name="reason">'+h(d.reason)+'</textarea></label>';
  const sched=t('預定復測期間（越南）','Khoảng kiểm tra lại dự kiến (Việt Nam)');
  const edit=d.kind==='plan'?range(d):['initial','retest'].includes(d.kind)?fields:d.kind==='retestRequest'?'<label>'+t('預定復測開始（越南）','Bắt đầu dự kiến (Việt Nam)')+'<input type="datetime-local" name="scheduled" value="'+h(d.scheduled)+'"></label><label>'+t('預定結束（越南；單一時段可留白）','Kết thúc dự kiến (Việt Nam; để trống nếu chỉ hẹn một thời điểm)')+'<input type="datetime-local" name="scheduledEnd" value="'+h(d.scheduledEnd)+'"></label>':reason;
@@ -347,8 +360,9 @@ function draftIssue(doc,block,submit){
    const date=field.querySelector('[name=day]').value;
    const issue=actualDayIssue(date,doc.kind);if(issue)return prefix+issue;
    if(!field.querySelector('[name=outcome]').value)return prefix+t('請選擇校準結果。','Hãy chọn kết quả hiệu chuẩn.');
-   if(!row?.photos?.length&&!files.length)return prefix+t('請選擇至少一張證據照片。','Chọn ít nhất một ảnh minh chứng.');
-   if((row?.photos?.length||0)+files.length>30)return prefix+t('每件最多 30 張照片。','Mỗi thiết bị tối đa 30 ảnh.');
+   const retained=keptPhotos(row,field);
+   if(!retained.length&&!files.length)return prefix+t('請選擇至少一張證據照片。','Chọn ít nhất một ảnh minh chứng.');
+   if(retained.length+files.length>30)return prefix+t('每件最多 30 張照片。','Mỗi thiết bị tối đa 30 ảnh.');
    if(files.length&&!state.photoUploadAllowed)return prefix+t('目前帳號沒有設備照片上傳權限。','Tài khoản không có quyền tải ảnh thiết bị.');
    if(files.some(f=>!f.size||f.size>5000000))return prefix+t('每張照片須有內容，且不超過 5 MB。','Mỗi ảnh phải có nội dung và không vượt quá 5 MB.');
  }
@@ -485,7 +499,7 @@ async function act(button){
    if(['save','submit'].includes(cmd.action)){const issue=draftIssue(d,block,cmd.action==='submit');if(issue)throw Error(issue);}
    if(cmd.action==='save'&&['initial','retest'].includes(d.kind)){
      cmd.rows=[];for(const f of block.querySelectorAll('[data-row]')){
-       const id=f.dataset.row,photos=[...(d.rows.find(r=>r.id===id)?.photos||[])];
+       const id=f.dataset.row,photos=keptPhotos(d.rows.find(r=>r.id===id),f);
        const input=f.querySelector('[name=photos]');
        for(const file of input.files)photos.push(await upload(file,input));
        cmd.rows.push({id,date:f.querySelector('[name=day]').value,outcome:f.querySelector('[name=outcome]').value,photos});
@@ -513,7 +527,7 @@ async function act(button){
    if(cmd.action==='save'&&doc.kind==='plan'&&(doc.start!==cmd.start||doc.end!==cmd.end))throw Error('READBACK');
    if(cmd.scheduled!==undefined&&(doc.scheduled!==cmd.scheduled||(doc.scheduledEnd||'')!==cmd.scheduledEnd))throw Error('READBACK');
    if(cmd.action==='save'&&cmd.reason!==undefined&&doc.reason!==cmd.reason.trim())throw Error('READBACK');
-   if(cmd.rows&&!cmd.rows.every(row=>{const saved=doc.rows.find(r=>r.id===row.id);return saved&&saved.date===row.date&&saved.outcome===row.outcome&&row.photos.every(photo=>saved.photos.includes(photo));}))throw Error('READBACK');
+   if(cmd.rows&&!cmd.rows.every(row=>{const saved=doc.rows.find(r=>r.id===row.id);return saved&&saved.date===row.date&&saved.outcome===row.outcome&&saved.photos.length===new Set(row.photos).size&&row.photos.every(photo=>saved.photos.includes(photo));}))throw Error('READBACK');
  }catch{needsRead=true;throw Error(t('站台已接受操作，請重新讀取以確認最新文件。','Hệ thống đã nhận thao tác. Hãy tải lại để xác minh hồ sơ.'));}
  const messages={newPlan:t('已建立計畫草稿，可填寫期間。','Đã tạo bản nháp. Bạn có thể điền thời gian kế hoạch.'),submit:t('已送審，等待核准。','Đã gửi, đang chờ duyệt.'),withdraw:t('已撤回，可編輯草稿。','Đã thu hồi, có thể sửa bản nháp.')};
  tell(messages[cmd.action]||t('已儲存','Đã lưu'));}
