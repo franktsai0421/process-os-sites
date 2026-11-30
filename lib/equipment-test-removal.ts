@@ -1,11 +1,11 @@
+import {
+  equipmentTestLineage,
+  type EquipmentLineage,
+} from './equipment-test-lineage';
 import { createHash } from 'node:crypto';
 import { env } from 'cloudflare:workers';
 import hosting from '../.openai/hosting.json';
-import {
-  RESET_ORIGIN,
-  RESET_PROJECT,
-  resetDbProofSQL,
-} from './routine-reset-authority';
+import { RESET_ORIGIN, RESET_PROJECT } from './routine-reset-authority';
 import { can, identity, type State } from './process-state';
 import { stableDraftJSON } from './shared-draft';
 import type { EquipmentSharedControl } from './equipment-workflow';
@@ -94,22 +94,10 @@ export function testRemovalGrant(request: Request): Grant | null {
   }
 }
 
-export function fixtureRemovalFence(g: Grant) {
+export function fixtureRemovalFence(g: Grant, lineage: EquipmentLineage) {
   return {
-    predicate:
-      `EXISTS (${resetDbProofSQL}) AND unixepoch('now') < ?` +
-      (g.purpose === resetPurpose
-        ? " AND EXISTS (SELECT 1 FROM process_snapshot_activations WHERE transfer_id=? AND phase='active')"
-        : ''),
-    params: [
-      g.dbTarget,
-      g.transferId,
-      g.projectId,
-      g.ownerId,
-      g.bootstrapAttemptId,
-      Math.floor(Date.parse(g.expiresAt) / 1000),
-      ...(g.purpose === resetPurpose ? [g.transferId] : []),
-    ],
+    predicate: `EXISTS (${lineage.sql}) AND unixepoch('now') < ?`,
+    params: [...lineage.params, Math.floor(Date.parse(g.expiresAt) / 1000)],
   };
 }
 export async function fixtureRemovalActor(
@@ -123,33 +111,22 @@ export async function fixtureRemovalActor(
     actor.role === 'admin' &&
     (await can(request, state, 'equipment.view')) &&
     (await can(request, state, 'equipment.delete')) &&
-    (
-      await env.DB.prepare(resetDbProofSQL)
-        .bind(
-          g.dbTarget,
-          g.transferId,
-          g.projectId,
-          g.ownerId,
-          g.bootstrapAttemptId,
-        )
-        .first<{ ok: number }>()
-    )?.ok === 1
+    (await equipmentTestLineage(g))
   );
 }
 
 // Use the shared-state revision actually installed at activation. A copied Reset
 // receipt can be valid in its source database and still predate this generation.
-async function importBoundary(g: Grant) {
+async function importBoundary(g: Grant, lineage: EquipmentLineage) {
   const transfer = await env.DB.prepare(
     `
     SELECT t.created_at,t.manifest_key,t.manifest_sha,r.bytes,r.sha256
     FROM process_snapshot_transfers t
     JOIN process_snapshot_activations a ON a.transfer_id=t.id AND a.phase='active'
-    JOIN process_owner_bootstrap b ON b.id=1 AND b.manifest_sha=t.manifest_sha AND b.attempt_id=?
     JOIN process_snapshot_resource_audits r ON r.transfer_id=t.id AND r.resource='db/shared_state'
-    WHERE t.id=? AND t.target=? AND t.phase='integrity-verified'`,
+    WHERE t.id=? AND t.target=? AND t.phase='integrity-verified' AND EXISTS (${lineage.sql})`,
   )
-    .bind(g.bootstrapAttemptId, g.transferId, g.dbTarget)
+    .bind(g.transferId, g.dbTarget, ...lineage.params)
     .first<{
       created_at: number;
       manifest_key: string;
@@ -226,7 +203,8 @@ export async function verifyFixtureRemoval(
   control: EquipmentSharedControl,
   g: Grant,
 ) {
-  if (!(await fixtureRemovalActor(request, state, g))) return false;
+  const lineage = await fixtureRemovalActor(request, state, g);
+  if (!lineage) return false;
   const id = g.pieceId,
     flow = control.workflow;
   const birth = flow?.cases.find(
@@ -340,7 +318,7 @@ export async function verifyFixtureRemoval(
   const remaining = new Set(resetPins);
   let predecessor = ledger;
   let nextRevision = state.revision;
-  const boundary = resetPins && (await importBoundary(g));
+  const boundary = resetPins && (await importBoundary(g, lineage));
   const created = Date.parse(firstSave.at);
   const approved = Date.parse(birth.result?.at || '');
   if (
@@ -477,5 +455,14 @@ export async function verifyFixtureRemoval(
     } else if (mentioned) return false;
     audits.push(...point.delta.evictedAudit);
   }
-  return !remaining.size && Date.now() < Date.parse(g.expiresAt);
+  if (remaining.size || Date.now() >= Date.parse(g.expiresAt)) return false;
+  // Eligibility is also a public read. Match the revision, lineage and expiry
+  // in one final D1 read, even if authorization changed during object reads.
+  const fence = fixtureRemovalFence(g, lineage);
+  const verified = await env.DB.prepare(
+    `SELECT 1 AS ok FROM shared_state WHERE id=1 AND revision=? AND ${fence.predicate}`,
+  )
+    .bind(state.revision, ...fence.params)
+    .first<{ ok: number }>();
+  return verified?.ok === 1 && lineage;
 }

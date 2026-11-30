@@ -1,3 +1,4 @@
+import { equipmentTestLineage } from '@/lib/equipment-test-lineage';
 import { env } from 'cloudflare:workers';
 import hosting from '../../../../.openai/hosting.json';
 import {
@@ -7,11 +8,7 @@ import {
   responseHeaders,
   type State,
 } from '@/lib/process-state';
-import {
-  RESET_ORIGIN,
-  RESET_PROJECT,
-  resetDbProofSQL,
-} from '@/lib/routine-reset-authority';
+import { RESET_ORIGIN, RESET_PROJECT } from '@/lib/routine-reset-authority';
 import {
   fixturePins,
   proofReader,
@@ -61,26 +58,8 @@ export async function GET(request: Request) {
     const session = await verifiedSession(request);
     if (session?.sessionType !== 'platform' || session.id !== g.adminActorId)
       return denied();
-    const lineageSQL = `SELECT x.created_at FROM process_snapshot_transfers x JOIN process_snapshot_activations a
-      ON a.transfer_id=x.id AND a.phase='active' JOIN process_owner_bootstrap b ON b.id=1 AND b.manifest_sha=x.manifest_sha
-      WHERE x.id=? AND EXISTS (${resetDbProofSQL})`;
-    const lineageArgs = [
-      g.transferId,
-      g.dbTarget,
-      g.transferId,
-      g.projectId,
-      g.ownerId,
-      g.bootstrapAttemptId,
-    ];
-    const bound = await env.DB.prepare(lineageSQL)
-      .bind(...lineageArgs)
-      .first<{ created_at: number }>();
-    if (
-      !bound ||
-      !Number.isSafeInteger(bound.created_at) ||
-      bound.created_at <= 0
-    )
-      return denied();
+    const lineage = await equipmentTestLineage(g);
+    if (!lineage) return denied();
     // Extract only canonical record handles from D1. Unsupported storage profiles have no broad fallback.
     const row = await env.DB.prepare(
       `SELECT revision,json_extract("values",'$.maintenanceMode') AS overlay,
@@ -120,7 +99,7 @@ export async function GET(request: Request) {
     const result = await fixturePins(
       g,
       row.revision,
-      bound.created_at,
+      lineage.createdAt,
       control,
       ledger,
       reader,
@@ -128,11 +107,11 @@ export async function GET(request: Request) {
     if (!(await authorized()) || Date.now() >= Date.parse(g.expiresAt))
       return denied();
     const current = await env.DB.prepare(
-      `SELECT 1 AS ok FROM shared_state s WHERE s.id=1 AND s.revision=? AND EXISTS (${lineageSQL}) AND unixepoch('now')<?`,
+      `SELECT 1 AS ok FROM shared_state s WHERE s.id=1 AND s.revision=? AND EXISTS (${lineage.sql}) AND unixepoch('now')<?`,
     )
       .bind(
         row.revision,
-        ...lineageArgs,
+        ...lineage.params,
         Math.floor(Date.parse(g.expiresAt) / 1000),
       )
       .first();

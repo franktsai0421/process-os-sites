@@ -67,7 +67,7 @@ export async function GET(request: Request) {
       if(!grant||grant.pieceId!==query.get('fixtureRemoval')||!await fixtureRemovalActor(request,auth,grant))return reply({error:'FORBIDDEN'},403);
       const state=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode',KEY,'pieceCalibrationLedger','qualityMasterControl','iqcMasterControl','ipqcABMasterControl','ipqcCMasterControl'],modelKey:KEY});
       const model=parseEquipmentWorkflow(state.values[KEY],state.recordStorage?.models.get(KEY));
-      return reply({pieceId:grant.pieceId,eligible:await verifyFixtureRemoval(request,state,model,grant)});
+      return reply({pieceId:grant.pieceId,eligible:!!await verifyFixtureRemoval(request,state,model,grant)});
     }
     const caseMetadata=query.get('caseMetadata')==='1';
     const state = await readState({aggregateReadAhead:true,keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',KEY,'pieceCalibrationLedger'],modelKey:KEY,deferHistory:true,deferDependencyHistory:true});

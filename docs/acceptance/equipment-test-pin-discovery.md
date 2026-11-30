@@ -11,3 +11,9 @@ The server checks the active TEST transfer, platform session and privileges, the
 The diagnostic performs no catalog operation and sets no grant. Under the existing deletion workflow a separate, explicitly authorized, expiring owner grant is still necessary. All four standards, original creation and history, disabled approval, calibration evidence, recovery media, identity, D1 CAS and final version review are rechecked there. No diagnostic setting, response, or empty checkpoint list substitutes for those checks.
 
 For isolated verification, build with `PROCESS_PROGRAM_COMMIT` set to the local Git head and run `node --test --test-name-pattern='read-only TEST proof' tests/equipment-test-removal-browser.test.mjs`. The test compares each result with independently captured creation and Reset evidence and keeps the removal binding disabled.
+
+### TEST import lineage
+
+Pin discovery and both fixture-removal modes accept a verified, activated transfer whose manifest matches the owner bootstrap. When an owner retired an incomplete receiving campaign, the selected transfer can instead be its immediate successor. The server verifies the original transfer and archived target, owner, unresolved budget request and policy, the completed retirement's exact successor manifest and policy, and the selected transfer's completed budget. Both transfer IDs derive from their project, database target and manifest. This evidence is recorded by the [cancelled campaign procedure](../sites/CANCELLED_IMPORT.md).
+
+An unrelated activation, an unfinished switch, a second switch, or missing evidence leaves the selection ineligible. The proof response and catalog commit recheck the selected lineage with their existing revision and expiry checks. The read-only proof and removal grant remain separately configured.
