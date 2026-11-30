@@ -412,9 +412,14 @@ async function api(cmd,scope={}){
  const r=await fetch(path,cmd?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:state.revision,...cmd})}:{cache:'no-store'});
  const body=await r.json();if(!r.ok){const err=Error(body.error==='EQUIPMENT_STILL_REFERENCED'?t('請先替換下列標準的設備並完成核准：','Thay thiết bị và duyệt các tiêu chuẩn sau trước: ')+(body.modules||[]).join('、'):body.error||String(r.status));err.http=r.status;err.blockers=body.blockers;throw err;}return body;
 }
-let itemsDirty=true;
+let itemsDirty=true,renderedItems=null;
 function paintItems(){
- if(stage==='items'&&itemsDirty){renderFilters();renderRows();itemsDirty=false;}
+ if(stage!=='items'||!itemsDirty)return;
+ // Keep existing DOM only after a fresh authorized response verifies every displayed input.
+ const unlinked=state.docs.filter(d=>d.status==='approved'&&!d.ids?.length);
+ const key=JSON.stringify([document.documentElement.lang,state.today,state.actions,state.items,state.archive,unlinked,[...selected]]);
+ if(key!==renderedItems){renderFilters();renderRows();renderedItems=key;}
+ itemsDirty=false;
 }
 async function sync(scope,renderDetail=true){
  const seq=++gen;let next;
@@ -715,7 +720,8 @@ pane.onclick=async e=>{
    if(!window.ProcessDeliveryNavigation?.replaceDisplayURL?.(url))history.replaceState(history.state,'',url);
    paintStage();
    if(!state||state.stage&&state.stage!==stage&&(stage==='items'||state.counts[stage]>0)){
-     busy=true;documents.replaceChildren();get('[data-doc-detail]').replaceChildren();tell(t('讀取中…','Đang tải…'));
+     busy=true;if(stage==='items')get('[data-items]').hidden=true;
+     documents.replaceChildren();get('[data-doc-detail]').replaceChildren();tell(t('讀取中…','Đang tải…'));
      try{if(!await sync())return;tell('');}
      catch(error){if(!context.current())return;stage=previous;url.searchParams.set('calStage',stage);
        if(!window.ProcessDeliveryNavigation?.replaceDisplayURL?.(url))history.replaceState(history.state,'',url);

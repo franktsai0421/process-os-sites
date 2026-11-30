@@ -179,13 +179,17 @@ test('mobile entry ignores an older list, switches roles and verifies a lost app
   async function login(actor){await context.clearCookies();await context.addCookies([{name:'process_demo',value:f.cookie(actor),url:origin}]);}
   await login('operator');
   const held=Promise.withResolvers(),release=Promise.withResolvers(),finished=Promise.withResolvers();
-  let first=true,approvals=0;
+  let first=true,approvals=0,pauseItems=false;
+  const checking=Promise.withResolvers(),resume=Promise.withResolvers();
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname===endpoint&&url.searchParams.get('view')==='list'&&first){
       first=false;const response=await route.fetch();held.resolve();await release.promise;
       await route.fulfill({response});finished.resolve();return;
+    }
+    if(url.pathname===endpoint&&url.searchParams.get('stage')==='items'&&pauseItems){
+      pauseItems=false;const verified=await route.fetch();checking.resolve();await resume.promise;await route.fulfill({response:verified});return;
     }
     if(url.pathname===endpoint&&request.method()==='POST'&&request.postDataJSON().action==='approve'){
       approvals++;assert.equal((await route.fetch()).status(),200);await route.abort('failed');return;
@@ -200,6 +204,16 @@ test('mobile entry ignores an older list, switches roles and verifies a lost app
   release.resolve();await finished.promise;await (await old).finished();
   await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   assert.equal(await page.locator('[data-id="source"]').count(),0);
+  const target=await page.locator('[data-id="target"]').elementHandle();
+  await page.locator('[data-stage=plan]').click();await page.locator('[data-open="'+doc+'"]').waitFor();
+  pauseItems=true;await page.locator('[data-stage=items]').click();await checking.promise;
+  assert(!(await page.locator('[data-id="target"]').isVisible()));
+  resume.resolve();await page.locator('[data-id="target"]').waitFor();
+  assert(await target.evaluate(el=>el===document.querySelector('[data-id="target"]')));
+  await page.locator('[data-stage=plan]').click();await page.locator('[data-open="'+doc+'"]').waitFor();
+  await f.send('operator',{action:'newPlan',ids:['target']});
+  await page.locator('[data-stage=items]').click();await page.locator('[data-items]:visible .cal-item').first().waitFor();
+  assert.equal(await page.locator('[data-id="target"]').count(),0);
   await f.send('operator',{action:'save',doc,start:'2026-01-01',end:'2026-01-02'});await f.send('operator',{action:'submit',doc});
   await login('reviewer');await page.goto(origin+'/process/?system=quality&view=approval&approvalTab=routine&rfModule=calibration');
   await page.locator('[data-open="'+doc+'"]').click();await page.locator('[data-act=approve]').click();
