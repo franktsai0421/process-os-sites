@@ -518,3 +518,22 @@ test('109 FQC timed items with 690 mappings migrate in place to 109 current jobs
  assert.equal(c.jobs.length,799);
  assert.equal(new Set(c.jobs.map(j=>j.id)).size,799);
 });
+
+test('unobserved revisions never create closed preapproval periods under the later master',()=>{
+ const c=state(),old=source();generateItems(c,[old]);
+ const current={...old,versionId:'reactivated',effectiveDate:'2026-08-19'};
+ assert.equal(generateItems(c,[current],'2026-08-20'),1);
+ assert.deepEqual(Array.from(c.jobs,j=>j.start),['2026-05-01','2026-08-01']);
+});
+
+test('item cadence handoff waits for a committed period and leaves its source untouched',()=>{
+ const c=state(),monthly=source();generateItems(c,[monthly]);
+ const plan=r.executeRoutine(c,command(c,'create-plan',{jobIds:[c.jobs[0].id],startDate:'2026-05-20',endDate:'2026-05-22'}),[monthly],context());
+ const before=JSON.stringify(c.documents.find(d=>d.id===plan.documentId));
+ const next={...monthly,frequency:'quarterly',effectiveDate:'2026-05-21',versionId:'quarter'};
+ assert.equal(generateItems(c,[next],'2026-06-15'),0);
+ assert.equal(generateItems(c,[next],'2026-07-01'),1);
+ assert.equal(c.jobs.at(-1).start,'2026-07-01');
+ assert.equal(c.jobs.at(-1).end,'2026-09-30');
+ assert.equal(JSON.stringify(c.documents.find(d=>d.id===plan.documentId)),before);
+});

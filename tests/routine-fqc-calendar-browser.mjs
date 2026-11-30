@@ -312,6 +312,8 @@ export async function runRoutineFqcCalendarBrowser({localChromium} = {}) {
         await click(panel.locator('.ri-empty'),'configure');
         const setup = iqc.page.locator('dialog.ri-admin-dialog[open]');
         await setup.locator('[name="start"]').fill(today);
+        await setup.locator('[data-ri-preview]').click();
+        await setup.locator('[data-ri-preview-result] tbody tr').first().waitFor();
         await setup.locator('[name="reason"]').fill('Synthetic IQC start');
         await setup.locator('[name="ack"]').check();
         await setup.locator('[name="confirm"]').fill('START IQC');

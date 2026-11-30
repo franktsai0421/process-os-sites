@@ -1240,7 +1240,7 @@ export function executeRoutine(
       if(item){const original=c.documents.find(x=>x.id===item.originReportId)?.flow.active.content.lines.find(l=>l.jobId===item.jobId);if(original)d.flow.working.lines[0].source=cloneDraft(original.source);}
       if(cmd.requestKind==='retest'&&cmd.retestPlan){
         const origin=jobs[0],key='retest:'+d.id,source=cloneDraft(d.flow.working.lines[0].source);
-        const job:Job={...cloneDraft(origin),id:key,source,createdAt:ctx.at,planId:d.id,completion:null,calendar:{scope:origin.calendar?.scope||JSON.stringify([source.line,source.products[0]?.code,source.id]),productCode:source.products[0]?.code||'',frequency:source.frequency!,queuedAt:ctx.at,retestCaseId:item!.id,originJobId:origin.id}};
+        const job:Job={...cloneDraft(origin),id:key,source,createdAt:ctx.at,planId:d.id,completion:null,calendar:{scope:origin.calendar?.scope||JSON.stringify([source.line,source.products[0]?.code,source.id]),productCode:source.samplePolicy?'':source.products[0]?.code||'',frequency:source.frequency!,queuedAt:ctx.at,retestCaseId:item!.id,originJobId:origin.id}};
         c.jobs.push(job);item!.lineageJobIds||=[];item!.lineageJobIds.push(key);
         d.retestApplicationCaseId=item!.id;d.caseId=null;delete d.requestKind;
         d.flow.working.lines[0].jobId=key;d.flow.working.planStart='';d.flow.working.planEnd='';
@@ -1298,7 +1298,16 @@ export function executeRoutine(
         if(c.calendarPolicy){
           demand(new Set(jobs.map(j=>!!j!.calendar?.retestCaseId)).size===1,'MIXED_INITIAL_RETEST_PLAN',422);
           validatePlanDates(jobs as Job[],cmd.startDate||'',cmd.endDate||'',ctx.today);
-          for(const j of jobs as Job[]){if(j.calendar?.retestCaseId)continue;const latest=j.source.samplePolicy?byScope.get(itemScope(j.source)):byItem.get(j.itemId);demand(matchesJobItem(j,latest)&&latest.line===j.source.line&&(j.source.samplePolicy ? itemScope(j.source)===itemScope(latest) : latest.products.some(p=>p.code===j.calendar?.productCode))&&latest.frequency===j.calendar?.frequency,'SOURCE_CHANGED_RELOAD',409);j.source=j.source.samplePolicy?itemSource(latest):{...cloneDraft(latest),products:latest.products.filter(p=>p.code===j.calendar?.productCode)};}
+          for(const job of jobs as Job[]){
+            if(job.calendar?.retestCaseId)continue;
+            const latest=job.source.samplePolicy?byScope.get(itemScope(job.source)):byItem.get(job.itemId);
+            demand(matchesJobItem(job,latest)&&latest.line===job.source.line&&latest.frequency===job.calendar?.frequency,'SOURCE_CHANGED_RELOAD',409);
+            if(job.source.samplePolicy) job.source=itemSource(latest);
+            else {
+              demand(latest.products.some(p=>p.code===job.calendar?.productCode),'SOURCE_CHANGED_RELOAD',409);
+              job.source={...cloneDraft(latest),products:latest.products.filter(p=>p.code===job.calendar?.productCode)};
+            }
+          }
         }
         if (!c.calendarPolicy) {
           demand(jobs.every(j => !j?.calendar?.stopped && (!c.itemPeriodPolicy || j?.source.samplePolicy)), 'JOB_NOT_ARRANGEABLE',409);
@@ -1340,10 +1349,24 @@ export function executeRoutine(
             ctx,
             { planId: doc.id, caseId: doc.caseId },
           );
-        if(doc.calendarVersion===2){demand(selected.length===doc.flow.active.content.lines.filter(l=>!doc.cancelledJobIds?.includes(l.jobId)).length,'WHOLE_PLAN_REPORT_REQUIRED');report.calendarVersion=2;if(doc.calendarLegacy)report.calendarLegacy=cloneDraft(doc.calendarLegacy);report.flow.working.planStart=doc.flow.active.content.planStart;report.flow.working.planEnd=doc.flow.active.content.planEnd;report.flow.working.overdueReason='';for(const l of report.flow.working.lines){l.source=cloneDraft(doc.flow.active.content.lines.find(x=>x.jobId===l.jobId)!.source);
-          const fixed = linkedCase(c,report,l.jobId)?.requiredSamples || [];
-          if (l.source.samplePolicy) l.requiredSamples = [...fixed];
-          l.results=[{id:crypto.randomUUID(),samples:l.source.samplePolicy?[...fixed]:l.source.products.map(p=>p.code),outcome:'',value:'',notes:'',photos:[]}];}report.flow.active.content=cloneDraft({...report.flow.working,lines:[]});}
+        if(doc.calendarVersion===2){
+          const lines=doc.flow.active.content.lines.filter(l=>!doc.cancelledJobIds?.includes(l.jobId));
+          demand(selected.length===lines.length,'WHOLE_PLAN_REPORT_REQUIRED');
+          report.calendarVersion=2;
+          if(doc.calendarLegacy) report.calendarLegacy=cloneDraft(doc.calendarLegacy);
+          report.flow.working.planStart=doc.flow.active.content.planStart;
+          report.flow.working.planEnd=doc.flow.active.content.planEnd;
+          report.flow.working.overdueReason='';
+          for(const line of report.flow.working.lines){
+            const captured=lines.find(l=>l.jobId===line.jobId)!;
+            line.source=cloneDraft(captured.source);
+            const fixed=captured.requiredSamples?.length ? captured.requiredSamples : linkedCase(c,report,line.jobId)?.requiredSamples || [];
+            if(line.source.samplePolicy) line.requiredSamples=[...fixed];
+            line.results=[{id:crypto.randomUUID(),samples:line.source.samplePolicy?[...fixed]:line.source.products.map(p=>p.code),
+              outcome:'',value:'',notes:'',photos:[]}];
+          }
+          report.flow.active.content=cloneDraft({...report.flow.working,lines:[]});
+        }
         result={documentId:report.id};
       }
       break;
@@ -1790,7 +1813,7 @@ function calendarApproval(c:RoutineBusinessState,doc:RoutineDocumentMetadata,val
  }
  if(doc.requestKind==='retest'){
   const item=c.cases.find(a=>a.id===doc.caseId)!;const origin=c.jobs.find(j=>j.id===item.jobId)!;const key='retest:'+doc.id;
-  if(!c.jobs.some(j=>j.id===key)){const source=cloneDraft(value.lines[0].source);const job:Job={...cloneDraft(origin),id:key,source,createdAt:ctx.at,planId:null,completion:null,calendar:{scope:origin.calendar?.scope||JSON.stringify([source.line,source.products[0]?.code,source.id]),productCode:source.products[0]?.code||'',frequency:source.frequency!,queuedAt:ctx.at,retestCaseId:item.id,originJobId:origin.id}};c.jobs.push(job);item.lineageJobIds||=[];item.lineageJobIds.push(key);}
+  if(!c.jobs.some(j=>j.id===key)){const source=cloneDraft(value.lines[0].source);const job:Job={...cloneDraft(origin),id:key,source,createdAt:ctx.at,planId:null,completion:null,calendar:{scope:origin.calendar?.scope||JSON.stringify([source.line,source.products[0]?.code,source.id]),productCode:source.samplePolicy?'':source.products[0]?.code||'',frequency:source.frequency!,queuedAt:ctx.at,retestCaseId:item.id,originJobId:origin.id}};c.jobs.push(job);item.lineageJobIds||=[];item.lineageJobIds.push(key);}
   item.status='retest';item.events.push({action:'retest-request-approved',actor:ctx.actor,at:ctx.at,reason:value.reason,documentId:doc.id});return true;
  }
  if(['waiver','disposal'].includes(doc.kind)&&doc.disposalPolicy!=='skip-period'){

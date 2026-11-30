@@ -31,7 +31,17 @@ if(require.main===module)(async()=>{for(const record of [false,true]){const mode
  const beforeDenied=stateRow(),denied=await f.send({command:configure},'writer');
  assert.equal(denied.status,403);assert.equal(denied.body.error,'FORBIDDEN');assert.deepEqual(stateRow(),beforeDenied);
  await f.accepted(configure,'frank');
- const cmd=await f.command('save',{moduleAction:'domain-v1',input:{action:'generate'}}),ack=await f.accepted(cmd);const root=await f.stored();assert.equal(root.jobs.length,1);assert.equal(root.jobs[0].source.products[0].name,'Approved product');assert.equal(root.page.workflow.saves.length,0);assert.equal(root.page.workflow.saved,null);const before=JSON.stringify(root);assert.deepEqual((await f.accepted(cmd)).receipt,ack.receipt);assert.equal(JSON.stringify(await f.stored()),before);}finally{f.close();}});
+ const cmd=await f.command('save',{moduleAction:'domain-v1',input:{action:'generate'}}),ack=await f.accepted(cmd);const root=await f.stored();assert.equal(root.jobs.length,1);assert.equal(root.jobs[0].source.products[0].name,'Approved product');assert.equal(root.page.workflow.saves.length,0);assert.equal(root.page.workflow.saved,null);const before=JSON.stringify(root);assert.deepEqual((await f.accepted(cmd)).receipt,ack.receipt);assert.equal(JSON.stringify(await f.stored()),before);
+ const id=randomUUID(),job=root.jobs[0];
+ await f.accepted(await f.save([{id,type:'period-waiver',jobIds:[job.id]}]));
+ assert.equal((await f.stored()).jobs[0].completion,null);
+ const path=['documents',{id},'content','reason'];
+ await f.accepted(await f.save([], [{patches:[{op:'set',path,value:'No applicable products manufactured'}],guards:[{path,value:''}]}]));
+ await f.accepted(await f.command('submit',{savedId:(await f.read()).control.workflow.saved.id,reason:'Confirm period waiver'}));
+ assert.equal((await f.stored()).jobs[0].completion,null);
+ await f.accepted(await f.command('approve',{caseId:(await f.read()).control.workflow.pendingId,reason:'Independent review'}),'reviewer');
+ assert.equal((await f.stored()).jobs[0].completion.kind,'skip');
+ }finally{f.close();}});
  await check('live page responses omit historical bodies and compact wire preserves independent mutable copies',async()=>{const f=await fixture(true);try{await f.accepted(await f.save([{id:randomUUID(),type:'plan',jobIds:['job-a']}]));const raw=(await f.send()).body,wire=(await f.send(null,'writer','?compact=1')).body;assert.equal(raw.control.workflow.saves.length,0);assert(raw.documents.every(doc=>!Object.hasOwn(doc,'content')));assert.equal(wire.wireVersion,1);assert(JSON.stringify(wire).length<JSON.stringify(raw).length);const expanded=f.load('lib/workflow-wire.ts').expandWorkflowPayload(wire);assert.deepEqual(copy(expanded),raw);expanded.control.workflow.working.documents[0].content.notes='Local only';assert.notEqual(expanded.control.workflow.saved.content.documents[0].content.notes,'Local only');}finally{f.close();}});
  await check('records encode-time session revocation cannot publish page Save or receipt',async()=>{const f=await fixture(true);try{const cmd=await f.save([{id:randomUUID(),type:'plan',jobIds:['job-a']}]),before=JSON.stringify(await f.stored());f.putHook(f.revoke);const r=await f.send({command:cmd});assert.equal(r.status,401,JSON.stringify(r));assert.equal(JSON.stringify(await f.stored()),before);}finally{f.close();}});
  console.log(JSON.stringify({status:'PASS',checks,scope:'actual page/legacy/shared-state routes; inline/immutable records, synthetic signed users and isolated SQLite/R2'},null,2));

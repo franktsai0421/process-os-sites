@@ -61,7 +61,7 @@ export function generateItemPeriods(c: RoutineFqc, sources: Source[], today: str
       const day = [c.startDate,source.effectiveDate].sort().at(-1)!;
       let from = periodAt(day,frequency).start;
       if (rule?.until) {
-        const end = (reserved.get(scope) || []).filter(job => job.end >= from && job.start <= today).map(j => j.end).sort().at(-1);
+        const end = (reserved.get(scope) || []).filter(job => job.end >= from).map(j => j.end).sort().at(-1);
         if (end) {
           const next = nextDate(end), aligned = periodAt(next,frequency);
           from = aligned.start === next ? next : nextDate(aligned.end);
@@ -71,7 +71,10 @@ export function generateItemPeriods(c: RoutineFqc, sources: Source[], today: str
       }
       rule = policy.scopes[scope] = {source:itemSource(source),from};
     } else rule.source = itemSource(source);
-    let cursor = rule.from;
+    // A visit can skip multiple master approvals. Never manufacture past
+    // work for a period that closed before this active snapshot took effect.
+    const approvedPeriod = periodAt(source.effectiveDate,frequency);
+    let cursor = rule.from > approvedPeriod.start ? rule.from : approvedPeriod.start;
     for (let n=0; cursor <= today; n++) {
       if (n >= 600) throw new DraftConflict('SCHEDULE_RANGE_TOO_LARGE',422);
       const period = periodAt(cursor,frequency);
