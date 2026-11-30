@@ -6,9 +6,9 @@ import {prepareRoutineIqcStart} from '@/lib/state-records';
 import { boundedJson } from '@/lib/site-security.mjs';
 import { readState, identity, routineStartupPermissionPhase, sameOrigin, encodeValues, stateRevisionIsCurrent, responseHeaders } from '@/lib/process-state';
 import { companyDate } from '@/lib/routine-fqc';
-import { RI_KEY, routineIqcCatalog, routineIqcSources, routineIqcTimeline } from '@/lib/routine-iqc';
+import { RI_KEY, iqcCalendarMaster, routineIqcCatalog, routineIqcSources, routineIqcTimeline } from '@/lib/routine-iqc';
 import { routineIqcAccess, routineIqcAuthorityKeys } from '@/lib/routine-iqc-access';
-import { iqcPlanEligibility, initializeIqcCalendar, readRoutineIqc, executeRoutineIqc, iqcContentPhotos, iqcDocStatus, iqcDocContent, iqcDraftIssues, iqcCanDispose, iqcExpired, iqcStartLocked, type Command } from '@/lib/routine-iqc-workflow';
+import { iqcCalendarWindow, iqcPlanEligibility, initializeIqcCalendar, readRoutineIqc, executeRoutineIqc, iqcContentPhotos, iqcDocStatus, iqcDocContent, iqcDraftIssues, iqcCanDispose, iqcExpired, iqcStartLocked, type Command } from '@/lib/routine-iqc-workflow';
 import { DraftConflict } from '@/lib/shared-draft';
 
 const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:responseHeaders});
@@ -43,16 +43,17 @@ export async function GET(request:Request){
       return JSON.stringify({schemaVersion:c.schemaVersion,revision:c.revision,calendar:{schemaVersion:c.calendar.schemaVersion,jobs:[]},
         resetGenerationRevision:c.resetGenerationRevision,resetLedger:resetLedger(c),documents:[],cases:[],receipts:Object.hasOwn(c.receipts,operationId)?{[operationId]:c.receipts[operationId]}:{}});
     }}:{})});
-    const phase=operationId||!q.size?await routineStartupPermissionPhase(request,state):undefined;
+    const phase=preview||operationId||!q.size?await routineStartupPermissionPhase(request,state):undefined;
     const {actor,permissions}=await routineIqcAccess(request,state,phase),c=readRoutineIqc(state),today=companyDate();
     let body:unknown,status=200;
     if(preview&&start){
       if(actor.role!=='admin'||!permissions.edit||!permissions.settings)throw new DraftConflict('FORBIDDEN',403);
       if(state.values.maintenanceMode==='1')throw new DraftConflict('MAINTENANCE',503);
       if(iqcStartLocked(c))throw new DraftConflict('START_DATE_LOCKED',409);
-      const master=await readState({keys:['iqcMasterControl'],deferHistory:false});
+      const window=iqcCalendarWindow(c.calendar,today,start);
+      const master=await readState({keys:['iqcMasterControl'],deferHistory:false,projectValue:(_key,raw)=>iqcCalendarMaster(raw,window)});
       if(master.revision!==state.revision)throw new DraftConflict('REVISION_CONFLICT',409);
-      initializeIqcCalendar(c.calendar,start,routineIqcTimeline(master),today,new Date().toISOString());
+      initializeIqcCalendar(c.calendar,start,routineIqcTimeline(master,window),today,new Date().toISOString());
       const latest=new Map(routineIqcSources(master).map(source=>[source.id,source]));
       const available=c.calendar.jobs.filter(iqcPlanEligibility(c,latest,today));
       const periods=new Map<string,number>();
@@ -80,14 +81,14 @@ export async function GET(request:Request){
       const {calendar,documents,cases}=c;
       const dateStarted=!!calendar.startDate&&calendar.startDate<=today;
       const master=await readState({keys:['iqcMasterControl'],deferHistory:false,
-        ...(!dateStarted?{projectValue:unstartedMaster}:{})});
+        projectValue:dateStarted?(_key,raw)=>iqcCalendarMaster(raw,iqcCalendarWindow(calendar,today)):unstartedMaster});
       if(master.revision!==state.revision)return reply({error:'REVISION_CONFLICT'},409);
       const catalog=routineIqcCatalog(master);
       const latest = new Map(catalog.items.map(item => [item.id,item]));
       const documented = new Set(documents.filter(doc => !doc.cancelledAt).flatMap(doc => doc.jobs.map(job => job.id)));
       const eligible=iqcPlanEligibility(c,latest,today);
       const policy=calendar.calendarPolicy;
-      const scheduleDue=dateStarted&&(c.lastScheduleDay!==today||routineIqcTimeline(master).some(v=>
+      const scheduleDue=dateStarted&&(c.lastScheduleDay!==today||routineIqcTimeline(master,iqcCalendarWindow(calendar,today)).some(v=>
         v.day<=today&&v.at>=(policy?.adoptedAt||'')&&!policy?.appliedVersions?.includes(v.id)));
       body={resetGenerationRevision:(c as typeof c & {resetGenerationRevision?:number}).resetGenerationRevision,today,identity:{id:actor.id,role:actor.role,name:actor.name},permissions,revision:c.revision,
         startDate:calendar.startDate,scheduleDue,jobs:calendar.jobs.map(job=>({...periodItemCode(job,latest.get(job.itemId),documented.has(job.id)),canPlan:eligible(job)})),
@@ -121,9 +122,11 @@ export async function POST(request:Request){
       // Each transition in the inspection workflow reads the complete routine
       // aggregate and the approved IQC timeline, and writes only this module.
       const documentWrite=['generate','create-plan','create-report','create-retest','create-disposal','draft'].includes(command.action);
+      const at=new Date().toISOString(),today=companyDate(new Date(at));
       const row=starting||(documentWrite&&!new URL(request.url).search)?await env.DB.prepare('SELECT revision,"values" FROM shared_state WHERE id=1')
         .first<{revision:number;values:string}>():null;
-      const selected=row?await prepareRoutineIqcStart(env.STATE_ARCHIVE,row.values,routineIqcAuthorityKeys):null;
+      const selected=row?await prepareRoutineIqcStart(env.STATE_ARCHIVE,row.values,routineIqcAuthorityKeys,
+        (raw,values)=>iqcCalendarMaster(raw,iqcCalendarWindow(readRoutineIqc({revision:row.revision,values}).calendar,today,starting?command.start:undefined))):null;
       const state=selected&&row?{revision:row.revision,values:selected.values}:await readState({deferHistory:false});
       const draftWrite=command.action==='draft'&&(command.draft?.action==='save'||command.draft?.action==='submit')&&!new URL(request.url).search;
       const phase=starting||draftWrite?await routineStartupPermissionPhase(request,state):undefined;
@@ -132,7 +135,6 @@ export async function POST(request:Request){
       if(command.action==='configure'&&!permissions.settings)return reply({error:'FORBIDDEN'},403);
       const control=readRoutineIqc(state);
       await checkPlanIntent(control,'iqc',command,actor,state.values);
-      const at=new Date().toISOString(),today=companyDate(new Date(at));
       const response=executeRoutineIqc(control,command,state,{at,today,
         actor:{id:actor.id,name:actor.name,admin:actor.role==='admin'},permissions,id:()=>crypto.randomUUID()});
       if(response.replayed){

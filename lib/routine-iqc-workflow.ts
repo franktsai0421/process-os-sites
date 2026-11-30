@@ -195,6 +195,11 @@ const requiredAction=(cmd:Command): DraftPermission|'create'|'delete'|'settings'
   return 'edit';
 };
 
+export function iqcCalendarWindow(calendar: RoutineFqc, today: string, start?: string) {
+  const adoptedAt = validCalendarDate(start) ? new Date(start+'T00:00:00+07:00').toISOString() : calendar.calendarPolicy?.adoptedAt;
+  return adoptedAt ? {adoptedAt,today} : undefined;
+}
+
 export function initializeIqcCalendar(calendar:RoutineFqc,start:string,timeline:ReturnType<typeof routineIqcTimeline>,today:string,at:string){
   calendar.startDate=start;
   calendar.jobs=[];
@@ -213,7 +218,7 @@ export function executeRoutineIqc(state:RoutineIqc, command:Command, sourceState
   if(old){requireThat(old.actorId===ctx.actor.id&&old.fingerprint===fingerprint,'OPERATION_ID_REUSED',409);return {replayed:true,result:old.result};}
   requireThat(command.expectedRevision===state.revision,'REVISION_CONFLICT',409);
   const calendar=state.calendar, doc=document(state,command.documentId);
-  const timeline=routineIqcTimeline(sourceState);
+  const timeline=routineIqcTimeline(sourceState,iqcCalendarWindow(calendar,ctx.today,command.action==='configure'?command.start:undefined));
   if(command.action!=='configure')reconcileCalendar(calendar,timeline,ctx.today,ctx.at);
   const result:OperationResult={};
   switch(command.action){
