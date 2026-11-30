@@ -86,17 +86,20 @@
         finally{busy=false;}
       });
     }
-    function confirmation(cap,trigger){
+    const eligible=cap=>cap.available===true&&cap.actorId===actor&&cap.scope===scope&&
+      Number.isSafeInteger(cap.revision)&&Number.isSafeInteger(cap.pendingCount);
+    function confirmation(cap,trigger,changed=false){
       if(!current()||!safe()||busy||box.querySelector('dialog')||sessionStorage.getItem(key))return;
       const dialog=add('dialog','');
       dialog.className='rf-modal';
       const form=add('form','',dialog);
       const title=add('h2',t('確認','Xác nhận')+' '+token,form);
       title.id='routine-reset-title-'+scope;
+      if(changed)add('p',t('資料已更新。請核對最新待審件數並重新確認。','Dữ liệu đã thay đổi. Kiểm tra số hồ sơ chờ duyệt mới nhất và xác nhận lại.'),form);
       dialog.setAttribute('aria-labelledby',title.id);
       dialog.onclose=()=>{
         dialog.remove();
-        if(current()&&trigger.isConnected&&!busy)trigger.focus({preventScroll:true});
+        if(current()&&trigger.isConnected&&!busy&&!box.querySelector('dialog[open]'))trigger.focus({preventScroll:true});
       };
       dialog.oncancel=event=>{event.preventDefault();dialog.close();};
       add('p',scope.toUpperCase()+' · '+t('永久清除開始日期、所有期別、計畫、報告、不合格、異常、復測、免測、處置與例行送審歷史（含待審）。保留來源主檔、頻率、照片及其他模組。','Xóa vĩnh viễn ngày bắt đầu, các kỳ, kế hoạch, báo cáo, mục không đạt, bất thường, kiểm tra lại, miễn kiểm, xử lý và lịch sử xét duyệt định kỳ, kể cả hồ sơ chờ duyệt. Giữ dữ liệu nguồn, tần suất, ảnh và các mô-đun khác.'),form);
@@ -121,8 +124,22 @@
       form.onsubmit=async event=>{
         event.preventDefault();
         if(busy||!current()||!dialog.open||!valid()||sessionStorage.getItem(key))return;
-        if(pending&&JSON.stringify(await pending.capture())!==JSON.stringify(cap.pending))return;
-        if(busy||!current()||!dialog.open||!valid()||sessionStorage.getItem(key))return;
+        // Entry or refresh can generate periods while this dialog is open.
+        // Reconfirm any newer revision before minting an irreversible operation.
+        busy=true;submit.disabled=true;
+        let fresh;
+        try{
+          fresh=await json(url+'&capability=1');
+          if(eligible(fresh)&&pending)fresh.pending=await pending.capture();
+        }catch{fresh=null;}
+        finally{busy=false;}
+        if(!current()||!dialog.open||!valid()||sessionStorage.getItem(key))return;
+        if(!fresh||!eligible(fresh)){dialog.close();await show();return;}
+        if(fresh.revision!==cap.revision||fresh.pendingCount!==cap.pendingCount||
+           pending&&JSON.stringify(fresh.pending)!==JSON.stringify(cap.pending)){
+          dialog.close();dialog.remove();
+          confirmation(fresh,trigger,true);return;
+        }
         const id=crypto.randomUUID();
         if(pending){const storage=window.localStorage,k=epochKey(scope,actor);storage.setItem(k,id);if(storage.getItem(k)!==id)return;pending.invalidate();}
         sessionStorage.setItem(key,id);
@@ -160,8 +177,7 @@
       try{
         const cap=await json(url+'&capability=1');
         if(current()&&attempt===serial&&cap.available!==true)hint.textContent=t('Reset 尚未啟用；僅 Admin 可操作','RESET chưa được bật; chỉ Admin được sử dụng');
-        if(!current()||attempt!==serial||!panel.open||cap.available!==true||cap.actorId!==actor||cap.scope!==scope||
-          !Number.isSafeInteger(cap.revision)||!Number.isSafeInteger(cap.pendingCount))return;
+        if(!current()||attempt!==serial||!panel.open||!eligible(cap))return;
         if(pending)cap.pending=await pending.capture();
         if(!current()||attempt!==serial)return;
         unavailable.remove();hint.remove();

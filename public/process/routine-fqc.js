@@ -1601,6 +1601,9 @@
     const candidates=s.periodStatus==='overdue'?[...visible].reverse():filtered?visible:jobs;
     const latest=candidates.find(j=>j.start<=data.today&&!j.calendar?.stopped)||candidates.find(j=>j.start<=data.today)||jobs[0];
     const source=latest.source,{tone,stage}=periodCurrentWork(latest),expanded=s.periodExpanded.has(key);
+    const productCode=latest.calendar?.productCode;
+    const products=productCode?[source.products.find(product=>product.code===productCode)||{code:productCode}]:source.products;
+    const productLabel=products.map(product=>[product.code,product.name].filter(Boolean).join(' · ')).join(', ');
     const sourceMeta=source.code+' · '+source.line+' / '+source.category,longSource=source.name.length>64||sourceMeta.length>100;
     const fullSource=longSource?`<details class="rf-period-source-full"><summary>${t('完整項目名稱與標準','Tên hạng mục và tiêu chuẩn đầy đủ')}</summary><p>${h(source.name)}</p><p>${h(sourceMeta)}</p></details>`:'';
     const selectionCount=jobs.filter(j=>s.checked.has(j.id)).length;
@@ -1632,7 +1635,8 @@
     const countLabel=filtered?t('符合','Khớp'):t('待處理','Cần xử lý');
     return `<article class="rf-calendar-card rf-period-group" data-period-group="${h(key)}">
       <button class="rf-period-group-toggle" data-period-toggle="${h(key)}" aria-expanded="${expanded}">
-        <span class="rf-period-group-title"><strong>${h(source.name.length>64?source.name.slice(0,64)+'…':source.name)}</strong><small>${h(sourceMeta.length>100?sourceMeta.slice(0,100)+'…':sourceMeta)}</small></span>
+        <span class="rf-period-group-title"><strong>${h(source.name.length>64?source.name.slice(0,64)+'…':source.name)}</strong><small>${h(sourceMeta.length>100?sourceMeta.slice(0,100)+'…':sourceMeta)}</small>
+        ${productLabel?`<span>${t('產品','Sản phẩm')} · ${h(productLabel)}</span>`:''}</span>
         <span class="rf-period-group-summary">${s.periodStatus==='overdue'?dueSummary(jobs[0]):''}
           <span>${countLabel} ${periodCount} ${t('期','kỳ')}</span>
           <span class="rf-period-chip ${tone}">${t('最新狀態','Mới nhất')} · ${h(stage)}</span>

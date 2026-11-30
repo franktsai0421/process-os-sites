@@ -32,3 +32,32 @@ for(const scope of ['fqc','iqc'])for(const loss of [false,true])test(`${scope} p
  assert(local.has('routine-reset-client-epoch:'+scope+':frank'));
  assert(!local.has('routine-reset-client-epoch:'+(scope==='fqc'?'iqc':'fqc')+':frank'));
 });
+
+for(const scope of ['fqc','iqc'])test(scope+' requires fresh explicit confirmation after a concurrent generation',async()=>{
+ const {document}=canvasDOM(),panel=document.createElement('details');
+ panel.className='rf-fqc-administration';panel.open=true;document.body.append(panel);
+ let revision=10,pendingCount=0,posts=0;
+ const storage=new Map();
+ const context={document,window:{},crypto:webcrypto,sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+   fetch:async(url,options)=>{
+     if(options.method==='POST'){
+       posts++;const body=JSON.parse(options.body);assert.equal(body.revision,11);assert.equal(body.pendingCount,1);
+       return Response.json({revision:12});
+     }
+     return Response.json({available:true,actorId:'admin',scope,revision,pendingCount});
+   }};
+ vm.runInNewContext(fs.readFileSync('public/process/routine-reset.js','utf8'),context);
+ await context.window.RoutineReset.bind(document.body,scope,'admin',zh=>zh,()=>true,async()=>{});
+ panel.querySelector('button').click();
+ const confirm=async()=>{
+   const form=panel.querySelector('dialog').querySelector('form'),[typed,ack]=form.querySelectorAll('input');
+   typed.value='RESET '+scope.toUpperCase();ack.checked=true;form.querySelector('textarea').value='Synthetic';
+   form.oninput();await form.onsubmit({preventDefault(){}});
+ };
+ revision++;pendingCount++;
+ await confirm();assert.equal(posts,0);assert.equal(storage.size,0);
+ const dialog=panel.querySelector('dialog');
+ assert.match(dialog.textContent,/資料已更新/);assert.match(dialog.textContent,/待審件數 · 1/);
+ assert.equal(dialog.querySelectorAll('button').at(-1).disabled,true);
+ await confirm();assert.equal(posts,1);assert.equal(storage.size,0);
+});
