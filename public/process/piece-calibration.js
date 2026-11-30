@@ -416,7 +416,11 @@ let itemsDirty=true;
 function paintItems(){
  if(stage==='items'&&itemsDirty){renderFilters();renderRows();itemsDirty=false;}
 }
-async function sync(scope,renderDetail=true){const seq=++gen;const next=await api(null,scope);if(seq!==gen||!context.current())return false;state=next;indexPieceLabels([...next.items,...(next.archive||[])]);reconcile();if(state.actions.includes('approve')||state.actions.includes('return'))context.recordCount?.(next.revision,next.counts?.review??next.docs.filter(d=>d.status==='pending').length);if(!next.stage||next.stage==='items')for(const id of selected)if(!state.items.some(r=>r.id===id&&r.selectable))selected.delete(id);
+async function sync(scope,renderDetail=true){
+ const seq=++gen;let next;
+ try{next=await api(null,scope);}catch(error){if(seq!==gen||!context.current())return false;throw error;}
+ if(seq!==gen||!context.current())return false;
+ state=next;indexPieceLabels([...next.items,...(next.archive||[])]);reconcile();if(state.actions.includes('approve')||state.actions.includes('return'))context.recordCount?.(next.revision,next.counts?.review??next.docs.filter(d=>d.status==='pending').length);if(!next.stage||next.stage==='items')for(const id of selected)if(!state.items.some(r=>r.id===id&&r.selectable))selected.delete(id);
  get('[data-count]').textContent=context.review?n('review')+' · '+state.docs.filter(d=>d.status==='pending').length:t('設備主檔已核准單件','Thiết bị theo danh mục đã duyệt')+' · '+(state.counts?.items??state.items.length);itemsDirty=true;paintStage();paintItems();if(stage!=='items'&&renderDetail)renderDocs();get('[data-reset]').hidden=context.review||!allowed('reset');return true;}
 let resetPreview=null,resetFocus=null,staleResetPreview=false;
 const resetIssue=code=>({
@@ -642,7 +646,7 @@ get('[data-archived-list]').addEventListener('toggle',async e=>{
    if(data.revision!==state.revision){await sync();return;}
    const d=data.docs.find(d=>d.id===id);
    if(d)target.innerHTML='<p>'+h([d.start,d.end,d.reason,d.scheduled,eventDay(d),d.review?.name].filter(Boolean).join(' · '))+'</p><ul>'+(d.rows||[]).map(r=>eventMarkup({kind:d.kind,result:r,review:d.review})).join('')+'</ul>';
- }catch(error){if(el.isConnected&&context.current())target.textContent=error.message;}
+ }catch(error){if(el.isConnected&&el.open&&seq===gen&&context.current())target.textContent=error.message;}
 },true);
 results.addEventListener('toggle',e=>{const id=e.target.dataset.expand;if(!id)return;if(e.target.open){expanded.add(id);if(!e.target.querySelector('.cal-detail-grid'))e.target.insertAdjacentHTML('beforeend',expandedDetail(byId(id)));}else expanded.delete(id);},true);
 results.onchange=e=>{if(e.target.dataset.id){

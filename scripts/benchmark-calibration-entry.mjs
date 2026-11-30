@@ -92,22 +92,24 @@ try{
     performance.setResourceTimingBufferSize(2000);
    });
    async function entry(url,selector){
+    const apiPaths={};
+    const track=request=>{const u=new URL(request.url());
+     if(u.pathname.startsWith('/api/')){const path=u.pathname+(u.searchParams.has('pending-count')?' (badge)':'');apiPaths[path]=(apiPaths[path]||0)+1;}
+    };
+    page.on('request',track);
     await page.goto(url,{waitUntil:'commit'});
     await page.waitForFunction(sel=>{const el=document.querySelector(sel);return el&&!el.disabled&&el.getBoundingClientRect().width>0;},selector,{polling:'raf'});
-    return page.evaluate(()=>{
+    page.off('request',track);
+    return page.evaluate(apiPaths=>{
       const data=performance.getEntriesByType('resource'),cal=data.filter(r=>new URL(r.name).pathname==='/api/piece-calibration'&&!r.name.includes('pending-count')).at(-1);
       const assets=data.filter(r=>!new URL(r.name).pathname.startsWith('/api/'));
-      const now=performance.now(),apiPaths={};
-      for(const r of data){const url=new URL(r.name);if(!url.pathname.startsWith('/api/'))continue;
-       const path=url.pathname+(url.searchParams.has('pending-count')?' (badge)':'');
-       apiPaths[path]=(apiPaths[path]||0)+1;
-      }
-      return {ms:Math.round(now),apiPaths,api:data.filter(r=>new URL(r.name).pathname.startsWith('/api/')).length,
+      const now=performance.now();
+      return {ms:Math.round(now),apiPaths,api:Object.values(apiPaths).reduce((n,count)=>n+count,0),
        assets:assets.length,assetBytes:assets.reduce((n,r)=>n+r.transferSize,0),cachedAssets:assets.filter(r=>!r.transferSize).length,
        lastAssetEndMs:Math.round(Math.max(0,...assets.map(r=>r.responseEnd))),startMs:Math.round(cal.startTime),
        getMs:Math.round(cal.duration),postResponseMs:Math.round(now-cal.responseEnd),listBytes:cal.decodedBodySize,
        cards:document.querySelectorAll('.cal-item').length,domNodes:document.querySelectorAll('*').length,heapMiB:Math.round(performance.memory.usedJSHeapSize/1048576)};
-    });
+    },apiPaths);
    }
    for(const cold of ['cold','warm']){
     if(cold==='warm')await page.goto('about:blank');
