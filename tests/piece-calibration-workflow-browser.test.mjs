@@ -11,17 +11,31 @@ void test('calibration forms and version confirmation carry a failed piece throu
     const origin=f.url.origin;
     const home=origin+'/process/?system=quality&view=quality-inspections&rfModule=calibration';
     const review=origin+'/process/?system=quality&view=approval&approvalTab=routine&rfModule=calibration';
+    const counts=new WeakMap(),measurements=[];
+    function begin(page){
+      const before={...counts.get(page)},start=performance.now();
+      return step=>{
+        const after=counts.get(page);
+        measurements.push({step,ms:Math.round(performance.now()-start),api:after.api-before.api,calibration:after.calibration-before.calibration});
+      };
+    }
     async function open(actor) {
       const page=await browser.newPage({serviceWorkers:'block'});
       await page.context().addCookies([{name:'process_demo',value:f.cookie(actor),url:origin}]);
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const count={api:0,calibration:0};counts.set(page,count);
+      page.on('request',request=>{
+        const path=new URL(request.url()).pathname;
+        if(path.startsWith('/api/'))count.api++;
+        if(path===endpoint||path.startsWith(endpoint+'/'))count.calibration++;
+      });
       page.setDefaultTimeout(10000);
       return page;
     }
     const editor=await open('operator'),reviewer=await open('reviewer');
-    const measurements=[];
+    let kind='plan';
     async function click(page,selector,action) {
-      const start=performance.now();
+      const finish=begin(page);
       const isCalibration=r=>new URL(r.url()).pathname===endpoint;
       let expected;
       const persisted=page.waitForResponse(async r=>isCalibration(r)&&r.request().method()==='GET'&&!new URL(r.url()).search&&(await r.json()).revision===expected);
@@ -36,14 +50,14 @@ void test('calibration forms and version confirmation carry a failed piece throu
       const receipt=await result.json(),state=await read.json();
       assert.equal(result.status(),200,JSON.stringify(receipt));
       assert.equal(state.revision,receipt.revision);
-      measurements.push([action,Math.round(performance.now()-start)]);
+      finish(kind+' '+action);
       return {receipt,state};
     }
     const day=(await f.state()).today;
-    const start=performance.now();
+    const loaded=begin(editor);
     await editor.goto(home);
     await editor.locator('[data-id="source"]').check();
-    measurements.push(['open and select',Math.round(performance.now()-start)]);
+    loaded('open and select');
     const {receipt:{doc:plan}}=await click(editor,'[data-create]','newPlan');
     await editor.locator('[name=start]').fill(day);
     await editor.locator('[name=end]').fill(day);
@@ -52,15 +66,18 @@ void test('calibration forms and version confirmation carry a failed piece throu
     await click(editor,'[data-act=withdraw]','withdraw');
     async function approve(doc) {
       await click(editor,'[data-act=submit]','submit');
+      const loaded=begin(reviewer);
       await reviewer.goto(review);
       await reviewer.locator('[data-open="'+doc+'"]').click();
       await reviewer.locator('[data-act=approve]').click();
+      loaded(kind+' review open');
       const {state}=await click(reviewer,'[data-confirm-approve]','approve');
       assert.equal(state.docs.find(d=>d.id===doc).status,'approved');
       return state;
     }
     let state=await approve(plan);
-    async function edit(kind,stage) {
+    async function edit(documentKind,stage) {
+      kind=documentKind;
       const doc=state.docs.findLast(d=>d.kind===kind&&d.status==='draft').id;
       await editor.goto(home+'&calStage='+stage);
       await editor.locator('[data-open="'+doc+'"]').click();
@@ -124,5 +141,29 @@ void test('closing a stale all-reset and previewing again reads the peer edit an
     const receipt=await click('[data-reset-confirm]','reset',200);
     assert.equal(receipt.resetAppliedAtRevision,fresh.revision+1);
     assert.equal((await f.state()).docs.length,0);
+  }finally{await browser?.close();await f.close();}
+});
+
+void test('a reviewer with an open confirmation cannot approve after the submitter withdraws',async()=>{
+  const f=await setup('1','1',{transfer:false});
+  let browser;
+  try {
+    const {doc,revision}=await f.send('operator',{action:'newPlan',ids:['source']});
+    await f.send('operator',{action:'save',doc,start:'2026-01-01',end:'2026-12-31'});
+    await f.send('frank',{action:'save',revision,doc,start:'2025-01-01',end:'2025-12-31'},409,'REVISION');
+    await f.send('operator',{action:'submit',doc});
+    browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath()});
+    const page=await browser.newPage({serviceWorkers:'block'});
+    await page.context().addCookies([{name:'process_demo',value:f.cookie('reviewer'),url:f.url.origin}]);
+    await page.route('**/*',route=>new URL(route.request().url()).origin===f.url.origin?route.continue():route.abort());
+    await page.goto(f.url.origin+'/process/?system=quality&view=approval&approvalTab=routine&rfModule=calibration');
+    await page.locator('[data-open="'+doc+'"]').click();
+    await page.locator('[data-act=approve]').click();
+    await f.send('operator',{action:'withdraw',doc});
+    const [response]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='POST'),page.locator('[data-confirm-approve]').click()]);
+    assert.equal(response.status(),409);assert.deepEqual(await response.json(),{error:'REVISION'});
+    const saved=(await f.state()).docs.find(d=>d.id===doc);
+    assert.equal(saved.status,'draft');assert.equal(saved.start,'2026-01-01');
+    assert.deepEqual(saved.events.map(e=>[e.action,e.id]),[['save','operator'],['submit','operator'],['withdraw','operator']]);
   }finally{await browser?.close();await f.close();}
 });

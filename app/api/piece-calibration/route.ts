@@ -22,12 +22,12 @@ async function handle(request:Request,write:boolean){
  let checkingScrapReferences=false;
  try{
   const countOnly=!write&&new URL(request.url).searchParams.get('pending-count')==='1';
-  const row=countOnly?null:await readSharedStateRow();
-  if(!countOnly&&!row)throw Error('CALIBRATION_UNAVAILABLE');
-  const scoped=row&&await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row);
+  const row=await readSharedStateRow();
+  if(!row)throw Error('CALIBRATION_UNAVAILABLE');
+  const scoped=countOnly?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row);
   const state=scoped?.state??await readState(countOnly?{
    keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',ledgerKey],aggregateReadAhead:true
-  }:{}),v=state.values;
+  }:{},row),v=state.values;
   const phase=await calibrationPermissionPhase(request,state),actor=phase.actor;
   if(!actor||!phase.allowed('routine.view')||!phase.allowed('equipment.view'))return reply({error:'FORBIDDEN'},403);
   function allowed(action:string){
@@ -117,7 +117,7 @@ async function handle(request:Request,write:boolean){
   if(!await phase.current()||!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
   await confirmSources?.();
   const sql='UPDATE shared_state SET revision=?, "values"=?, updated_at=? WHERE id=1 AND revision=?';
-  const result=scoped&&row?await env.DB.prepare(sql+' AND "values"=?').bind(revision+1,encoded,now,revision,row.values).run():
+  const result=scoped?await env.DB.prepare(sql+' AND "values"=?').bind(revision+1,encoded,now,revision,row.values).run():
    await env.DB.prepare(sql).bind(revision+1,encoded,now,revision).run();
   if(result.meta.changes!==1)return cmd.action==='reset'?resetRevisionConflict('commit'):reply({error:'REVISION'},409);
   return reply({revision:revision+1,...(doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})});

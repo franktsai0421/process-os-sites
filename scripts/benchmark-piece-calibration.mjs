@@ -8,6 +8,7 @@ import {setup, endpoint, photoEndpoint, pixel} from '../tests/piece-calibration-
 const load = createRequire(import.meta.url)('./ipqc-ab-import-harness.cjs');
 const delay = 8, results = [];
 const fourDocuments=process.argv.includes('--four-documents');
+const historicalMaster=process.argv.includes('--historical-master');
 // Deterministic 600 x 600 true-color PNG, about 1 MiB of distinct evidence per photo.
 function largePhoto(seed) {
   const size=600, stride=1+3*size, pixels=Buffer.alloc(stride*size);
@@ -23,6 +24,22 @@ for (let sample = 0; sample < 3; sample++) {
   const f = await setup('1','1',{transfer:false});
   try {
     const bucket = await f.mf.getR2Bucket('STATE_ARCHIVE');
+    if(historicalMaster){
+      const codec=f.load('lib/state-records.ts');
+      const row=await f.db.prepare('SELECT revision,"values" FROM shared_state WHERE id=1').first();
+      const {values}=await codec.decodeRecordValues(bucket,JSON.parse(row.values));
+      const master=JSON.parse(values.routineEquipmentControl);
+      const active=master.versions.find(v=>v.id===master.activeVersionId);
+      for(let i=0;i<20;i++){
+        const equipment=Array.from({length:120},(_,j)=>({...active.equipment[0],id:'archive-'+j,
+          assetCode:'SYN-'+j,notes:'Synthetic version '+i+' / '+j+' '+('x'.repeat(1024))}));
+        master.versions.unshift({...active,id:'synthetic-history-'+i,status:'superseded',equipment});
+      }
+      values.routineEquipmentControl=JSON.stringify(master);
+      const raw=await codec.encodeRecordValues(bucket,values);
+      const result=await f.db.prepare('UPDATE shared_state SET revision=revision+1,"values"=? WHERE id=1 AND revision=?').bind(raw,row.revision).run();
+      assert.equal(result.meta.changes,1);
+    }
     let stats;
     const io = async (key,fn) => {
       stats[key]++;
@@ -89,7 +106,9 @@ for (let sample = 0; sample < 3; sample++) {
     await act('save',doc,{start:day,end:day});
     await act('submit',doc);
     await measure('pending count',async()=>assert.equal((await request('reviewer',undefined,'?pending-count=1')).pendingCount,1));
-    await act('withdraw',doc);await promote(doc);
+    await act('withdraw',doc);
+    if(historicalMaster)continue;
+    await promote(doc);
     const initial=current('initial');
     await act('save',initial,{rows:['source','target'].map(id=>({id,date:day,outcome:id==='source'?'fail':'pass',photos:images}))});
     await promote(initial);await act('branch',current('failure'),{kind:'retestRequest'});
@@ -109,4 +128,4 @@ for (let sample = 0; sample < 3; sample++) {
     assert.equal(state.docs.length,0);
   } finally {await f.close();}
 }
-console.log(JSON.stringify({node:process.version,fourDocuments,delayMsPerStorageCall:delay,results}));
+console.log(JSON.stringify({node:process.version,fourDocuments,historicalMaster,delayMsPerStorageCall:delay,results}));
