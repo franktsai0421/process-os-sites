@@ -144,7 +144,7 @@ void test('changed persistent-navigation executable references have coherent new
   'permission-controls.js':'20261029-dispatch-rights1',
   'process-authoring-v3.js':'20261127-canvas-recovery',
   'quality-review-overview.js':'20261101-quality-review-admission1',
-  'routine-equipment.js':'20261130-report-evidence',
+  'routine-equipment.js':'20261130-fixture-removal',
   'routine-reset.js':'20261130-reset-status',
   'piece-calibration.js':'20261130-report-evidence',
   'piece-calibration.css':'20261130-report-evidence',

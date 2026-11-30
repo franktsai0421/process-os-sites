@@ -1,3 +1,7 @@
+## 2026-11-30 · TEST 檢具主檔單件清理
+
+新增預設關閉的逐件 TEST 授權。原始建立與核准證據、停用狀態、標準及校準歷史通過後，可循設備版本流程移出現行清單。核准保留歷史及 ID，最終寫入核對資料修訂與 TEST D1。詳見 [規則](../docs/specs/current/QUALITY_EQUIPMENT.md) 與 [驗收](../docs/acceptance/equipment-test-fixture-removal.md)。
+
 ## 例行 FQC 每項每期排程
 
 每個已核准定期項目每期建立一筆工作，無關聯產品也排程。新計畫鎖定候選產品；新報告單選樣品，複測沿用原樣品。舊產品工作與文件保留。詳見[排程規格](../docs/specs/current/ROUTINE_FQC.md)。
