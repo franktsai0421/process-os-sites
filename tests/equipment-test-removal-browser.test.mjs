@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import isolatedSite from '../scripts/routine-reset-authority-fixture.cjs';
 import { setup } from './piece-calibration-native-fixture.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 const api = '/api/routine-equipment/workflow?caseMetadata=1';
@@ -164,9 +165,8 @@ async function scenario(f, usedBeforeReset = false) {
           '}';
   const hash = (value) =>
     createHash('sha256').update(stable(value)).digest('hex');
-  const target = 'a'.repeat(64),
-    project = 'appgprj_6ad9abaff47c8191846eb9821034696b',
-    origin = 'https://process-os-test.franktsai0421.chatgpt.site';
+  const target = 'a'.repeat(64);
+  const { origin, project } = isolatedSite;
   await f.db
     .prepare(
       'INSERT INTO process_snapshot_target(id,target,transfer_id) VALUES(1,?,?)',
