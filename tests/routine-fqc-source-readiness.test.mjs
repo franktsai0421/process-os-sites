@@ -5,7 +5,7 @@ import {manualUI} from './fixtures/routine-fqc-manual-ui.mjs';
 
 const require=createRequire(import.meta.url);
 const load=require('../scripts/ipqc-ab-import-harness.cjs')();
-const domain=load('lib/routine-fqc.ts'),{generateCalendar}=load('lib/routine-fqc-calendar.ts');
+const domain=load('lib/routine-fqc.ts'),{generateItemPeriods:generateCalendar}=load('lib/routine-fqc-item-period.ts');
 const today='2026-11-21',at=today+'T03:00:00Z';
 const item=(id,productCodes,frequency='weekly')=>({id,name:id,line:'A',category:'SYN',isEnabled:true,productCodes,rule:{cadence:'time',timeFrequency:frequency}});
 const items=[item('two-pairs',['P1','P2','P1']),item('unmapped',[]),item('same-code',['P1']),item('custom',['P2'],'custom'),
@@ -24,14 +24,14 @@ for(const lang of ['zh','vi'])void test('calendar readiness counts approved prod
   assert(catalog.items.some(i=>i.id==='missing-frequency'&&i.enabled&&i.cadence==='time'));
   assert(!sources.some(i=>i.id==='missing-frequency'));
   const initial=paint();
-  for(const re of lang==='zh'?[/已核准標準時間項目 3/,/已指定產品的項目 2/,/項目與產品配對 3/,/未指定產品的項目 1/,/指定產品並核准/,/非定期 1/,/停用 1/,/頻率待確認 3/]:
-    [/Hạng mục có tần suất chuẩn đã duyệt 3/,/Hạng mục đã gán sản phẩm 2/,/Cặp hạng mục và sản phẩm 3/,/Hạng mục chưa gán sản phẩm 1/,/gán sản phẩm trong dữ liệu FQC/,/Không định kỳ 1/,/Đã tắt 1/,/Chờ xác nhận tần suất 3/])assert.match(initial,re);
+  for(const re of lang==='zh'?[/已核准標準時間項目 3/,/已指定產品的項目 2/,/項目與產品配對 3/,/未指定產品的項目 1/,/照常排程/,/非定期 1/,/停用 1/,/頻率待確認 3/]:
+    [/Hạng mục có tần suất chuẩn đã duyệt 3/,/Hạng mục đã gán sản phẩm 2/,/Cặp hạng mục và sản phẩm 3/,/Hạng mục chưa gán sản phẩm 1/,/vẫn được lập lịch/,/Không định kỳ 1/,/Đã tắt 1/,/Chờ xác nhận tần suất 3/])assert.match(initial,re);
   control.calendarPolicy=policy();control.startDate='2026-11-22';
   assert.equal(generateCalendar(control,sources,today,at),0);
   assert.match(paint(),lang==='zh'?/尚未到開始日期/:/Chưa đến ngày bắt đầu/);
   control.startDate=today;
   assert.equal(generateCalendar(control,sources,today,at),3);
-  assert.deepEqual(Array.from(control.jobs,j=>j.itemId+'@'+j.calendar.productCode).sort(),['same-code@P1','two-pairs@P1','two-pairs@P2']);
+  assert.deepEqual(Array.from(control.jobs,j=>j.itemId).sort(),['same-code','two-pairs','unmapped']);
   paint();
   const details=ui.root.querySelector('details.rf-source-readiness');
   assert(details);assert(!details.hasAttribute('open'));
@@ -39,10 +39,10 @@ for(const lang of ['zh','vi'])void test('calendar readiness counts approved prod
   assert.match(details.textContent,lang==='zh'?/未指定產品的項目 1/:/Hạng mục chưa gán sản phẩm 1/);
   assert.match(details.textContent,lang==='zh'?/頻率待確認 3/:/Chờ xác nhận tần suất 3/);
   // Existing code-only references still schedule, even when the product name is absent.
-  assert.equal(control.jobs.find(j=>j.calendar.productCode==='P2').source.products[0].name,'P2');
+  assert.equal(control.jobs.find(j=>j.itemId==='two-pairs').source.products.find(p=>p.code==='P2').name,'P2');
   const lone=domain.emptyRoutine();lone.startDate=today;lone.calendarPolicy=policy();
   const unmapped=sources.filter(source=>source.id==='unmapped');
-  assert.equal(generateCalendar(lone,unmapped,today,at),0);
+  assert.equal(generateCalendar(lone,unmapped,today,at),1);
   Object.assign(ui.remote,{control:lone,sources:unmapped,catalog:{...catalog,items:catalog.items.filter(i=>i.id==='unmapped')}});
   ui.api.setData(structuredClone(ui.remote));ui.paint();
   assert.match(ui.root.textContent,lang==='zh'?/已指定產品的項目 0.*項目與產品配對 0.*未指定產品的項目 1/:/Hạng mục đã gán sản phẩm 0.*Cặp hạng mục và sản phẩm 0.*Hạng mục chưa gán sản phẩm 1/);

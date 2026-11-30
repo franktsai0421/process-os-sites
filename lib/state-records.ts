@@ -318,9 +318,7 @@ export function prepareRoutineFqcStart(bucket:Bucket,raw:string,action:'configur
   if(key!=='qualityMasterControl')return raw;
   const lib=JSON.parse(raw)?.libraries?.fqc;
   if(!Array.isArray(lib?.versions))return raw;
-  const versions=lib.versions.filter((v:{id:string;status:string})=>action==='generate'
-    ? v.status==='approved'||v.status==='superseded'
-    : v.id===lib.activeVersionId&&v.status==='approved');
+  const versions=lib.versions.filter((v:{id:string;status:string})=>v.id===lib.activeVersionId&&v.status==='approved');
   return JSON.stringify({libraries:{fqc:{activeVersionId:lib.activeVersionId,versions}}});
  }},action==='generate');
 }

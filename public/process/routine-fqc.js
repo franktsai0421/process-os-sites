@@ -507,7 +507,7 @@
   function sampleNames(l, samples) {
     return samples.map(code => {
       const index = l.source.products.findIndex(product => product.code === code);
-      return index >= 0 ? String(index+1) : '—';
+      return index >= 0 ? (l.source.samplePolicy?[code,l.source.products[index].name].join(' · '):String(index+1)) : '—';
     }).join(' / ');
   }
   function issueText(issue) {
@@ -967,7 +967,7 @@
     const disabled=items.filter(item=>!item.enabled).length;
     const timedIds=new Set(timed.map(source=>source.id));
     const unresolved=items.filter(item=>item.enabled&&['time','pending_confirmation'].includes(item.cadence)&&!timedIds.has(item.id)).length;
-    return `<p class="rf-source-summary">${t('FQC 正式版本','Phiên bản FQC đã duyệt')} ${h(data.catalog?.version||'—')} · ${t('已核准標準時間項目','Hạng mục có tần suất chuẩn đã duyệt')} ${timed.length} · ${t('已指定產品的項目','Hạng mục đã gán sản phẩm')} ${mapped.length} · ${t('項目與產品配對','Cặp hạng mục và sản phẩm')} ${pairs.size} · ${t('未指定產品的項目','Hạng mục chưa gán sản phẩm')} ${unmapped} · ${t('非定期','Không định kỳ')} ${other} · ${t('停用','Đã tắt')} ${disabled} · ${t('頻率待確認','Chờ xác nhận tần suất')} ${unresolved}${unmapped?`<br>${t('未指定產品的時間項目不會產生期別。請在 FQC 資料後台指定產品並核准。','Hạng mục định kỳ chưa gán sản phẩm sẽ không tạo kỳ kiểm tra. Hãy gán sản phẩm trong dữ liệu FQC và duyệt thay đổi.')}`:''}${!timed.length?`<br>${t('請在 FQC 資料後台設定標準時間頻率與適用產品，並核准版本。','Hãy đặt tần suất chuẩn, gán sản phẩm áp dụng và duyệt phiên bản trong dữ liệu FQC.')}`:''}</p>`;
+    return `<p class="rf-source-summary">${t('FQC 正式版本','Phiên bản FQC đã duyệt')} ${h(data.catalog?.version||'—')} · ${t('已核准標準時間項目','Hạng mục có tần suất chuẩn đã duyệt')} ${timed.length} · ${t('已指定產品的項目','Hạng mục đã gán sản phẩm')} ${mapped.length} · ${t('項目與產品配對','Cặp hạng mục và sản phẩm')} ${pairs.size} · ${t('未指定產品的項目','Hạng mục chưa gán sản phẩm')} ${unmapped} · ${t('非定期','Không định kỳ')} ${other} · ${t('停用','Đã tắt')} ${disabled} · ${t('頻率待確認','Chờ xác nhận tần suất')} ${unresolved}${unmapped?`<br>${t('未指定產品的項目照常排程，報告可留空樣品。','Hạng mục chưa gán sản phẩm vẫn được lập lịch. Có thể để trống mẫu trong báo cáo.')}`:''}${!timed.length?`<br>${t('請在 FQC 資料後台設定標準時間頻率，並核准版本。','Hãy đặt tần suất chuẩn và duyệt phiên bản trong dữ liệu FQC.')}`:''}</p>`;
   }
   function sourceNotice() {
     if (!data.catalog) return '';
@@ -1141,7 +1141,7 @@
     }
     return `<section class="rf-empty rf-calendar-setup">
       <h3>${t('FQC 排程尚未啟動','Lịch FQC chưa bắt đầu')}</h3>
-      <p>${t('設定開始日期後，依已核准的時間頻率與指定產品產生期別。','Sau khi đặt ngày bắt đầu, hệ thống tạo kỳ theo tần suất đã duyệt và sản phẩm được gán.')}</p>
+      <p>${t('設定開始日期後，每個已核准的定期項目每期產生一筆工作。','Sau khi đặt ngày bắt đầu, mỗi hạng mục định kỳ đã duyệt có một công việc mỗi kỳ.')}</p>
       ${calendarReadiness()}
       ${data.permissions.settings && data.permissions.edit ? '' : `<p>${t('請由有排程設定權限的使用者設定開始日期。','Nhờ người có quyền thiết lập lịch đặt ngày bắt đầu.')}</p>`}
     </section>`;
@@ -1440,7 +1440,7 @@
     document.body.append(el);
     el.showModal();
   }
-  const periodGroupKey = j => j.calendar?.scope || JSON.stringify([
+  const periodGroupKey = j => data.control.calendarPolicy?.scheduleUnit==='item' ? JSON.stringify(['item',j.source.line,j.source.category,j.itemId]) : j.calendar?.scope || JSON.stringify([
     j.source.line,
     j.source.products.length === 1 ? j.source.products[0].code : j.source.products.map(p => p.code),
     j.itemId,
@@ -1603,8 +1603,9 @@
     const source=latest.source,{tone,stage}=periodCurrentWork(latest),expanded=s.periodExpanded.has(key);
     const productCode=latest.calendar?.productCode;
     const products=productCode?[source.products.find(product=>product.code===productCode)||{code:productCode}]:source.products;
-    const productLabel=products.map(product=>[product.code,product.name].filter(Boolean).join(' · ')).join(', ');
-    const sourceMeta=source.code+' · '+source.line+' / '+source.category,longSource=source.name.length>64||sourceMeta.length>100;
+    const itemUnit=data.control.calendarPolicy?.scheduleUnit==='item';
+    const productLabel=itemUnit&&!source.samplePolicy ? String(new Set(jobs.flatMap(job=>job.source.products.map(p=>p.code))).size) : source.samplePolicy ? String(products.length) : products.map(product=>[product.code,product.name].filter(Boolean).join(' · ')).join(', ');
+    const sourceMeta=source.code+' · '+source.line+' / '+source.category+(itemUnit||source.samplePolicy?' · V'+source.version+' · '+label(source.frequency):''),longSource=source.name.length>64||sourceMeta.length>100;
     const fullSource=longSource?`<details class="rf-period-source-full"><summary>${t('完整項目名稱與標準','Tên hạng mục và tiêu chuẩn đầy đủ')}</summary><p>${h(source.name)}</p><p>${h(sourceMeta)}</p></details>`:'';
     const selectionCount=jobs.filter(j=>s.checked.has(j.id)).length;
     const openOlder=filtered?[]:[...new Map([...unfinished].filter(j=>!recent.has(periodKey(j)))
@@ -1654,7 +1655,7 @@
     return `<section class="rf-calendar-period rf-period-single" data-period-id="${h(j.id)}">
       <label class="rf-period-choice ${reason?'is-locked':''}">
         <input type="checkbox" data-job="${h(j.id)}" ${reason?`disabled aria-describedby="${h(reasonId)}"`:s.checked.has(j.id)?'checked':''}>
-        <span class="rf-period-overview"><b>${h(periodLabel(j))}</b><small>${h(j.source.code)}</small><span class="rf-period-lock" id="${h(reasonId)}">${reason?t('不可勾選','Không thể chọn')+' · '+h(reason):t('可勾選','Có thể chọn')}</span></span>
+        <span class="rf-period-overview"><b>${h(periodLabel(j))}</b><small>${h(j.source.code)}${!j.source.samplePolicy&&j.calendar?.productCode?' · '+h(j.calendar.productCode):''}</small><span class="rf-period-lock" id="${h(reasonId)}">${reason?t('不可勾選','Không thể chọn')+' · '+h(reason):t('可勾選','Có thể chọn')}</span></span>
       </label>
       ${s.periodStatus==='overdue'?dueSummary(j):''}${s.periodStatus==='disposal'&&disposals.has(j.id)?`<p>${t('處置申請','Đề nghị xử lý')} · ${h(historyAction(disposals.get(j.id).status))}</p>`:''}
       <div class="rf-period-location"><small>${t('目前狀態','Trạng thái hiện tại')}</small><span class="rf-period-chip ${current.tone}">${h(current.stage)}</span>${current.page?`<span>${t('接續頁面','Trang tiếp tục')}：${current.documentId?`<a href="#routine-document" class="rf-location-link" data-doc="${h(current.documentId)}">${h(current.page)}</a>`:current.caseId?`<button class="rf-btn rf-location-link" data-case="${h(current.caseId)}">${h(current.page)}</button>`:current.tab?`<button class="rf-btn rf-location-link" data-tab="${h(current.tab)}">${h(current.page)}</button>`:h(current.page)}</span>`:''}</div>
@@ -2196,15 +2197,15 @@
     if(d.calendarVersion===2&&d.cancelledJobIds?.includes(l.jobId))return `<section class="rf-item"><p>${h(l.source.name)} · ${t('此項已核准終止，保留歷史，不列入本次結果。','Hạng mục đã được duyệt dừng; giữ lịch sử, không tính vào kết quả này.')}</p></section>`+lineHTML(l,index,{...d,cancelledJobIds:d.cancelledJobIds.filter(id=>id!==l.jobId)},false);
     const now = data.sources.find((o) => o.id === l.source.id),
       changed = !now || now.versionId !== l.source.versionId;
-    return `<section class="rf-item" data-line="${index}" data-line-id="${h(l.id)}"><div class="rf-item-head"><strong>${index + 1}. ${h(l.source.name)}</strong><small>${h(l.source.line + ' / ' + l.source.category + ' / ' + l.source.errorCode + ' / ' + l.source.code)} · ${t('版本', 'Phiên bản')} ${h(l.source.version)}</small>${changed ? `<small>⚠ ${t('來源已改版或停用；保留當次快照', 'Nguồn đã đổi hoặc tắt; giữ bản chụp gốc')}</small>` : ''}</div><div class="rf-item-body">${retestGuidance(d,l,index,edit)}<details class="rf-standard"><summary>${t('展開當次標準', 'Xem tiêu chuẩn tại thời điểm này')}</summary>${h(l.source.description)}</details>${d.kind === 'report' ? l.results.map((r, ri) => resultHTML(l, r, ri, edit, index)).join('') + (edit && d.calendarVersion!==2 ? btn('add-result:' + index, t('＋ 新增樣品結果列', '＋ Thêm dòng kết quả mẫu'), (requiredForLine(d,l).length ? requiredForLine(d,l) : l.source.products.map(p=>p.code)).every(code=>l.results.some(r=>r.samples.includes(code)))) : '') : ''}</div></section>`;
+    return `<section class="rf-item" data-line="${index}" data-line-id="${h(l.id)}"><div class="rf-item-head"><strong>${index + 1}. ${h(l.source.name)}</strong><small>${h(l.source.line + ' / ' + l.source.category + ' / ' + l.source.errorCode + ' / ' + l.source.code)} · ${t('版本', 'Phiên bản')} ${h(l.source.version)}</small>${changed ? `<small>⚠ ${t('來源已改版或停用；保留當次快照', 'Nguồn đã đổi hoặc tắt; giữ bản chụp gốc')}</small>` : ''}</div><div class="rf-item-body">${retestGuidance(d,l,index,edit)}<details class="rf-standard"><summary>${t('展開當次標準', 'Xem tiêu chuẩn tại thời điểm này')}</summary>${h(l.source.description)}</details>${d.kind === 'report' ? l.results.map((r, ri) => resultHTML(l, r, ri, edit, index)).join('') + (edit && d.calendarVersion!==2 && !l.source.samplePolicy ? btn('add-result:' + index, t('＋ 新增樣品結果列', '＋ Thêm dòng kết quả mẫu'), (requiredForLine(d,l).length ? requiredForLine(d,l) : l.source.products.map(p=>p.code)).every(code=>l.results.some(r=>r.samples.includes(code)))) : '') : ''}</div></section>`;
   }
   function resultHTML(l,r,ri,edit){
     const report=doc(),v2=report?.calendarVersion===2,disposing=r.outcome==='dispose';
-    const required=requiredForLine(report,l),fixed=v2||required.length>0;
+    const required=requiredForLine(report,l),fixed=(v2&&!l.source.samplePolicy)||required.length>0;
     const used=new Set(l.results.filter(row=>row.id!==r.id).flatMap(row=>row.samples));
     const abnormal=r.outcome==='abnormal', correction=!!report?.correctionOf;
     const outcomes=calendarMode()?['pass','fail','abnormal',...(disposing&&(!edit||correction)?['dispose']:[])]:['pass','fail','unable','undetermined'];
-    const choices = !edit || fixed || disposing || abnormal || r.outcome==='unable' ? '' : '<details class="rf-samples" data-sample-key="' + h(r.id) + '" ' + (s.sampleOpen.get(r.id) ? 'open' : '') + '><summary>' + t('選擇實測樣品','Chọn mẫu thực thử') + '</summary>' + '<input data-sample-search placeholder="' + t('搜尋樣品','Tìm mẫu') + '"><div class="rf-sample-options">' + l.source.products.map((p,index) => '<label data-product-label><input type="radio" name="rf-sample-' + h(l.id + '-' + r.id) + '" data-sample="' + h(p.code) + '" ' + (r.samples.includes(p.code) ? 'checked ' : '') + (used.has(p.code) ? 'disabled ' : '') + '>' + String(index+1) + (used.has(p.code) ? ' · ' + t('其他結果列已選','Đã chọn ở dòng khác') : '') + '</label>').join('') + '</div>' + '</details>';
+    const choices = !edit || fixed || !l.source.products.length || disposing || (abnormal&&!l.source.samplePolicy) || (r.outcome==='unable'&&!l.source.samplePolicy) ? '' : '<details class="rf-samples" data-sample-key="' + h(r.id) + '" ' + (s.sampleOpen.get(r.id) ? 'open' : '') + '><summary>' + t('選擇實測樣品','Chọn mẫu thực thử') + '</summary>' + '<input data-sample-search placeholder="' + t('搜尋樣品','Tìm mẫu') + '"><div class="rf-sample-options">' + l.source.products.map((p,index) => '<label data-product-label><input type="radio" name="rf-sample-' + h(l.id + '-' + r.id) + '" data-sample="' + h(p.code) + '" ' + (r.samples.includes(p.code) ? 'checked ' : '') + (used.has(p.code) ? 'disabled ' : '') + '>' + (l.source.samplePolicy?h([p.code,p.name].join(' · ')):String(index+1)) + (used.has(p.code) ? ' · ' + t('其他結果列已選','Đã chọn ở dòng khác') : '') + '</label>').join('') + '</div>' + '</details>';
     const textarea=(field,title,value)=>`<label>${title}<textarea data-result-field="${field}" ${edit?'':'disabled'}>${h(value||'')}</textarea></label>`;
     const options=outcomes.map(outcome=>{
       const locked=!edit||(!v2&&outcome==='abnormal')||(correction&&(outcome==='dispose')!==disposing);
@@ -2226,7 +2227,7 @@
       <div class="rf-result-body">${edit&&l.results.length>1?btn('remove-result',t('移除列','Xóa dòng')):''}
         ${edit?`<p class="rf-select-hint">${t('請選取檢查結果','Vui lòng chọn kết quả kiểm tra')}</p>`:''}
         ${v2&&r.outcome==='undetermined'?`<p class="rf-notice">${t('原紀錄：無法判定（保留）；重新送審前請選擇新制結果。','Bản ghi gốc: chưa xác định (giữ nguyên); chọn kết quả mới trước khi gửi lại.')}</p>`:''}
-        <div class="rf-choice" data-editable="${edit}">${options}</div>${choices}
+        <div class="rf-choice" data-editable="${edit}">${options}</div>${l.source.samplePolicy?`<p>${t('實測樣品','Mẫu thực thử')} · ${h(r.samples.length?sampleNames(l,r.samples):l.source.products.length?'—':t('無指定產品，可留空','Không có sản phẩm chỉ định, có thể để trống'))}</p>`:''}${choices}
         ${r.outcome==='unable'?`<p class="rf-notice">${calendarMode()?(edit&&v2?t('既有結果：無法測試。重送前請選擇新版結果。','Kết quả cũ: không thể thử. Chọn kết quả mới trước khi gửi lại.'):
           t('既有結果：無法測試','Kết quả cũ: không thể thử')):
           t('無法測試，不記錄虛擬樣品。','Không thể thử; không ghi mẫu giả.')}</p>`:''}
@@ -2541,8 +2542,8 @@
           const result = row(el);
           const outcome = el.dataset.outcome;
           result.outcome = outcome;
-          if(d.calendarVersion===2)result.samples=['abnormal','unable','dispose'].includes(outcome)?[]:c.lines[Number(el.closest('[data-line]').dataset.line)].source.products.map(p=>p.code);
-          else if (outcome === 'unable') result.samples = [];
+          if(d.calendarVersion===2&&!c.lines[Number(el.closest('[data-line]').dataset.line)].source.samplePolicy)result.samples=['abnormal','unable','dispose'].includes(outcome)?[]:c.lines[Number(el.closest('[data-line]').dataset.line)].source.products.map(p=>p.code);
+          else if (outcome === 'unable'&&!c.lines[Number(el.closest('[data-line]').dataset.line)].source.samplePolicy) result.samples = [];
           paint();
           const currentRow = [...root.querySelectorAll('[data-result-id]')].find(node => node.dataset.resultId === result.id);
           currentRow?.querySelector(`[data-outcome="${outcome}"]`)?.focus({preventScroll:true});
@@ -3392,7 +3393,7 @@
       if(d.kind==='report'){
         if(!c.date)add(['date'],'DATE_REQUIRED');
         if(status(d)==='draft'&&c.planEnd<data.today&&!c.overdueReason?.trim())add(['overdueReason'],'OVERDUE_REASON_REQUIRED');
-        for(const l of c.lines){if(l.results.length!==1)add(['lines',{id:l.id}],'ONE_RESULT_PER_PRODUCT_REQUIRED');for(const r of l.results){const p=['lines',{id:l.id},'results',{id:r.id}];if(!['pass','fail','abnormal','unable','dispose'].includes(r.outcome))add([...p,'outcome'],'RESULT_REQUIRED');if(r.outcome==='dispose'){if(status(d)==='draft'&&!d.correctionOf)add([...p,'outcome'],'LEGACY_INLINE_DISPOSAL_KEEP_EXISTING');if(!r.disposalReason?.trim())add([...p,'disposalReason'],'DISPOSAL_REASON_REQUIRED');if(!r.notes?.trim())add([...p,'notes'],'DISPOSAL_PROBLEM_REQUIRED');}if(r.outcome==='fail'&&!r.photos.length)add([...p,'photos'],'UPLOADED_PHOTO_REQUIRED');if(r.outcome==='unable'&&status(d)==='draft')add([...p,'outcome'],'LEGACY_UNABLE_KEEP_EXISTING');}}
+        for(const l of c.lines){if(l.results.length!==1)add(['lines',{id:l.id}],'ONE_RESULT_PER_PRODUCT_REQUIRED');for(const r of l.results){const p=['lines',{id:l.id},'results',{id:r.id}];if(l.source.samplePolicy && (l.source.products.length ? r.samples.length!==1||!l.source.products.some(p=>p.code===r.samples[0]) : r.samples.length>0))add([...p,'samples'],'SAMPLES_REQUIRED');if(!['pass','fail','abnormal','unable','dispose'].includes(r.outcome))add([...p,'outcome'],'RESULT_REQUIRED');if(r.outcome==='dispose'){if(status(d)==='draft'&&!d.correctionOf)add([...p,'outcome'],'LEGACY_INLINE_DISPOSAL_KEEP_EXISTING');if(!r.disposalReason?.trim())add([...p,'disposalReason'],'DISPOSAL_REASON_REQUIRED');if(!r.notes?.trim())add([...p,'notes'],'DISPOSAL_PROBLEM_REQUIRED');}if(r.outcome==='fail'&&!r.photos.length)add([...p,'photos'],'UPLOADED_PHOTO_REQUIRED');if(r.outcome==='unable'&&status(d)==='draft')add([...p,'outcome'],'LEGACY_UNABLE_KEEP_EXISTING');}}
         return issues;
       }
       if(!c.reason.trim())add(['reason'],'REASON_REQUIRED');
@@ -3405,7 +3406,7 @@
     if (d.kind === 'report') for (const l of c.lines) for (const r of l.results) {
       const p = ['lines', { id: l.id }, 'results', { id: r.id }];
       if (!r.outcome) add([...p, 'outcome'], 'RESULT_REQUIRED');
-      if (r.outcome !== 'unable' && !r.samples.length) add([...p, 'samples'], 'SAMPLES_REQUIRED');
+      if ((l.source.samplePolicy?l.source.products.length:r.outcome!=='unable') && !r.samples.length) add([...p, 'samples'], 'SAMPLES_REQUIRED');
       if (r.samples.length > 1) add([...p,'samples'],'SINGLE_SAMPLE_REQUIRED');
       if (r.outcome === 'pass' && !r.value.trim()) add([...p, 'value'], 'ACTUAL_RESULT_REQUIRED');
       if (['fail', 'unable', 'undetermined'].includes(r.outcome) && !r.notes.trim()) add([...p, 'notes'], 'EXPLANATION_REQUIRED');

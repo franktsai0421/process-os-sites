@@ -13,7 +13,7 @@ function editAbnormalRetest(state, reportId) {
   api.setData({control:structuredClone(state),permissions:{view:true,edit:true,save:true}});
   api.s.selected=reportId;
   const doc=api.getData().control.documents.find(d=>d.id===reportId);
-  const required=doc.flow.working.lines[0].source.products[0].code;
+  const required=doc.flow.working.lines[0].requiredSamples[0];
   const choices=['abnormal','pass','fail'].map(outcome=>({
     dataset:{outcome},closest:()=>({dataset:{line:'0',result:'0'}})
   }));
@@ -24,7 +24,7 @@ function editAbnormalRetest(state, reportId) {
     choices.find(button=>button.dataset.outcome===outcome).onclick();
     const row=api.buffer(doc).lines[0].results[0];
     assert.equal(row.outcome,outcome);
-    assert.deepEqual(Array.from(row.samples),outcome==='abnormal'?[]:[required]);
+    assert.deepEqual(Array.from(row.samples),[required]);
   }
   const rows=api.buffer(doc).lines[0].results;
   rows[0].notes='Synthetic abnormal finding';
@@ -76,7 +76,14 @@ async function scenario(outcomes) {
         state=await read();return result;
       }
       if(iqc)await write('configure',{start:today,scope:'routine-iqc-only',startAck:true,confirm:'START IQC',reason:'Synthetic schedule',expectedStateRevision:state.stateRevision});
-      else {await write('configure',{calendarVersion:2,startDate:today});await write('generate');}
+      else {
+        await write('configure',{calendarVersion:2,startDate:today});
+        const original=await row(), cmd={action:'generate',operationId:randomUUID(),expectedRevision:state.revision};
+        const results=await Promise.all([call(cmd),call(cmd)]);
+        assert.deepEqual(results[0].result,results[1].result);
+        assert.equal((await row()).revision,original.revision+1);
+        state=await read();assert.equal(state.jobs.length,1);
+      }
       const job=state.jobs[0];assert(job);
       const plan=(await write('create-plan',{jobIds:[job.id],...(iqc?{start:today,end:today}:{startDate:today,endDate:today})})).documentId;
       async function draft(id,action,extra={},fields,actor){
@@ -107,16 +114,16 @@ async function scenario(outcomes) {
         }
         const report=(await write('create-report',{documentId:nextPlan})).documentId;
         const content=document(report).flow.working;
-        const results=!iqc&&caseId&&outcome==='abnormal'?editAbnormalRetest(state,report):(iqc?content.inspections:content.lines[0].results).map(r=>({...r,...(!iqc&&outcome==='abnormal'?{samples:[]}:{}),outcome,value:'Synthetic reading',notes:'Synthetic observation',photos:outcome==='fail'?[photo]:[]}));
+        const results=!iqc&&caseId&&outcome==='abnormal'?editAbnormalRetest(state,report):(iqc?content.inspections:content.lines[0].results).map(r=>({...r,...(!iqc?{samples:[job.source.products[1].code]}:{}),outcome,value:'Synthetic reading',notes:'Synthetic observation',photos:outcome==='fail'?[photo]:[]}));
         if(!iqc&&caseId&&outcome==='abnormal'){
           const line=content.lines[0], path=['lines',{id:line.id},'results'];
           const invalid=structuredClone(results);
-          invalid[0].samples=[job.source.products[0].code];
+          invalid[0].samples=['NOT-ASSIGNED'];
           const flow=document(report).flow, operationId=randomUUID(), before=await row();
           const rejected=await call({action:'draft',documentId:report,expectedRevision:state.revision,operationId,
             command:{action:'apply',operationId,generation:flow.generation,clientId:randomUUID(),sequence:1,
               expectedRevision:flow.revision,patches:[{op:'set',path,value:invalid}],guards:[{path,value:line.results}]}},'frank','',422);
-          assert.equal(rejected.error,'UNABLE_MUST_NOT_HAVE_SAMPLES');
+          assert.equal(rejected.error,'SAMPLE_OUTSIDE_COVERAGE_OR_DUPLICATE');
           assert.deepEqual(await row(),before);
         }
         await finalize(report,iqc?{inspections:results}:{},iqc?undefined:results);
@@ -125,11 +132,11 @@ async function scenario(outcomes) {
         if(outcome==='fail')assert(caseId);
         if(!iqc&&outcome==='abnormal'){
           const active=document(report).flow.active.content.lines[0].results[0];
-          assert.deepEqual(active.samples,[]);
+          assert.deepEqual(active.samples,[job.source.products[1].code]);
           assert.equal(active.notes,'Synthetic abnormal finding');
           assert.equal(state.cases.length,1);
           assert.equal(state.cases[0].id,caseId);
-          assert(state.cases[0].requiredSamples.includes(job.source.products[0].code));
+          assert(state.cases[0].requiredSamples.includes(job.source.products[1].code));
           assert.deepEqual(document(originalId).flow.active.content.lines[0].results[0].photos,[photo]);
         }
       }

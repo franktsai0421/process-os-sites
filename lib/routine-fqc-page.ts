@@ -1,3 +1,4 @@
+import {generateItemPeriods,itemScope} from './routine-fqc-item-period';
 import {
   applyDraftCommand, cloneDraft, DraftConflict, sameDraftValue, stableDraftJSON,
   type DraftActor, type DraftCommand, type DraftContext, type DraftPatch, type SharedDraft,
@@ -20,7 +21,7 @@ export type RoutinePageRoot = RoutineFqc & {pageDraftLayout:'page-v1';page:{
 }};
 export type RoutinePageContext = {actor:DraftActor;at:string;today:string;
   allowed:DraftContext<RoutineWholePage>['allowed'];create:boolean;delete:boolean;revise:boolean;revoke:boolean;settings?:boolean; approvedSources?:ReadonlyMap<string,import('./routine-fqc').Source>};
-type Creation = {id:string;type:'plan'|'report'|'followup'|'correction';jobIds?:string[];documentId?:string;caseId?:string;
+type Creation = {id:string;type:'plan'|'period-waiver'|'report'|'followup'|'correction';jobIds?:string[];documentId?:string;caseId?:string;
   kind?:'report'|'waiver'|'disposal';notes?:string;photos?:string[];reason?:string;content?:Content};
 type Batch = {patches:DraftPatch[];guards:{path:DraftPatch['path'];value:unknown}[]};
 export type RoutineWholePageCommand = DraftCommand & {moduleAction?:'save-page-v1';input?:{
@@ -96,15 +97,19 @@ function validateWorking(c:RoutinePageRoot,page:RoutineWholePage){shape(page);co
 }
 function createDocument(c:RoutinePageRoot,intent:Creation,ctx:RoutinePageContext){
   demand(ctx.create&&ctx.allowed('edit'),'FORBIDDEN',403);
-  demand(object(intent)&&Object.keys(intent).every(key=>['id','type','jobIds','documentId','caseId','kind','notes','photos','reason','content'].includes(key))&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(intent.id)&&['plan','report','followup','correction'].includes(intent.type),'ROUTINE_PAGE_CREATE_INVALID',422);
+  demand(object(intent)&&Object.keys(intent).every(key=>['id','type','jobIds','documentId','caseId','kind','notes','photos','reason','content'].includes(key))&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(intent.id)&&['plan','report','period-waiver','followup','correction'].includes(intent.type),'ROUTINE_PAGE_CREATE_INVALID',422);
   demand(['notes','reason'].every(key=>intent[key as 'notes']===undefined||typeof intent[key as 'notes']==='string')&&(intent.photos===undefined||Array.isArray(intent.photos)&&intent.photos.every(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id))),'ROUTINE_PAGE_CREATE_INVALID',422);
   const flow=c.page.workflow,docs=routinePageDocuments(c),parent=docs.find(doc=>doc.id===intent.documentId),item=c.cases.find(item=>item.id===intent.caseId);
   demand(!c.documents.some(doc=>doc.id===intent.id)&&![c.page.baseline.content,...flow.saves.map(save=>save.content),flow.working].some(page=>page.documents.some(doc=>doc.id===intent.id)),'ENTITY_ID_RESERVED');
   let kind:RoutineDocumentMetadata['kind']='plan',jobs:Job[]=[],links:{planId?:string|null;caseId?:string|null;correctionOf?:string|null}={};
   const selected=(ids:unknown)=>{demand(Array.isArray(ids)&&ids.length&&new Set(ids).size===ids.length&&ids.every(id=>typeof id==='string'),'ITEM_REQUIRED',422);const found=ids.map(id=>c.jobs.find(job=>job.id===id));demand(found.every(Boolean),'JOB_NOT_FOUND');return found as Job[];};
-  if(intent.type==='plan'){
-    jobs=selected(intent.jobIds);demand(jobs.every(job=>!job.planId&&!job.completion),'JOB_ALREADY_ASSIGNED');
-    for (const job of jobs) job.source=renumberedPlanSource(job,ctx.approvedSources?.get(job.itemId));
+  if(intent.type==='plan'||intent.type==='period-waiver'){
+    jobs=selected(intent.jobIds);demand(jobs.every(job=>!job.planId&&!job.completion&&!job.calendar?.requestId&&!job.calendar?.stopped&&(!c.itemPeriodPolicy||job.source.samplePolicy)),'JOB_ALREADY_ASSIGNED');
+    if(intent.type==='period-waiver'){
+      demand(jobs.length===1 && jobs[0].source.samplePolicy && jobs[0].start<=ctx.today && !jobs[0].calendar?.retestCaseId,'JOB_NOT_ARRANGEABLE');
+      kind='waiver';
+    }
+    for (const job of jobs) job.source=renumberedPlanSource(job,ctx.approvedSources?.get(job.source.samplePolicy?itemScope(job.source):job.itemId));
   }
   if(intent.type==='report'){
     demand(parent?.kind==='plan'&&parent.status==='approved','APPROVED_PLAN_REQUIRED');kind='report';jobs=selected(intent.jobIds||parent.content.lines.map(line=>line.jobId));demand(jobs.every(job=>parent.content.lines.some(line=>line.jobId===job.id)),'PLAN_ITEM_INVALID',422);
@@ -127,6 +132,7 @@ function createDocument(c:RoutinePageRoot,intent:Creation,ctx:RoutinePageContext
   if(intent.type!=='correction')seed.lines.forEach((line,index)=>{line.id=intent.id+':line:'+index;line.results.forEach((row,rowIndex)=>{row.id=intent.id+':result:'+index+':'+rowIndex;});});
   const content=cloneDraft(intent.content||seed);if(!content.title)content.title=built.metadata.number;demand(sameDraftValue(fixedContent(content),fixedContent(seed)),'ROUTINE_PAGE_SOURCE_FIXED');validateRoutineContentEdit(c,built.metadata,content,seed);
   const row={id:intent.id,metadata:routinePageMetadata(built.metadata),content,cancelled:false};flow.working.documents.push(row);
+  if(intent.type==='period-waiver')jobs[0].calendar!.requestId=row.id;
   if(intent.type==='plan')for(const job of jobs)job.planId=row.id;
   if(intent.type==='followup'){item!.events.push({action:kind,actor:cloneDraft(ctx.actor),at:ctx.at,reason:intent.reason||'',documentId:row.id});if(kind==='report'||kind==='plan')item!.status='retest';}
   return row;
@@ -138,6 +144,7 @@ function cancelDocument(c:RoutinePageRoot,entry:{id:string;guard:RoutinePageDocu
   if(doc.status==='approved')demand(doc.kind==='plan'&&ctx.revoke,'FORBIDDEN',403);
   const deps=dependencies(c,row.id);demand(!deps.documents.length&&!deps.cases.length,'DOCUMENT_HAS_DEPENDENCIES');const linked=c.cases.find(item=>item.id===doc.caseId),action=doc.status==='approved'?'delete-plan':'discard-draft';
   const state=docState(c,row.id)||{};putDocState(c,row.id,state);state.cancelled={at:ctx.at,actor:cloneDraft(ctx.actor),status:doc.status,caseStatus:linked?.status};state.lifecycle||=[];state.lifecycle.push({action,at:ctx.at,actor:cloneDraft(ctx.actor)});row.cancelled=true;
+  if(doc.kind==='waiver'&&!doc.caseId)for(const job of c.jobs)if(job.calendar?.requestId===doc.id)delete job.calendar.requestId;
   if(doc.kind==='plan'&&!doc.caseId)for(const job of c.jobs)if(job.planId===doc.id)job.planId=null;
   if(linked&&['plan','report'].includes(doc.kind)&&linked.status==='retest')linked.status='open';if(linked)linked.events.push({action,at:ctx.at,actor:cloneDraft(ctx.actor),reason:'',documentId:doc.id});
 }
@@ -224,7 +231,9 @@ export function executeRoutinePageDomain(source:RoutinePageRoot,command:RoutineP
   // schedulePreview supplies the established real-calendar date validation.
   schedulePage(c,[],input.startDate||'',ctx.today);c.startDate=input.startDate!;c.jobs=[];
  }else if(input.action==='generate'){
-  const jobs=c.startDate?schedulePage(c,sources,c.startDate,ctx.today):[];c.jobs.push(...jobs.map(job=>({...job,createdAt:ctx.at})));unchanged=jobs.length===0;
+  const before = stableDraftJSON([c.jobs,c.itemPeriodPolicy || null]);
+  generateItemPeriods(c,sources,ctx.today,ctx.at,flow.working.documents.filter(row=>!row.cancelled).map(row=>row.content));
+  unchanged = before === stableDraftJSON([c.jobs,c.itemPeriodPolicy || null]);
  }else if(input.action==='improve'){
   demand(item&&!['closed','disposed','waived'].includes(item.status),'CASE_CLOSED');demand(input.notes?.trim(),'REASON_REQUIRED',422);item.improvements.push({id:crypto.randomUUID(),notes:input.notes!.trim(),photos:input.photos||[],actor:cloneDraft(ctx.actor),at:ctx.at});item.events.push({action:'improvement',actor:cloneDraft(ctx.actor),at:ctx.at,reason:input.notes!.trim()});
  }else if(input.action==='close'){

@@ -1,6 +1,7 @@
+import {committed, documentJobs, generateItemPeriods, itemScope, itemSource} from './routine-fqc-item-period';
 import {assertNotResetRetired} from './routine-reset-ledger';
 import {assertRoutineResetFence} from './routine-reset-fence';
-import {periodItemCode,reconcileCalendar,type CalendarTimelineEntry,generateCalendar,calendarCanArrange,validatePlanDates,validCalendarDate,calendarNextSelection,type CalendarPolicy,type CalendarWork} from './routine-fqc-calendar';
+import {periodItemCode,type CalendarTimelineEntry,calendarCanArrange,validatePlanDates,validCalendarDate,calendarNextSelection,type CalendarPolicy,type CalendarWork} from './routine-fqc-calendar';
 import {approvedMasterPageCatalog} from './master-approved-pages';
 import {legacyJsonValueText,type JsonValue} from './legacy-login-json';
 import type {FqcSnapshot} from './fqc-workflow';
@@ -33,6 +34,7 @@ export type Frequency =
   | 'yearly';
 export type Outcome = '' | 'pass' | 'fail' | 'abnormal' | 'dispose' | 'unable' | 'undetermined';
 export type Source = {
+  samplePolicy?: 'one-per-item';
   id: string;
   name: string;
   code: string;
@@ -145,6 +147,7 @@ export type RoutineFqc = {
   draftStops?:{actorId:string;operationId:string;documentId:string;generation:string;action:string;at:string}[];
   resetGenerationRevision?: number;
   calendarPolicy?: CalendarPolicy;
+  itemPeriodPolicy?: CalendarPolicy;
   schemaVersion: 1;
   revision: number;
   startDate: string | null;
@@ -441,16 +444,22 @@ export function fqcSourcesById(sources:Source[]) {
 function matchesJobItem(job:Job, source:Source|undefined):source is Source {
   return !!source && !!job.itemId && job.source.id === job.itemId && source.id === job.itemId;
 }
-export function fqcPlannerJobs(control:Pick<RoutineFqc,'jobs'|'documents'>, sources:Source[], pageDocuments?:Content[]):Job[] {
+export function fqcPlannerJobs(control:Pick<RoutineFqc,'jobs'|'documents'>&Partial<Pick<RoutineFqc,'cases'|'calendarPolicy'|'itemPeriodPolicy'>>, sources:Source[], pageDocuments?:Content[]):Job[] {
   const latest = fqcSourcesById(sources);
-  const documented = new Set<string>();
-  for (const snapshot of [...control.documents.filter(doc => !doc.cancelled).map(docContent), ...(pageDocuments || [])]) {
-    for (const line of snapshot.lines || []) documented.add(line.jobId);
-  }
-  return control.jobs.map(job => {
+  const pins = documentJobs({documents:control.documents,cases:control.cases || []},pageDocuments);
+  const activeItems = new Map(sources.filter(s => s.frequency).map(s => [itemScope(s),s]));
+  return control.jobs.filter(job => {
+    if (committed(job,pins)) return true;
+    if ((control.calendarPolicy || control.itemPeriodPolicy) && !job.source.samplePolicy) return false;
+    return !job.source.samplePolicy || (!job.calendar?.stopped && activeItems.get(itemScope(job.source))?.frequency === job.source.frequency);
+  }).map(job => {
+    if (job.source.samplePolicy && !committed(job,pins)) {
+      const latest = activeItems.get(itemScope(job.source));
+      if (latest) return {...job,source:itemSource(latest)};
+    }
     const current = latest.get(job.itemId);
     const approved = matchesJobItem(job,current) ? current : undefined;
-    const projected = periodItemCode(job, approved, documented.has(job.id));
+    const projected = periodItemCode(job, approved, pins.has(job.id));
     // Whole-page clients seed their local document from this very row.
     return pageDocuments && approved && projected !== job ? {...job,source:renumberedPlanSource(job,approved)} : projected;
   });
@@ -459,6 +468,10 @@ export function fqcPlannerJobs(control:Pick<RoutineFqc,'jobs'|'documents'>, sour
 // Old planners create their document from the saved job. Pin the approved
 // revision at creation if its code changed after the period was generated.
 export function renumberedPlanSource(job:Job, latest:Source|undefined):Source {
+  if (job.source.samplePolicy) {
+    demand(latest && itemScope(job.source) === itemScope(latest) && latest.frequency === job.source.frequency,'SOURCE_CHANGED_RELOAD',409);
+    return itemSource(latest);
+  }
   if (!matchesJobItem(job,latest) || periodItemCode(job,latest,false) === job) return job.source;
   const approved = cloneDraft(latest);
   const products = new Map(approved.products.map(product => [product.code,product]));
@@ -505,6 +518,11 @@ export function cancellationDependencies(c: RoutineFqc, doc: Document) {
     cases: doc.kind === 'plan' ? c.cases.filter((a) => familyIds.has(a.planId)).map((a) => a.id) : [],
   };
 }
+function validItemSample(line:Line,row:ResultRow) {
+  return line.source.products.length === 0 ? row.samples.length === 0 :
+    row.samples.length === 1 && line.source.products.some(product => product.code === row.samples[0]);
+}
+
 export function reportIssues(
   content: Content,
   kind: Document['kind'],
@@ -517,12 +535,13 @@ export function reportIssues(
   if (!content.lines.length) add(['lines'], 'ITEM_REQUIRED');
   if (kind === 'report')
     for (const line of content.lines) {
+      if (line.source.samplePolicy && line.results.length > 1) add(['lines',{id:line.id},'results'],'SINGLE_SAMPLE_REQUIRED');
       if (!line.results.length)
         add(['lines', { id: line.id }, 'results'], 'RESULT_REQUIRED');
       for (const r of line.results) {
         const p = ['lines', { id: line.id }, 'results', { id: r.id }];
         if (!r.outcome || r.outcome==='dispose') add([...p, 'outcome'], 'RESULT_REQUIRED');
-        if (r.outcome !== 'unable' && !r.samples.length)
+        if (line.source.samplePolicy ? !validItemSample(line,r) : r.outcome !== 'unable' && !r.samples.length)
           add([...p, 'samples'], 'SAMPLES_REQUIRED');
         if (r.samples.length > 1) add([...p,'samples'],'SINGLE_SAMPLE_REQUIRED');
         if (r.samples.some(sample => line.results.some(other => other.id !== r.id && other.samples.includes(sample))))
@@ -635,7 +654,7 @@ export function structure(content: Content, previous: Content) {
         'RESULT_INVALID',
       );
       demand(
-        !['unable','abnormal'].includes(r.outcome) || r.samples.length === 0,
+        l.source.samplePolicy || !['unable','abnormal'].includes(r.outcome) || r.samples.length === 0,
         'UNABLE_MUST_NOT_HAVE_SAMPLES',
       );
       demand(r.outcome !== 'dispose' || !r.samples.length, 'DISPOSAL_MUST_NOT_HAVE_SAMPLES');
@@ -658,7 +677,7 @@ export const photoIds = (content: Content) => [
   ...content.lines.flatMap((l) => l.results.flatMap((r) => r.photos)),
 ];
 type Context = {
-  sourceTimeline?:CalendarTimelineEntry[];
+  reconcileItems?:boolean;
   actor: DraftActor;
   at: string;
   today: string;
@@ -884,6 +903,7 @@ export function unresolvedFailureSamples(c: RoutineFqc, item: Case) {
 }
 
 export function validateRoutineCaseLink(c: Pick<RoutineFqc, 'cases'>, doc: RoutineDocumentMetadata, content: Content) {
+  if (doc.kind === 'waiver' && !doc.caseId && content.lines.length===1 && content.lines[0].source.samplePolicy) return;
   if (doc.kind === 'waiver' || doc.kind === 'disposal')
     demand(doc.caseId, 'CASE_LINK_REQUIRED');
   if (doc.caseId) {
@@ -913,6 +933,7 @@ export function validateRoutineContentEdit(c: Pick<RoutineFqc, 'cases'>, doc: Ro
   structure(content, previous);
   for(const id of doc.cancelledJobIds||[])demand(stableDraftJSON(content.lines.find(l=>l.jobId===id))===stableDraftJSON(previous.lines.find(l=>l.jobId===id)),'STOPPED_ITEM_READ_ONLY',409);
   if (doc.kind === 'report') for (const line of content.lines) {
+    if(line.source.samplePolicy) demand(line.results.length===1,'SINGLE_SAMPLE_REQUIRED');
     const earlier = previous.lines.find(l=>l.id===line.id)?.results||[];
     const disposing = line.results.some(r=>r.outcome==='dispose');
     demand(doc.calendarVersion===2||!line.results.some(r=>['abnormal','dispose'].includes(r.outcome)),'RESULT_INVALID');
@@ -989,6 +1010,13 @@ export function applyRoutineDocumentApprovalEffects(c: RoutineBusinessState, doc
         const j = c.jobs.find((j) => j.id === l.jobId)!;
         j.planId = doc.id;
       }
+    return;
+  }
+  if(doc.kind==='waiver'&&!doc.caseId&&content.lines[0]?.source.samplePolicy){
+    const job=c.jobs.find(j=>j.id===content.lines[0].jobId);
+    demand(job?.calendar?.requestId===doc.id&&!job.planId&&!job.completion&&content.reason.trim(),'JOB_ALREADY_ASSIGNED',409);
+    job.completion={kind:'skip',reportId:doc.id,at:ctx.at};
+    delete job.calendar.requestId;
     return;
   }
   if (doc.kind === 'waiver' || doc.kind === 'disposal') {
@@ -1166,9 +1194,9 @@ export function executeRoutine(
   }
   demand(ctx.allowed('view'), 'FORBIDDEN', 403);
   if(cmd.independentOf!==undefined)assertIndependent(c,cmd);
-  if(c.calendarPolicy&&ctx.sourceTimeline){
+  if((c.calendarPolicy||c.itemPeriodPolicy)&&ctx.reconcileItems&&cmd.action!=='generate'){
     const before=cmd.independentOf?JSON.stringify([c.jobs,c.calendarPolicy]):null;
-    reconcileCalendar(c,ctx.sourceTimeline,ctx.today,ctx.at);
+    generateItemPeriods(c,sources,ctx.today,ctx.at);
     if(before!==null)demand(before===JSON.stringify([c.jobs,c.calendarPolicy]),'FQC_SCOPE_CONFLICT',409);
   }
   const doc = c.documents.find((d) => d.id === cmd.documentId),
@@ -1246,12 +1274,8 @@ export function executeRoutine(
       break;
     case 'generate':
       edit();
-      if(c.calendarPolicy){result={generated:generateCalendar(c,sources,ctx.today,ctx.at)};break;}
-      if (c.startDate) {
-        const next = schedulePreview(c, sources, c.startDate, ctx.today);
-        c.jobs.push(...next.map((j) => ({ ...j, createdAt: ctx.at })));
-        result = { generated: next.length };
-      }
+      if(c.calendarPolicy){result={generated:generateItemPeriods(c,sources,ctx.today,ctx.at)};break;}
+      result={generated:generateItemPeriods(c,sources,ctx.today,ctx.at)};
       break;
     case 'create-plan':
       edit();
@@ -1270,13 +1294,15 @@ export function executeRoutine(
           409,
         );
         const byItem = fqcSourcesById(sources);
+        const byScope = new Map(sources.map(s=>[itemScope(s),s]));
         if(c.calendarPolicy){
           demand(new Set(jobs.map(j=>!!j!.calendar?.retestCaseId)).size===1,'MIXED_INITIAL_RETEST_PLAN',422);
           validatePlanDates(jobs as Job[],cmd.startDate||'',cmd.endDate||'',ctx.today);
-          for(const j of jobs as Job[]){if(j.calendar?.retestCaseId)continue;const latest=byItem.get(j.itemId);demand(matchesJobItem(j,latest)&&latest.line===j.source.line&&latest.products.some(p=>p.code===j.calendar?.productCode)&&latest.frequency===j.calendar?.frequency,'SOURCE_CHANGED_RELOAD',409);j.source={...cloneDraft(latest),products:latest.products.filter(p=>p.code===j.calendar?.productCode)};}
+          for(const j of jobs as Job[]){if(j.calendar?.retestCaseId)continue;const latest=j.source.samplePolicy?byScope.get(itemScope(j.source)):byItem.get(j.itemId);demand(matchesJobItem(j,latest)&&latest.line===j.source.line&&(j.source.samplePolicy ? itemScope(j.source)===itemScope(latest) : latest.products.some(p=>p.code===j.calendar?.productCode))&&latest.frequency===j.calendar?.frequency,'SOURCE_CHANGED_RELOAD',409);j.source=j.source.samplePolicy?itemSource(latest):{...cloneDraft(latest),products:latest.products.filter(p=>p.code===j.calendar?.productCode)};}
         }
         if (!c.calendarPolicy) {
-          for (const job of jobs as Job[]) job.source = renumberedPlanSource(job,byItem.get(job.itemId));
+          demand(jobs.every(j => !j?.calendar?.stopped && (!c.itemPeriodPolicy || j?.source.samplePolicy)), 'JOB_NOT_ARRANGEABLE',409);
+          for (const job of jobs as Job[]) job.source = renumberedPlanSource(job,job.source.samplePolicy?byScope.get(itemScope(job.source)):byItem.get(job.itemId));
         }
         const d = addDocument(c, 'plan', jobs as Job[], ctx);
         if(c.calendarPolicy){d.calendarVersion=2;d.flow.working.planStart=cmd.startDate;d.flow.working.planEnd=cmd.endDate;d.flow.active.content=cloneDraft({...d.flow.working,lines:[]});}
@@ -1314,7 +1340,10 @@ export function executeRoutine(
             ctx,
             { planId: doc.id, caseId: doc.caseId },
           );
-        if(doc.calendarVersion===2){demand(selected.length===doc.flow.active.content.lines.filter(l=>!doc.cancelledJobIds?.includes(l.jobId)).length,'WHOLE_PLAN_REPORT_REQUIRED');report.calendarVersion=2;if(doc.calendarLegacy)report.calendarLegacy=cloneDraft(doc.calendarLegacy);report.flow.working.planStart=doc.flow.active.content.planStart;report.flow.working.planEnd=doc.flow.active.content.planEnd;report.flow.working.overdueReason='';for(const l of report.flow.working.lines){l.source=cloneDraft(doc.flow.active.content.lines.find(x=>x.jobId===l.jobId)!.source);l.results=[{id:crypto.randomUUID(),samples:l.source.products.map(p=>p.code),outcome:'',value:'',notes:'',photos:[]}];}report.flow.active.content=cloneDraft({...report.flow.working,lines:[]});}
+        if(doc.calendarVersion===2){demand(selected.length===doc.flow.active.content.lines.filter(l=>!doc.cancelledJobIds?.includes(l.jobId)).length,'WHOLE_PLAN_REPORT_REQUIRED');report.calendarVersion=2;if(doc.calendarLegacy)report.calendarLegacy=cloneDraft(doc.calendarLegacy);report.flow.working.planStart=doc.flow.active.content.planStart;report.flow.working.planEnd=doc.flow.active.content.planEnd;report.flow.working.overdueReason='';for(const l of report.flow.working.lines){l.source=cloneDraft(doc.flow.active.content.lines.find(x=>x.jobId===l.jobId)!.source);
+          const fixed = linkedCase(c,report,l.jobId)?.requiredSamples || [];
+          if (l.source.samplePolicy) l.requiredSamples = [...fixed];
+          l.results=[{id:crypto.randomUUID(),samples:l.source.samplePolicy?[...fixed]:l.source.products.map(p=>p.code),outcome:'',value:'',notes:'',photos:[]}];}report.flow.active.content=cloneDraft({...report.flow.working,lines:[]});}
         result={documentId:report.id};
       }
       break;
@@ -1695,7 +1724,7 @@ function calendarReviewIssues(doc:RoutineDocumentMetadata,value:Content):DraftIs
   if(!validCalendarDate(value.date))add('date','DATE_REQUIRED');
   for(const l of value.lines){if(l.results.length!==1){add('lines','ONE_RESULT_PER_PRODUCT_REQUIRED');continue;}const r=l.results[0];const path:DraftIssue['path']=['lines',{id:l.id},'results',{id:r.id}];const issue=(field:string,code:string)=>issues.push({kind:'error',path:[...path,field],message:code,code});
    if(!['pass','fail','abnormal','unable','dispose'].includes(r.outcome))issue('outcome','RESULT_REQUIRED');
-   if(['pass','fail'].includes(r.outcome)&&(r.samples.length!==1||r.samples[0]!==l.source.products[0]?.code))issue('samples','SAMPLES_REQUIRED');
+   if(l.source.samplePolicy ? !validItemSample(l,r) : ['pass','fail'].includes(r.outcome)&&(r.samples.length!==1||r.samples[0]!==l.source.products[0]?.code))issue('samples','SAMPLES_REQUIRED');
    if(r.outcome==='fail'&&!r.photos.length)issue('photos','UPLOADED_PHOTO_REQUIRED');
    if(r.outcome==='unable'&&!r.notes.trim())issue('notes','EXPLANATION_REQUIRED');
    if(r.outcome==='dispose'){
