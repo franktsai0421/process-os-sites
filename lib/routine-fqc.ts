@@ -1195,9 +1195,9 @@ export function executeRoutine(
   demand(ctx.allowed('view'), 'FORBIDDEN', 403);
   if(cmd.independentOf!==undefined)assertIndependent(c,cmd);
   if((c.calendarPolicy||c.itemPeriodPolicy)&&ctx.reconcileItems&&cmd.action!=='generate'){
-    const before=cmd.independentOf?JSON.stringify([c.jobs,c.calendarPolicy]):null;
+    const before=cmd.independentOf?JSON.stringify([c.jobs,c.calendarPolicy,c.itemPeriodPolicy]):null;
     generateItemPeriods(c,sources,ctx.today,ctx.at);
-    if(before!==null)demand(before===JSON.stringify([c.jobs,c.calendarPolicy]),'FQC_SCOPE_CONFLICT',409);
+    if(before!==null)demand(before===JSON.stringify([c.jobs,c.calendarPolicy,c.itemPeriodPolicy]),'FQC_SCOPE_CONFLICT',409);
   }
   const doc = c.documents.find((d) => d.id === cmd.documentId),
     item = c.cases.find((a) => a.id === cmd.caseId);
@@ -1210,6 +1210,8 @@ export function executeRoutine(
       409,
     );
   const edit = () => demand(ctx.allowed('edit'), 'FORBIDDEN', 403);
+  const acceptsNewWork = (job:Job) => (c.calendarPolicy || c.itemPeriodPolicy)?.scheduleUnit !== 'item' ||
+    !!job.source.samplePolicy || !!job.calendar?.retestCaseId;
   if(doc&&routinePlanExpired(c,doc,ctx.today))throw new DraftConflict('EXPIRED_PLAN_READ_ONLY',409);
   assertWaiverConversionUnlocked(c,doc,cmd.jobIds||[],item?.id);
   if (doc?.cancelled && cmd.action !== 'restore-document') throw new DraftConflict('DOCUMENT_CANCELLED', 409);
@@ -1217,13 +1219,13 @@ export function executeRoutine(
     case 'queue':
       edit();guard();demand(c.calendarPolicy,'CALENDAR_POLICY_REQUIRED',409);
       demand(Array.isArray(cmd.jobIds)&&cmd.jobIds.length&&new Set(cmd.jobIds).size===cmd.jobIds.length,'ITEM_REQUIRED');
-      for(const id of cmd.jobIds!){const j=c.jobs.find(j=>j.id===id);demand(j&&calendarCanArrange(j,ctx.today),'JOB_NOT_ARRANGEABLE',409);j.calendar!.queuedAt||=ctx.at;}
+      for(const id of cmd.jobIds!){const j=c.jobs.find(j=>j.id===id);demand(j&&acceptsNewWork(j)&&calendarCanArrange(j,ctx.today),'JOB_NOT_ARRANGEABLE',409);j.calendar!.queuedAt||=ctx.at;}
       break;
     case 'request': {
       edit();guard();demand(c.calendarPolicy,'CALENDAR_POLICY_REQUIRED',409);
       demand(['skip','retest','void','waiver','disposal'].includes(cmd.requestKind||''),'KIND_INVALID');
       let jobs:Job[]=[];
-      if(cmd.requestKind==='skip'){demand(cmd.jobIds?.length&&new Set(cmd.jobIds).size===cmd.jobIds.length,'ITEM_REQUIRED');jobs=cmd.jobIds!.map(id=>c.jobs.find(j=>j.id===id)!);demand(jobs.every(j=>j?.calendar&&j.start<=ctx.today&&!j.planId&&!j.completion&&!j.calendar.requestId&&calendarSkipAllowed(c,j)),'JOB_ALREADY_ASSIGNED',409);}
+      if(cmd.requestKind==='skip'){demand(cmd.jobIds?.length&&new Set(cmd.jobIds).size===cmd.jobIds.length,'ITEM_REQUIRED');jobs=cmd.jobIds!.map(id=>c.jobs.find(j=>j.id===id)!);demand(jobs.every(j=>j?.calendar&&acceptsNewWork(j)&&j.start<=ctx.today&&!j.planId&&!j.completion&&!j.calendar.requestId&&calendarSkipAllowed(c,j)),'JOB_ALREADY_ASSIGNED',409);}
       else if(cmd.requestKind==='void'){demand(doc?.kind==='plan'&&docStatus(doc)==='approved'&&!doc.requestKind,'APPROVED_PLAN_REQUIRED');jobs=doc.flow.active.content.lines.map(l=>c.jobs.find(j=>j.id===l.jobId)!);}
       else {
         demand(item&&!['closed','disposed','waived'].includes(item.status),'CASE_CLOSED',409);
@@ -1289,7 +1291,7 @@ export function executeRoutine(
       {
         const jobs = cmd.jobIds.map((id) => c.jobs.find((j) => j.id === id));
         demand(
-          jobs.every((j) => j && !j.planId && !j.completion),
+          jobs.every((j) => j && acceptsNewWork(j) && !j.planId && !j.completion),
           'JOB_ALREADY_ASSIGNED',
           409,
         );

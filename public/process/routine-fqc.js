@@ -1163,7 +1163,8 @@
     </details>`;
   }
   const pendingWaiver = j => docs().find(d => !d.cancelled && d.flow.pendingId && d.waiverRetests?.jobIds.includes(j.id));
-  const arrangeable = j => !!j.calendar && !j.planId && !j.completion && !j.calendar.stopped && !j.calendar.requestId && !pendingWaiver(j) && (!!j.calendar.retestCaseId || j.end >= data.today);
+  const acceptsNewWork = j => data.control.calendarPolicy?.scheduleUnit!=='item'||!!j.source.samplePolicy||!!j.calendar?.retestCaseId;
+  const arrangeable = j => !!j.calendar && acceptsNewWork(j) && !j.planId && !j.completion && !j.calendar.stopped && !j.calendar.requestId && !pendingWaiver(j) && (!!j.calendar.retestCaseId || j.end >= data.today);
   const requestName = kind => ({disposal:t('申請處置','Đề nghị xử lý'),waiver:t('異常免做申請','Đề nghị miễn xử lý bất thường'),skip:t('免測／跳過申請','Đề nghị miễn kiểm tra / bỏ qua'),retest:t('再測申請','Đề nghị thử lại'),void:t('作廢申請','Đề nghị hủy')})[kind] || label(kind);
   function periodLabel(j){const year=j.start.slice(0,4),month=Number(j.start.slice(5,7)),f=j.calendar?.frequency||j.source.frequency;return f==='yearly'?year+t(' 年',' năm'):f==='quarterly'?year+' · '+t('第 '+Math.ceil(month/3)+' 季（'+(Math.floor((month-1)/3)*3+1)+'–'+(Math.floor((month-1)/3)*3+3)+' 月）','Quý '+Math.ceil(month/3)):f==='semiannual'?year+' · '+(month<=6?t('上半年度','Nửa đầu năm'):t('下半年度','Nửa cuối năm')):f==='monthly'?year+' · '+t(month+' 月','Tháng '+month):j.start+' — '+j.end;}
   function periodClosureLabel(j) {
@@ -1265,7 +1266,7 @@
   const jobDocuments = j => docs().filter(d=>content(d).lines.some(l=>l.jobId===j.id));
   const periodFinished = j => !!(j.completion||j.calendar?.stopped)&&!openJobCases(j).length&&!jobDocuments(j).some(d=>!d.cancelled&&!d.cancelledJobIds?.includes(j.id)&&blocksCurrentWork(d));
   const canExempt = j => !!j&&arrangeable(j)&&j.start<=data.today&&j.end>=data.today&&!j.calendar.retestCaseId&&!openJobCases(j).length;
-  const canSkipOverdue = j => !!j?.calendar&&!j.planId&&!j.completion&&!j.calendar.stopped&&!j.calendar.requestId&&!j.calendar.retestCaseId&&j.end<data.today&&!openJobCases(j).length;
+  const canSkipOverdue = j => !!j?.calendar&&acceptsNewWork(j)&&!j.planId&&!j.completion&&!j.calendar.stopped&&!j.calendar.requestId&&!j.calendar.retestCaseId&&j.end<data.today&&!openJobCases(j).length;
   function periodLineage(j){
     const itemCases=jobCases(j),caseIds=new Set(itemCases.map(a=>a.id));
     return new Set([j.id,...itemCases.flatMap(a=>[a.jobId,...(a.lineageJobIds || [])]),

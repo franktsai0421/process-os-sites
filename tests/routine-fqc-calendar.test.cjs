@@ -489,6 +489,7 @@ test('upgrade keeps product documents, pending requests, evidence and receipts a
  assert.equal(generateItems(c,[src]),0);
  assert.equal(JSON.stringify([c.documents,c.receipts,...[planned,pending,reported]]),prior);
  assert.equal(c.jobs.length,5);
+ assert.throws(()=>r.executeRoutine(c,command(c,'create-plan',{jobIds:[pending.id],startDate:'2026-05-20',endDate:'2026-05-22'}),[src],context()),/JOB_ALREADY_ASSIGNED/);
  assert([unused,other].every(j=>j.calendar.stopped.reason==='item-schedule-upgrade'));
  assert.deepEqual(Array.from(r.fqcPlannerJobs(c,[src]),j=>j.id),[planned.id,pending.id,reported.id]);
  assert.equal(generateItems(c,[src],'2026-06-02'),1);
