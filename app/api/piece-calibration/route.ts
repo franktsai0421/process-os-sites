@@ -1,7 +1,8 @@
 import {env} from 'cloudflare:workers';
 import {readState,readSharedStateRow,stateRevisionIsCurrent,calibrationPermissionPhase,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
 import {preparePieceCalibrationRecords,isImmutableRecordBody,readImmutableRecord} from '@/lib/state-records';
-import {archivedPieces,catalog,readLedger,effective,transition,stateFor} from '@/lib/piece-calibration.mjs';
+import {archivedPieces,catalog,readLedger,effective,transition,stateFor,listFacts} from '@/lib/piece-calibration.mjs';
+import {listMaster,listDocuments,listLedger,reviewCatalog,reviewFacts,workStages} from '@/lib/piece-calibration-list.mjs';
 import {calibrationMetadata} from '@/lib/piece-calibration-metadata.mjs';
 import {prepareResetCheckpoint} from '@/lib/piece-calibration-checkpoint.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
@@ -21,12 +22,19 @@ async function handle(request:Request,write:boolean){
  if(write&&!sameOrigin(request))return reply({error:'ORIGIN'},403);
  let checkingScrapReferences=false;
  try{
-  const countOnly=!write&&new URL(request.url).searchParams.get('pending-count')==='1';
+  const query=new URL(request.url).searchParams;
+  const edit=write&&query.get('view')==='edit';
+  const countOnly=!write&&query.get('pending-count')==='1';
+  const list=!write&&!countOnly&&['list','review'].includes(query.get('view')||'');
+  const review=list&&query.get('view')==='review';
+  const stage=list&&!review&&['items','plan','initial','failure'].includes(query.get('stage')||'')?query.get('stage'):null;
+  const work=!!stage&&stage!=='items';
   const row=await readSharedStateRow();
   if(!row)throw Error('CALIBRATION_UNAVAILABLE');
-  const scoped=countOnly?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row);
-  const state=scoped?.state??await readState(countOnly?{
-   keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',ledgerKey],aggregateReadAhead:true
+  const scoped=countOnly||list?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row,edit?raw=>listMaster(raw,'edit'):undefined);
+  const state=scoped?.state??await readState(countOnly||list?{
+   keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',ledgerKey,...(list&&!review?[masterKey]:[])],aggregateReadAhead:true,
+   projectValue:(key,raw)=>key===masterKey?listMaster(raw,work&&!query.has('document')?'labels':'list'):list&&key===ledgerKey?listLedger(raw,query.get('document'),query.get('piece'),review||work):raw
   }:{},row),v=state.values;
   const phase=await calibrationPermissionPhase(request,state),actor=phase.actor;
   if(!actor||!phase.allowed('routine.view')||!phase.allowed('equipment.view'))return reply({error:'FORBIDDEN'},403);
@@ -41,17 +49,42 @@ async function handle(request:Request,write:boolean){
     if(!phase.allowed('approval.view')||!await phase.current())return reply({error:'FORBIDDEN'},403);
     return reply({identityId:actor.id,revision,pendingCount:ledger.docs.filter((d:{status:string})=>d.status==='pending').length});
   }
-  const now=new Date().toISOString(),today=vietnamToday(),master=effective(v[masterKey],calibrationCode);
+  if(review&&!phase.allowed('approval.view'))return reply({error:'FORBIDDEN'},403);
+  const now=new Date().toISOString(),today=vietnamToday();
   if(!write){
    const actions=Object.keys(rights).filter(allowed);
-   const items=catalog(ledger,master,today);
+   const document=query.get('document'),piece=query.get('piece');
+   const stages=stage?workStages(ledger.docs):null;
+   const docs=list?listDocuments(ledger.docs,{document,piece,review,stage,stageByDoc:stages?.stageByDoc,verify:new Set(query.getAll('verify'))}):ledger.docs;
+   let rawMaster=v[masterKey];
+   if(review&&docs.some((d:{ids:string[]})=>d.ids.length)&&rawMaster===undefined){
+     const selected=await readState({keys:[masterKey],projectValue:(_key,raw)=>listMaster(raw,document?'list':'labels')},row);
+     rawMaster=selected.values[masterKey];
+   }
+   const master=effective(rawMaster,calibrationCode);
+   const facts=review||work?reviewFacts(ledger,docs,document,today):list?listFacts(ledger,today):undefined;
+   const items=catalog(ledger,master,today,facts),archive=archivedPieces(ledger,master,items);
+   if(list){
+     const selected=piece&&items.find((r:{id:string})=>r.id===piece);
+     if(selected&&!docs.some((d:{ids:string[];status:string})=>d.status==='approved'&&d.ids.includes(piece!))){
+       selected.history=ledger.retired.find((r:{id:string})=>r.id===piece)?.history;
+     }
+     for(const item of archive)if(item.id!==piece)delete item.history;
+     if(piece)for(const item of [...items,...archive])if(item.id===piece&&item.history){
+       item.history=item.history.filter((event:{result?:{id:string}})=>!event.result||event.result.id===piece);
+     }
+   }
+   const catalogView=review||work?reviewCatalog(items,archive,docs,document):{items,archive};
    if(!await phase.current())return reply({error:'FORBIDDEN'},403);
-   return reply({revision,actions,items,docs:ledger.docs,archive:archivedPieces(ledger,master,items),today,photoUploadAllowed:actions.includes('save')});
+   return reply({revision,actions,...catalogView,...(stages&&{stage,counts:{...stages.counts,items:items.length}}),docs,today,photoUploadAllowed:actions.includes('save')});
   }
+  const master=effective(v[masterKey],calibrationCode);
   if(v.maintenanceMode==='1')return reply({error:'MAINTENANCE'},503);
   const cmd=await request.json() as {action:string;id?:string|null;planId?:string;doc?:string;revision?:number;confirm?:string;token?:string};
   if(!cmd||typeof cmd.action!=='string')return reply({error:'ACTION'},400);
   if(!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
+  // The document-only projection must never supply Reset or an approval checkpoint.
+  if(edit&&!['save','submit','withdraw'].includes(cmd.action))return reply({error:'ACTION'},400);
   const all=cmd.id===null&&cmd.planId===undefined;
   if(cmd.action==='reset'&&!all&&(typeof cmd.planId!=='string'||!cmd.planId||cmd.id!==undefined))return reply({error:'SCOPE'},400);
   if(cmd.action==='reset'&&cmd.confirm===(all?'RESET all':'RESET round')&&typeof cmd.token==='string'){

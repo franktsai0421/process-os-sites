@@ -191,7 +191,7 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   await page.locator('#routine-view-close').click();
   if(language==='zh')await changeAndApprove('Synthetic unrelated note');
   await page.goto(main);await page.locator('[data-piece-record="source"]').click();
-  const history=page.locator('[data-piece-dialog]');assert(await history.locator('a[href*="/api/piece-calibration/photo"]').count()>0);
+  const history=page.locator('[data-piece-dialog][open]');await history.waitFor();assert(await history.locator('a[href*="/api/piece-calibration/photo"]').count()>0);
   const link=history.locator('a.cal-evidence').first(),photoBounds=await link.boundingBox();
   assert(photoBounds.width>=44&&photoBounds.height>=44);
   await link.focus();await page.keyboard.press('Enter');
@@ -242,7 +242,7 @@ test('existing routine approval tab opens calibration while ordinary FQC is disa
   await page.locator('#approval-tab-routine').click();
   const entry=page.locator('[data-review-module="3"]:visible');await entry.waitFor();assert.equal(await entry.count(),1);
   await entry.click();await page.locator('[data-open="'+doc+'"]').click();
-  assert(await page.locator('[data-act="approve"]').isVisible());
+  await page.locator('[data-act="approve"]').waitFor({state:'visible'});
   assert.equal((await f.state()).docs.find(d=>d.id===doc).status,'pending');
  }finally{await browser?.close();await f.close();}
 });
