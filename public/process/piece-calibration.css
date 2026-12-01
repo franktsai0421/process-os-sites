@@ -149,3 +149,12 @@
 .piece-cal .cal-saved-photo { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; }
 .piece-cal .cal-saved-photo label { display:inline-flex; align-items:center; min-height:44px; gap:.4rem; }
 .piece-cal .cal-saved-photo input[type=checkbox] { width:auto; }
+
+/* Reference images belong beside the identifier, outside selection labels. */
+.piece-cal .cal-item-identity,.piece-cal .cal-summary-identity{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;min-width:0;align-items:center}
+.piece-cal .cal-item-identity{flex:1 1 18rem}
+.piece-cal .cal-ref{display:inline-grid;place-items:center;vertical-align:middle;position:relative;overflow:hidden;width:56px;height:56px;box-sizing:border-box;border:1px solid #b5c6cc;border-radius:6px;background:#f4f7f8;color:#516672;text-decoration:none;font:20px/1 sans-serif}
+.piece-cal .cal-ref img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:white}
+.piece-cal .cal-ref img[hidden]{display:none}
+.piece-cal .cal-ref:focus-visible{outline:2px solid #17698a;outline-offset:2px}
+@media(max-width:600px){.piece-cal .cal-ref{width:48px;height:48px}.piece-cal .cal-item-identity{flex-basis:100%}.piece-cal .cal-item-identity .cal-pick-line{grid-template-columns:minmax(4.5rem,5.7rem) minmax(0,1fr);gap:6px}}

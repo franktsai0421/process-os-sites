@@ -147,10 +147,20 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   await page.goto(main);
   const today=(await f.state()).today;
   const piece=page.locator('[data-id="source"]');
-  await piece.check();await page.locator('[data-id="target"]').check();
+  const cardRef=piece.locator('xpath=ancestor::article[1]').locator('a[data-cal-ref]');
+  await piece.check();await cardRef.scrollIntoViewIfNeeded();const beforeY=await page.evaluate(()=>window.scrollY);
+  const originalSource=await cardRef.getAttribute('href');
+  assert.match(originalSource,/^\/api\/routine-equipment\/photo\?id=[a-f0-9]{64}$/);
+  const thumbBox=await cardRef.boundingBox();assert(thumbBox.width>=44&&thumbBox.width<=56);
+  await cardRef.click();const refDialog=page.locator('[data-photo-dialog][open]');
+  await refDialog.locator('img').waitFor();assert.equal(await refDialog.locator('h3').textContent(),language==='vi'?'Ảnh tham khảo thiết bị':'設備參考圖');
+  await page.keyboard.press('Escape');assert(await cardRef.evaluate(el=>el===document.activeElement));assert(await piece.isChecked());
+  assert(Math.abs(beforeY-await page.evaluate(()=>window.scrollY))<2);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.locator('[data-id="target"]').check();
   const created=await act('[data-create]','newPlan');
   const draftButtons=page.locator('.cal-draft-actions button');
-  await draftButtons.last().waitFor();
+  await draftButtons.last().waitFor();assert.equal(await page.locator('[data-doc] a[data-cal-ref]').count(),2);
   const bounds=await draftButtons.evaluateAll(buttons=>buttons.map(button=>button.getBoundingClientRect().toJSON()));
   assert.equal(bounds.length,3);
   if(width>640)assert(bounds.every(button=>Math.abs(button.top-bounds[0].top)<1));
@@ -160,6 +170,9 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   await calApprove(created.doc);
   const initial=(await f.state()).docs.find(d=>d.kind==='initial');assert.equal(initial.ids.length,2);
   await page.goto(main+'&calStage=initial');await page.locator('[data-open="'+initial.id+'"]').click();
+  const initialPanel=page.locator('[data-doc="'+initial.id+'"]');
+  await initialPanel.locator('fieldset[data-row]').first().waitFor();
+  assert.equal(await initialPanel.locator('a[data-cal-ref]').count(),2);
   for(const id of initial.ids){
    const row=page.locator('fieldset[data-row="'+id+'"]');
    await row.locator('[name=day]').fill('2026-09-17');await row.locator('[name=outcome]').selectOption('pass');
@@ -192,6 +205,7 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   if(language==='zh')await changeAndApprove('Synthetic unrelated note');
   await page.goto(main);await page.locator('[data-piece-record="source"]').click();
   const history=page.locator('[data-piece-dialog][open]');await history.waitFor();assert(await history.locator('a[href*="/api/piece-calibration/photo"]').count()>0);
+  assert.equal(await history.locator('[data-step=initial] a[data-cal-ref]').getAttribute('href'),originalSource);
   const link=history.locator('a.cal-evidence').first(),photoBounds=await link.boundingBox();
   assert(photoBounds.width>=44&&photoBounds.height>=44);
   await link.focus();await page.keyboard.press('Enter');
