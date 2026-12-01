@@ -1707,8 +1707,20 @@ test('fixture removal scans distinct and repeated FQC history through final appr
     // An inspection reference prevents an ordinary deletion independently of
     // the TEST diagnostic. That binding cannot override the normal rule.
     const original = await (await bucket.get(root.__processRecords.values.qualityMasterControl.key)).json();
-    original.libraries.fqc.versions.push({...active,id:'protected-historical-reference',status:'superseded',
-      snapshot:{__immutableBody:await ref({items:[{id:'historical-item',equipmentId:piece}]})}});
+    const currentFqc = original.libraries.fqc;
+    const effectiveFqc = currentFqc.versions.find(
+      (v) => v.id === currentFqc.activeVersionId && v.status === 'approved',
+    );
+    assert(effectiveFqc);
+    effectiveFqc.snapshot = {
+      __immutableBody: await ref({
+        ...source,
+        items: [
+          ...source.items,
+          { ...template, id: 'active-inspection-reference', equipmentId: piece, equipmentSnapshot: null },
+        ],
+      }),
+    };
     await install(await ref(original));
     const beforeDenied = await state();
     const working = (await read()).workflow;

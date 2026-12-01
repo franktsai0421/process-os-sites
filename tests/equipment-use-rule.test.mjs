@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { setup } from './piece-calibration-native-fixture.mjs';
+import { recoverResetCheckpoint } from '../lib/piece-calibration-checkpoint.mjs';
 
 const api = '/api/routine-equipment/workflow?caseMetadata=1';
 void test('ordinary approved equipment removal checks structured standards, records and competing approvals', async () => {
@@ -98,7 +99,15 @@ void test('ordinary approved equipment removal checks structured standards, reco
     });
     const used = await variant({ equipmentId: id });
     await install({ qualityMasterControl: used });
-    await expectProbe('FQC');
+    await expectProbe(null); // superseded standard alone
+    const historicalId='check-old', standardVersion='past-only';
+    const relevantJob={id:'live-job',completion:null,source:{id:historicalId,versionId:standardVersion}};
+    const routineRoot={schemaVersion:1,jobs:[relevantJob],cases:[],documents:[]};
+    await install({routineFqcControl:await put(routineRoot)});
+    await expectProbe('ROUTINE_FQC');
+    await install({routineFqcControl:await put({...routineRoot,jobs:[{...relevantJob,completion:{kind:'pass'},source:{...relevantJob.source,versionId:'unavailable-archival-version'}}]})});
+    await expectProbe(null);
+    await install({routineFqcControl:null});
     await install({ qualityMasterControl: harmless });
     await expectProbe(null);
     for (const [key, reason] of [
@@ -119,6 +128,9 @@ void test('ordinary approved equipment removal checks structured standards, reco
         },
       });
       await install({ [key]: await put(snap) });
+      await expectProbe(null);
+      family.versions.at(-1).status='pending';
+      await install({[key]:await put(snap)});
       await expectProbe(reason);
       await install({ [key]: manifest[key] });
     }
@@ -127,7 +139,7 @@ void test('ordinary approved equipment removal checks structured standards, reco
     const flow = (v, prior) => ({
       schemaVersion: 3,
       working: v,
-      active: { content: v },
+      active: { id: 'closed', content: v },
       saved: null,
       saves: [],
       cases: [{ status: 'approved', content: v, before: prior }],
@@ -162,11 +174,15 @@ void test('ordinary approved equipment removal checks structured standards, reco
     };
     const routineUsed = await routine(false, 'report');
     await install({ routineFqcControl: routineUsed });
-    await expectProbe('ROUTINE_FQC');
+    await expectProbe(null);
     await install({
       routineFqcControl: null,
       routineIqcControl: await routine(true, 'plan'),
     });
+    await expectProbe(null);
+    const draftIqc=await get(await routine(true,'plan'));
+    draftIqc.documents[0].flow.active.id=null;
+    await install({routineIqcControl:await put(draftIqc)});
     await expectProbe('ROUTINE_IQC');
     await install({ routineIqcControl: null });
     const page = {
@@ -185,6 +201,7 @@ void test('ordinary approved equipment removal checks structured standards, reco
         pageDraftLayout: 'page-v1',
         page: {
           baseline: { content: { documents: [] } },
+          documentState:{},
           workflow: flow(
             { documents: [] },
             { __immutableBody: await put(page) },
@@ -192,7 +209,7 @@ void test('ordinary approved equipment removal checks structured standards, reco
         },
       }),
     });
-    await expectProbe('ROUTINE_FQC');
+    await expectProbe(null);
     await install({
       routineFqcControl: await put({
         ...empty,
@@ -234,13 +251,16 @@ void test('ordinary approved equipment removal checks structured standards, reco
     const brokenRoot = await get(broken),
       brokenBody =
         brokenRoot.libraries.fqc.versions.at(-1).snapshot.__immutableBody;
-    await install({ qualityMasterControl: broken });
+    brokenRoot.libraries.fqc.versions.at(-1).status='draft';
+    await install({ qualityMasterControl: await put(brokenRoot) });
     await bucket.put(brokenBody.key, '{"items":[]}');
     await unavailable('qualityMasterControl', 'body', 'digest-mismatch');
     await bucket.delete(brokenBody.key);
     await unavailable('qualityMasterControl', 'body', 'missing-object');
+    brokenRoot.libraries.fqc.versions.at(-1).status='superseded';
+    await install({qualityMasterControl:await put(brokenRoot)});
+    await expectProbe(null); // no live document pins the missing archival body
     await install({ qualityMasterControl: harmless });
-    const unusedBaseline = await state();
     await f.send('operator', { action: 'newPlan', ids: [id] });
     await expectProbe('CALIBRATION');
     const preview = await f.send('frank', { action: 'resetPreview', id: null });
@@ -257,24 +277,12 @@ void test('ordinary approved equipment removal checks structured standards, reco
         .pieceCalibrationLedger,
     );
     assert.deepEqual(ledger.plans, []);
-    await expectProbe('CALIBRATION_RESET');
-    const archive =
-      'piece-calibration/recovery/v1/' +
-      ledger.audit.at(-1).checkpoint +
-      '.json';
-    await bucket.delete(archive);
-    await unavailable(
-      'pieceCalibrationLedger',
-      'checkpoint',
-      'unverified-checkpoint',
-    );
-    // The following approval uses the isolated original never-used scenario.
-    await f.db
-      .prepare(
-        'UPDATE shared_state SET revision=revision+1,"values"=? WHERE id=1 AND revision=?',
-      )
-      .bind(unusedBaseline.values, postReset.revision)
-      .run();
+    await expectProbe(null);
+    const archive='piece-calibration/recovery/v1/'+ledger.audit.at(-1).checkpoint+'.json';
+    const archiveBytes=await (await bucket.get(archive)).text();
+    assert(archiveBytes);
+    // Keep real Reset history in place through the ordinary removal approval.
+    assert.equal(await (await bucket.get(archive)).text(),archiveBytes);
     const read = async () => (await f.json(api, 'frank')).control;
     let sequence = 0;
     const post = (body, who = 'frank') =>
@@ -314,7 +322,8 @@ void test('ordinary approved equipment removal checks structured standards, reco
       });
     assert.equal((await post(removal, 'viewer')).status, 403);
     await send(removal);
-    await install({ routineFqcControl: routineUsed });
+    const liveRoutineUsed=await put({...empty,jobs:[{id:'competing-job',completion:null,source:{standardSnapshot:{equipmentId:id}}}]});
+    await install({ routineFqcControl: liveRoutineUsed });
     assert.equal(
       (await send(await cmd('save'), 422)).error,
       'EQUIPMENT_USED_ROUTINE_FQC',
@@ -324,13 +333,15 @@ void test('ordinary approved equipment removal checks structured standards, reco
       saved = (await send(save)).receipt;
     assert.equal((await send(save)).receipt.savedId, saved.savedId);
     const submit = { reason: 'Remove unused piece', savedId: saved.savedId };
-    await install({ qualityMasterControl: used });
+    const pendingStandard=await get(used);
+    pendingStandard.libraries.fqc.versions.at(-1).status='draft';
+    await install({ qualityMasterControl: await put(pendingStandard) });
     await send(await cmd('submit', submit), 422);
     await install({ qualityMasterControl: harmless });
     const review = (await send(await cmd('submit', submit))).receipt;
     const approve = { caseId: review.caseId, selfReviewConfirmed: true };
     const competitor = JSON.parse((await state()).values);
-    competitor.__processRecords.values.routineFqcControl = routineUsed;
+    competitor.__processRecords.values.routineFqcControl = liveRoutineUsed;
     await f.db
       .prepare('CREATE TABLE reference_competitor(payload TEXT, fired INTEGER)')
       .run();
@@ -352,6 +363,7 @@ void test('ordinary approved equipment removal checks structured standards, reco
     );
     await install({ routineFqcControl: null });
     await send(await cmd('approve', approve));
+    assert.equal(await (await bucket.get(archive)).text(),archiveBytes);
     const fresh = await read();
     assert(!fresh.workflow.active.content.equipment.some((e) => e.id === id));
     const history = (
@@ -365,6 +377,15 @@ void test('ordinary approved equipment removal checks structured standards, reco
       imported,
     );
     assert.equal(fresh.catalogRemovals[id], review.caseId);
+    const removedState=await state();
+    const decoded=await f.load('lib/state-records.ts').decodeRecordValues(bucket,JSON.parse(removedState.values));
+    await assert.rejects(recoverResetCheckpoint({
+      bucket,id:ledger.audit.at(-1).checkpoint,
+      ledger:JSON.parse(decoded.values.pieceCalibrationLedger),
+      master:JSON.parse(decoded.values.routineEquipmentControl),
+    }),/RESET_CHECKPOINT_UNVERIFIED/);
+    assert.deepEqual(await state(),removedState);
+    assert.equal(await (await bucket.get(archive)).text(),archiveBytes);
     const finalMaster = await get(
       JSON.parse((await state()).values).__processRecords.values
         .routineEquipmentControl,
