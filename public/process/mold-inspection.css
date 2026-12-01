@@ -40,3 +40,20 @@
 @media(max-width:850px){.mold-inspection .mold-master>summary{grid-template-columns:minmax(0,1fr) auto}.mold-inspection .mold-master-facts{grid-column:1/-1;grid-row:2}}
 @media(max-width:620px){.mold-inspection .mold-master>summary{grid-template-columns:minmax(0,1fr);gap:.35rem;padding:.65rem}.mold-inspection .mold-master-facts{grid-column:1;grid-row:auto}.mold-inspection .mold-master-status{justify-content:flex-start}.mold-inspection .mold-master-pieces{padding:.45rem}.mold-inspection article.mold-piece{padding:.45rem}.mold-inspection .mold-piece .cal-status{margin-inline-start:0}}
 @media(max-width:620px){.mold-inspection .mold-master-expand{margin-inline-start:auto}}
+
+/* One reference image per master card with a separate enlarge hit target. */
+.mold-inspection .mold-master-shell{position:relative;min-width:0}
+.mold-inspection .mold-master-shell>.mold-reference{position:absolute;inset-block-start:.65rem;inset-inline-start:.65rem;z-index:1;margin:0}
+.mold-inspection .mold-master-shell>.mold-master>summary{padding-inline-start:5.15rem;min-height:78px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+.mold-inspection .mold-master-heading strong{overflow-wrap:anywhere}
+.mold-inspection .mold-reference{display:inline-flex;align-items:center;gap:.45rem;margin:.25rem .4rem .25rem 0;vertical-align:middle}
+.mold-inspection .mold-reference-link,.mold-inspection .mold-reference-empty{display:grid;place-items:center;position:relative;flex:none;box-sizing:border-box;width:56px;height:56px;border:1px solid #b6cbd7;border-radius:8px;background:#eff6fa;color:#42667b;text-decoration:none}
+.mold-inspection .mold-reference-link img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:inherit;background:#eff6fa}
+.mold-inspection .mold-reference-link:not(:has(img.mold-image-ready)) img{opacity:0}
+.mold-inspection .mold-reference-link:focus-visible{outline:2px solid #175e87;outline-offset:2px}
+.mold-inspection .cal-status[data-tone=retired],.mold-inspection .cal-status[data-tone=failed]{color:#982426;background:#fce9e9}
+@media(max-width:850px){.mold-inspection .mold-master-shell>.mold-master>summary{grid-template-columns:minmax(0,1fr) auto}}
+@media(max-width:620px){.mold-inspection .mold-master-shell>.mold-master>summary{grid-template-columns:minmax(0,1fr)}}
+.mold-inspection .mold-summary-identity{display:flex;align-items:center;gap:.45rem;min-width:0}
+.mold-inspection .mold-summary-identity strong{min-width:0;overflow-wrap:anywhere}
+.mold-inspection .mold-summary-identity .mold-reference{flex:none}
