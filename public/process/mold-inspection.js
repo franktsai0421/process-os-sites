@@ -514,14 +514,17 @@ function addReadPieces(data){
  indexPieceLabels(pieceIndex.values());
 }
 async function sync({verify=null}={}){
- const seq=++gen,next=assertRead(await api(null));
+ const seq=++gen,focus=!context.review&&verify;
+ const next=assertRead(await api(null,focus?{focus}:{}));
  if(!Array.isArray(next.items)||!Array.isArray(next.archive)||!Array.isArray(next.docs)||!Array.isArray(next.actions))throw Error('INVALID_RESPONSE');
  const id=verify||[...uncertain.keys()][0]||(next.docs.some(d=>d.id===chosen)?chosen:null);
- const scoped=id?await scopedRead({document:id},next.revision):null;
+ // An older server will simply omit focus: retain independently verified scoped readback.
+ const bundled=focus&&id===focus&&Object.hasOwn(next,'focus');
+ const scoped=bundled?next.focus:id?await scopedRead({document:id},next.revision):null;
  if(seq!==gen||!context.current())return;
  const detail=id?checkDocument(scoped,id):null;
- needsRead=false;state=next;detailDoc=detail?.id===chosen?detail:null;detailContext=detailDoc?scoped.docs||[]:[];
- pieceIndex=new Map();addReadPieces(next);if(scoped)addReadPieces(scoped);
+ needsRead=false;state=next;detailDoc=detail?.id===chosen?detail:null;detailContext=detailDoc?(bundled?[...(scoped.docs||[]),detail]:scoped.docs||[]):[];
+ pieceIndex=new Map();addReadPieces(next);if(scoped&&!bundled)addReadPieces(scoped);
  for(const id of selected)if(!state.items.some(r=>r.id===id&&r.selectable))selected.delete(id);
  if(context.review||state.actions.includes('approve')||state.actions.includes('return'))context.recordCount?.(next.revision,pendingCount());
  get('[data-count]').textContent=context.review?n('review')+' · '+pendingCount():t('設備主檔已核准單件','Thiết bị theo danh mục đã duyệt')+' · '+state.items.length;

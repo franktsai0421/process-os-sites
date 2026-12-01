@@ -4,6 +4,7 @@ import {prepareMoldInspectionRecords} from '@/lib/state-records';
 import {boundedJson} from '@/lib/site-security.mjs';
 import {moldInspectionAvailable,moldInspectionResetAvailable} from '@/lib/mold-inspection-access';
 import {activeMolds,moldTransition,moldResetIntent,moldLedgerKey,moldPhotoPrefix,readLedger} from '@/lib/mold-inspection.mjs';
+import {allMoldEvidencePresent} from '@/lib/mold-evidence.mjs';
 import {moldDocSelection,moldMasterProjection,moldPendingCount,moldReadProjection} from '@/lib/mold-inspection-projection.mjs';
 import {resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
 import {vietnamToday} from '@/lib/routine-equipment';
@@ -25,8 +26,10 @@ async function handle(request:Request,write:boolean){
  if(write&&!sameOrigin(request))return reply({error:'ORIGIN'},403);
  try{
   const query=new URL(request.url).searchParams;
-  const view=query.get('view')||'list',toolId=query.get('toolId'),piece=query.get('piece'),document=query.get('document');
+  const view=query.get('view')||'list',toolId=query.get('toolId'),piece=query.get('piece'),document=query.get('document'),focus=query.get('focus');
   const count=!write&&query.get('pending-count')==='1';
+  // Only a routine list reader can bundle its existing document scope; no extra access for reviewers.
+  if(focus!==null&&(!selector(focus)||view!=='list'||write||piece!==null||document!==null||toolId!==null||count))return reply({error:'SCOPE'},400);
   if(!['list','review','tooling'].includes(view)||![toolId,piece,document].every(selector)||piece&&document||toolId&&view!=='tooling'||view==='tooling'&&(piece||document)||view==='review'&&piece)return reply({error:'SCOPE'},400);
   if(write&&(view!=='list'||toolId||piece||document||count))return reply({error:'SCOPE'},400);
   const row=await readSharedStateRow();
@@ -66,7 +69,7 @@ async function handle(request:Request,write:boolean){
   const raw=masterState.values[masterKey],control=JSON.parse(raw||'{"schemaVersion":1,"activeVersionId":null,"versions":[]}');
   const master=activeMolds(control);
   if(!cmd){
-   const projection=moldReadProjection(ledger,master,today,{view,toolId,piece,document});
+   const projection=moldReadProjection(ledger,master,today,{view,toolId,piece,document,focus});
    if(!await phase.current())return reply({error:'FORBIDDEN'},403);
    if(!projection)return reply({error:'DOCUMENT'},404);
    const actions=Object.keys(rights).filter(action=>allowed(action)&&
@@ -90,9 +93,8 @@ async function handle(request:Request,write:boolean){
    const target=next.docs.find((d:DocRef)=>d.id===cmd!.doc);
    if(cmd.action==='newPlan'||cmd.action==='branch')doc=next.docs.at(-1)?.id;
    if(target&&['save','submit','approve'].includes(cmd.action)){
-    for(const id of new Set<string>(target.rows.flatMap((r:{photos:string[]})=>r.photos)))
-     if(ledger.revokedPhotos?.includes(id)||!await env.STATE_ARCHIVE.head(moldPhotoPrefix+id))
-      return reply({error:'PHOTO_MISSING'},422);
+    if(!await allMoldEvidencePresent(target.rows,ledger.revokedPhotos,(id:string)=>env.STATE_ARCHIVE.head(moldPhotoPrefix+id)))
+     return reply({error:'PHOTO_MISSING'},422);
    }
   }
   if(!owned)return reply({error:'SCOPED_STORAGE_UNAVAILABLE'},503);

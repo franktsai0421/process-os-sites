@@ -64,6 +64,12 @@ async function setup(browser,{lang='zh-TW',width=1280}={}){
   const review=q.get('view')==='review';
   const base={today,identityId:actor,revision:revision+Number(skew&&q.has('document')),items:catalog,archive:[],pendingCount,photoUploadAllowed:!review,actions:review?['approve','return']:['newPlan','save','submit','withdraw','discard','branch','reset']};
   const compact=d=>{const {rows,...rest}=d;return {...rest,photoCount:rows.flatMap(row=>row.photos).length};};
+  if(q.has('focus')){
+   assert.equal(review,false);
+   const selected=docs.find(d=>d.id===q.get('focus'));assert.ok(selected);
+   const parents=docs.filter(d=>d.kind==='plan'&&d.plan===selected.plan&&d.id!==selected.id).map(compact);
+   return route.fulfill({json:{...base,docs:docs.filter(d=>['draft','pending'].includes(d.status)).map(compact),focus:{document:selected,docs:parents}}});
+  }
   if(q.has('document')){
    const selected=docs.find(d=>d.id===q.get('document'));assert.ok(selected);
    return route.fulfill({json:{...base,document:selected,items:catalog.filter(p=>selected.ids.includes(p.id)),docs:[...docs.filter(d=>d.kind==='plan'&&d.plan===selected.plan&&d.id!==selected.id).map(compact),selected]}});
@@ -152,6 +158,9 @@ test('scoped native browser controls create, save, submit, explicitly review and
   assert.equal(await app.locator('[data-doc] input[type=file]').count(),0);
   await app.locator('[data-act=save]').click();await app.locator('[data-act=submit]:enabled').waitFor();
   await app.locator('[data-act=submit]').click();await app.locator('[data-doc=new] h3').getByText(/待核准/).waitFor();
+  // Three ordinary mutations each require exactly one authorized verification GET, not list + detail.
+  assert.equal(calls.filter(u=>u==='/api/mold-inspection?view=list&focus=new').length,3);
+  assert.equal(calls.filter(u=>u==='/api/mold-inspection?view=list&document=new').length,0);
   await open({review:true});await app.locator('[data-open=new]').click();await app.locator('[data-act=approve]').click();
   assert.equal(writes.some(op=>op.action==='approve'),false);
   await app.locator('[data-confirm-approve]').click();
