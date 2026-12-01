@@ -1403,6 +1403,7 @@
         const index=action.slice('module:'.length);
         if(index==='1')return;
         if(index==='3'){switchModule(workspace,'calibration');return;}
+        if(index==='2'&&moldEnabled(workspace.review)){switchModule(workspace,'mold');return;}
         const pair=workspace;
         const ready=switchModule(pair,'fqc');
         if(index!=='0')void Promise.resolve(ready).then(()=>{
@@ -1499,6 +1500,10 @@
   }
   const html=()=>'<section class="ri-app rf-app" data-i18n-skip="true"></section>';
   const calibrationEnabled=()=>window.ProcessSync?.features?.pieceCalibration===true&&window.hasPermission?.('routine.view')&&window.hasPermission?.('equipment.view');
+  const moldEnabled=(review=false)=>window.ProcessSync?.features?.moldInspection===true&&
+    window.hasPermission?.('routine.view')&&window.hasPermission?.('tooling.view')&&
+    (!review||window.hasPermission?.('approval.view'))&&typeof window.MoldInspection?.mount==='function';
+  const moldModuleSwitch='[data-module="2"],[data-review-module="2"]';
   const fqcModuleSwitch='[data-module="1"],[data-review-module="1"]';
   let fqcReceiptView;
   // This workspace only adapts the visible receipt feedback. FQC owns the actual
@@ -1513,12 +1518,12 @@
       const wholePage=root.hasAttribute?.('data-routine-page');
       const canSwitch=!wholePage||window.hasPermission?.('iqc.view');
       // Calibration can operate independently when the legacy FQC view is unavailable.
-      const panel=wholePage?root.querySelector('[data-routine-page-panel]'):calibrationEnabled()?root:null;
+      const review=root.id==='review-routine-fqc';
+      const panel=wholePage?root.querySelector('[data-routine-page-panel]'):(calibrationEnabled()||moldEnabled(review))?root:null;
       if(panel){
         let fallback=panel.querySelector('nav[data-routine-iqc-fallback]');
-        const review=root.id==='review-routine-fqc';
         const attr=review?'data-review-module':'data-module';
-        for(const [id,allowed,label] of [['1',wholePage&&canSwitch,'IQC'],['3',calibrationEnabled(),t('檢具與測試設備校準','Hiệu chuẩn thiết bị')]]){
+        for(const [id,allowed,label] of [['1',wholePage&&canSwitch,'IQC'],['2',moldEnabled(review),t('模具檢查','Kiểm tra khuôn')],['3',calibrationEnabled(),t('檢具與測試設備校準','Hiệu chuẩn thiết bị')]]){
           const selector='['+attr+'="'+id+'"]';
           const native=Array.from(panel.querySelectorAll(selector)).some(button=>!fallback?.contains(button));
           const owned=fallback?.querySelector(selector);
@@ -1563,24 +1568,32 @@
     fqcReceiptView=state;
     update();
   }
-  const pairHtml = fqc => `<div class="ri-workspaces" data-ri-workspaces>
+  const pairHtml = (fqc,review) => `<div class="ri-workspaces" data-ri-workspaces>
     <div data-ri-fqc hidden inert>${fqc}</div>
-    <div data-ri-iqc hidden inert>${html()}</div><div data-ri-calibration hidden inert></div></div>`;
+    <div data-ri-iqc hidden inert>${html()}</div><div data-ri-calibration hidden inert></div>${moldEnabled(review)?'<div data-ri-mold hidden inert></div>':''}</div>`;
   const visible = (panel, show) => {panel.hidden=!show;panel.inert=!show;};
   const mountedCurrent = pair => !!pair&&pair===workspace&&pair.root.isConnected&&sameOwner(pair.owner);
   function switchModule(pair, name, moveFocus=true) {
     if(!mountedCurrent(pair)||view?.adminDialog||pair.calibrationPage?.busy())return;
     if(name==='calibration'&&!calibrationEnabled())name='fqc';
+    if(name==='mold'&&(!pair.mold||!moldEnabled(pair.review)))name='fqc';
     if(pair.active===name)return pair.ready[name];
-    if(pair.active)pair.scroll[pair.active]=window.scrollY;
+    const previous=pair.active;
+    if(previous==='mold'&&pair.moldPage?.canSwitch()===false)return;
+    if(previous)pair.scroll[previous]=window.scrollY;
     pair.active=name;
     visible(pair.fqc,name==='fqc');
     visible(pair.iqc,name==='iqc');
     if(pair.calibration)visible(pair.calibration,name==='calibration');
+    if(pair.mold)visible(pair.mold,name==='mold');
     if(moveFocus){
       const url=new URL(location.href);
       if(name!=='fqc'){url.searchParams.set('rfModule',name);if(name==='calibration'){url.searchParams.delete('riDocument');if(pair.calibrationPage)url.searchParams.set('calStage',pair.calibrationPage.stage());}}
       if(name!=='calibration')url.searchParams.delete('calStage');
+      if(name==='mold'){
+        for(const key of ['riDocument','rfDocument','rfCase'])url.searchParams.delete(key);
+        if(pair.moldPage)url.searchParams.set('moldStage',pair.moldPage.stage());
+      }else if(previous==='mold')url.searchParams.delete('moldStage');
       if(name==='fqc'){url.searchParams.delete('rfModule');url.searchParams.delete('riDocument');}
       if(!window.ProcessDeliveryNavigation?.replaceDisplayURL?.(url))history.replaceState(history.state,'',url);
     }
@@ -1588,21 +1601,35 @@
       if(name==='fqc'){
         pair.ready.fqc=Promise.resolve(pair.mountFqc(pair.fqc));
         watchFqcReceipt(pair.fqc);
+      }else if(name==='mold'){
+        pair.moldPage=window.MoldInspection.mount(pair.mold,{
+          moduleNav:()=>moduleNavigation(2),review:pair.review,
+          identityId:()=>pair.owner.actor,
+          recordCount:(rev,count)=>approvalBadge.recordMold(pair.owner,rev,count),
+          current:()=>mountedCurrent(pair)&&pair.active==='mold'&&moldEnabled(pair.review),
+          switchTo:index=>{
+            if(index==='0')switchModule(pair,'fqc');
+            if(index==='1')switchModule(pair,'iqc');
+            if(index==='3')switchModule(pair,'calibration');
+          },
+        });
+        pair.ready.mold=pair.moldPage.ready;
       }else if(name==='calibration'){
         pair.calibrationPage=window.PieceCalibration.mount(pair.calibration,{
           moduleNav:()=>moduleNavigation(3),review:pair.review,recordCount:(rev,n)=>approvalBadge.recordCalibration(pair.owner,rev,n),current:()=>mountedCurrent(pair),
           switchTo:index=>{
             if(index==='3')return;
             if(index==='1'){switchModule(pair,'iqc');return;}
+            if(index==='2'&&moldEnabled(pair.review)){switchModule(pair,'mold');return;}
             const ready=switchModule(pair,'fqc');
             if(index==='2')Promise.resolve(ready).then(()=>pair.fqc.querySelector(pair.review?'[data-review-module="2"]':'[data-module="2"]')?.click());
           }});
         pair.ready.calibration=pair.calibrationPage.ready;
       }else pair.ready.iqc=Promise.resolve(mount(pair.iqc,pair.review));
-    }
+    }else if(name==='mold')pair.ready.mold=pair.moldPage.resume();
     if(moveFocus){
       window.scrollTo(0,pair.scroll[name]||0);
-      const focus=name==='calibration'?'[aria-current="page"]':name==='iqc'?'[data-ri-action="module:0"]':fqcModuleSwitch;
+      const focus=['calibration','mold'].includes(name)?'[aria-current="page"]':name==='iqc'?'[data-ri-action="module:0"]':fqcModuleSwitch;
       pair[name].querySelector(focus)?.focus({preventScroll:true});
     }
     return pair.ready[name];
@@ -1614,17 +1641,19 @@
       if(root!==workspace.root)root.replaceWith(workspace.root);
       return workspace.ready[workspace.active];
     }
+    workspace?.moldPage?.dispose();
     fqcReceiptView?.observer.disconnect();
     fqcReceiptView=null;view?.adminDialog?.close();view?.flowObserver?.disconnect();view=null;
     workspace={root,review,mountFqc,owner:owner(),active:null,ready:{},scroll:{},
-      fqc:root.querySelector('[data-ri-fqc]'),iqc:root.querySelector('[data-ri-iqc]'),calibration:root.querySelector('[data-ri-calibration]')};
-    return switchModule(workspace,new URL(location.href).searchParams.get('rfModule')==='calibration'?'calibration':selected()?'iqc':'fqc',false);
+      fqc:root.querySelector('[data-ri-fqc]'),iqc:root.querySelector('[data-ri-iqc]'),calibration:root.querySelector('[data-ri-calibration]'),mold:root.querySelector('[data-ri-mold]')};
+    const requested=new URL(location.href).searchParams.get('rfModule');
+    return switchModule(workspace,['mold','calibration'].includes(requested)?requested:selected()?'iqc':'fqc',false);
   }
   const iqcCanLeave = () => !view||!current(view)||!view.busy&&!view.pending&&!view.adminDialog&&!edited(view);
   function approvalCounts(original) {
-    let iqc=null,fqc=null,badge=null,observer=null,read=null,cal=null,calRead=null;
+    let iqc=null,fqc=null,badge=null,observer=null,read=null,cal=null,calRead=null,mold=null,moldRead=null;
     const count=(value)=>value&&sameOwner(value.pin)?value.count:0;
-    const total=()=>(fqc&&sameOwner(fqc.pin)?fqc.count:original.pendingCount?.()||0)+count(iqc)+count(cal);
+    const total=()=>(fqc&&sameOwner(fqc.pin)?fqc.count:original.pendingCount?.()||0)+count(iqc)+count(cal)+(moldEnabled(true)?count(mold):0);
     function paint() {
       const next=document.querySelector?.('#approval-tab-routine .approval-tab-count');
       if(next!==badge){
@@ -1700,20 +1729,40 @@
         await next.promise;
       }finally{if(calRead===next)calRead=null;}
     }
-    return {paint,recordIqc,recordCalibration,refreshCalibration,refresh,total,reset(){observer?.disconnect();iqc=fqc=badge=observer=read=cal=calRead=null;}};
+    function recordMold(pin,revision,value){
+      if(!moldEnabled(true)||!sameOwner(pin)||!Number.isSafeInteger(revision)||!Number.isSafeInteger(value)||value<0)return;
+      if(mold&&sameOwner(mold.pin)&&mold.revision>revision)return;
+      mold={pin,revision,count:value};paint();
+    }
+    async function refreshMold(){
+      if(!moldEnabled(true)){mold=moldRead=null;paint();return;}
+      const pin=owner();if(!pin.actor)return;
+      if(moldRead&&sameOwner(moldRead.pin))return moldRead.promise;
+      const request={pin};moldRead=request;
+      try{
+        request.promise=fetch('/api/mold-inspection?pending-count=1',{cache:'no-store'}).then(async response=>{
+          if(moldRead!==request||!sameOwner(pin))return;
+          if(!response.ok){if([401,403,404].includes(response.status)){mold=null;paint();}return;}
+          const result=await response.json();
+          if(moldRead===request&&result.identityId===pin.actor)recordMold(pin,result.revision,result.pendingCount);
+        });
+        await request.promise;
+      }finally{if(moldRead===request)moldRead=null;}
+    }
+    return {paint,recordIqc,recordCalibration,recordMold,refreshCalibration,refreshMold,refresh,total,reset(){observer?.disconnect();iqc=fqc=badge=observer=read=cal=calRead=mold=moldRead=null;}};
   }
   function attach(original) {
     approvalBadge=approvalCounts(original);
     async function refreshPending({ fqc = true, iqc = true } = {}) {
       const pin = owner();
-      const calibration=approvalBadge.refreshCalibration().catch(()=>{});
+      const calibration=approvalBadge.refreshCalibration().catch(()=>{}),mold=approvalBadge.refreshMold().catch(()=>{});
       try {
         const enabled = await original.approvalPendingAvailability();
         if (!sameOwner(pin)) return;
         await Promise.all([
           fqc && original.refreshPending(enabled.fqc),
           iqc && approvalBadge.refresh(enabled.iqc),
-          calibration,
+          calibration,mold,
         ]);
       } catch (error) {
         if (sameOwner(pin) && error.message !== 'DELIVERY_SUPERSEDED')
@@ -1723,10 +1772,12 @@
     // Initial shell renders can precede establishment of the actor/delivery identity.
     // Re-read the numeric badge only after the approval destination is ready.
     window.addEventListener('process-destination-ready',()=>{
-      if(document.querySelector('#approval-tab-routine')&&window.hasPermission?.('routine.view'))
+      if(document.querySelector('#approval-tab-routine')&&window.hasPermission?.('routine.view')){
         void approvalBadge.refreshCalibration().catch(()=>{});
+        if(moldEnabled(true))void approvalBadge.refreshMold().catch(()=>{});
+      }
     });
-    const wrapped={...original,html:()=>pairHtml(original.html()),reviewHTML:()=>pairHtml(original.reviewHTML()),
+    const wrapped={...original,html:()=>pairHtml(original.html(),false),reviewHTML:()=>pairHtml(original.reviewHTML(),true),
       mount:(container,history)=>mountPair(container,false,area=>original.mount(area,history)),
       bindReview:container=>{
         approvalBadge.paint();
@@ -1734,13 +1785,13 @@
         if(selected())void refreshPending({ iqc: false });else void refreshPending({ fqc: false });
         return mounted;
       },
-      opensRoutineApproval:()=>mountedCurrent(workspace)&&workspace.active==='iqc'&&!workspace.review,
+      opensRoutineApproval:()=>mountedCurrent(workspace)&&['iqc','mold'].includes(workspace.active)&&!workspace.review,
       pendingCount:()=>approvalBadge.total(),
       refreshPending,
       navigation:{
         get departure(){return workspace?.ready.fqc&&iqcCanLeave()?original.navigation.departure:null;},
-        canLeave:()=>workspace?.calibrationPage?.canLeave()!==false&&iqcCanLeave()&&(!workspace?.ready.fqc||original.navigation.canLeave()),
-        reset(){approvalBadge.reset();view?.adminDialog?.close();view?.flowObserver?.disconnect();view=null;workspace=null;fqcReceiptView?.observer.disconnect();fqcReceiptView=null;original.navigation.reset();},
+        canLeave:()=>workspace?.calibrationPage?.canLeave()!==false&&workspace?.moldPage?.canLeave()!==false&&iqcCanLeave()&&(!workspace?.ready.fqc||original.navigation.canLeave()),
+        reset(){approvalBadge.reset();workspace?.moldPage?.dispose();view?.adminDialog?.close();view?.flowObserver?.disconnect();view=null;workspace=null;fqcReceiptView?.observer.disconnect();fqcReceiptView=null;original.navigation.reset();},
         error:()=>workspace?.active==='fqc'?original.navigation.error():null,
       },
     };
@@ -1748,9 +1799,11 @@
       if(!(event.target instanceof Element))return;
       const retry=event.target.closest('[data-action="retry"]');
       if(retry&&!retry.disabled&&fqcReceiptView?.root.contains(retry))fqcReceiptView.checking=true;
-      const entry=event.target.closest(fqcModuleSwitch+',[data-module="3"],[data-review-module="3"]');
+      const moldSwitch=moldEnabled(workspace?.review)?','+moldModuleSwitch:'';
+      const entry=event.target.closest(fqcModuleSwitch+',[data-module="3"],[data-review-module="3"]'+moldSwitch);
       if(!entry||entry.disabled||!fqcReceiptView?.root.contains(entry))return;
       event.preventDefault();event.stopImmediatePropagation();
+      if(entry.matches(moldModuleSwitch)){switchModule(workspace,'mold');return;}
       const iqc=entry.matches(fqcModuleSwitch);
       if(iqc&&fqcReceiptView.root.hasAttribute?.('data-routine-page')&&!window.hasPermission?.('iqc.view'))return;
       if(!iqc&&!calibrationEnabled())return;
@@ -1764,6 +1817,6 @@
   else Object.defineProperty(window,'RoutineFQCUI',{configurable:true,set(original){
     Object.defineProperty(window,'RoutineFQCUI',{configurable:true,writable:true,enumerable:true,value:attach(original)});
   }});
-  window.addEventListener('click',event=>{if(event.target?.closest?.('.language-switch'))workspace?.calibrationPage?.captureLanguage();},true);
-  window.addEventListener('process-language-change',()=>{if(view&&current(view))render(view);workspace?.calibrationPage?.languageChanged();});
+  window.addEventListener('click',event=>{if(event.target?.closest?.('.language-switch'))(workspace?.active==='mold'?workspace.moldPage:workspace?.calibrationPage)?.captureLanguage();},true);
+  window.addEventListener('process-language-change',()=>{if(view&&current(view))render(view);workspace?.calibrationPage?.languageChanged();workspace?.moldPage?.languageChanged();});
 })();

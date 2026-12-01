@@ -85,6 +85,12 @@
   }
   function routeURL(target){const url=policy.destinationURL(committedURL,target);
    url.searchParams.delete('riDocument');
+   // Mold selection is display intent within routine work/review only, not authorization.
+   const moldDestination=target.system==='quality'&&(target.view==='quality-inspections'||target.view==='approval'&&target.approvalTab==='routine');
+   if(!moldDestination){
+    if(url.searchParams.get('rfModule')==='mold')url.searchParams.delete('rfModule');
+    url.searchParams.delete('moldStage');
+   }else if(url.searchParams.get('rfModule')==='mold'&&target.view==='quality-inspections'&&!['items','plan','initial','failure'].includes(url.searchParams.get('moldStage')))url.searchParams.delete('moldStage');
    if(target.view==='approval')url.searchParams.set('approvalTab',target.approvalTab||'master');else{url.searchParams.delete('approvalTab');url.searchParams.delete('rfDocument');url.searchParams.delete('rfCase');}
    if(target.display){for(const [key,value]of Object.entries(target.display))if(['rfDocument','rfCase'].includes(key))url.searchParams.set(key,value);}
    return url;

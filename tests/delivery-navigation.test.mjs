@@ -31,6 +31,21 @@ void test('actual router deduplicates rapid same-target clicks and suppresses ol
 void test('actual router partial install failure suspends writes and never restores old projection',async()=>{const f=await fixture();f.window.ProcessRuntimeProjection.install=()=>{throw Error('injected install failure');};f.api.navigate('editor');f.finish(0);await turn();assert(f.calls.includes('suspend'));assert.equal(f.document.documentElement.dataset.processNavigationStatus,'error');assert.deepEqual(Object.keys(f.window.IMPORTED_DATA),[]);assert.equal(f.sync.identity.id,'frank');});
 void test('actual router postcommit target read failure is not ready and does not resurrect source',async()=>{const f=await fixture(),q=deferred();f.ready(q.promise);f.api.navigate('editor');f.finish(0);await turn();q.reject(Error('target GET unavailable'));await turn();assert.equal(f.state.view,'editor');assert.equal(f.document.documentElement.dataset.processNavigationStatus,'error');assert(!f.document.documentElement.dataset.processDestinationReadyGeneration);assert(!f.calls.includes('suspend'));});
 void test('actual router approval panels are separately prepared without mutating selected panel early',async()=>{const f=await fixture();f.api.approval('quality');assert.equal(f.state.view,'dashboard');assert.equal(f.state.approvalTab,'master');f.finish(0);await turn();assert.equal(f.state.approvalTab,'quality');assert.equal(new URL(f.location.href).searchParams.get('approvalTab'),'quality');});
+void test('mold display stays in routine work and approval, not unrelated review',async()=>{
+ const f=await fixture();
+ f.api.navigate('quality-inspections',null,'quality');f.finish(0);await turn();
+ const mold=new URL(f.location.href);mold.searchParams.set('rfModule','mold');mold.searchParams.set('moldStage','failure');
+ assert.equal(f.api.replaceDisplayURL(mold),true);
+ f.window.RoutineFQCUI={opensRoutineApproval:()=>true,navigation:{canLeave:()=>true,reset(){},error:()=>null}};
+ f.api.navigate('approval',null,'quality');assert.equal(f.reads[1].target.approvalTab,'routine');f.finish(1);await turn();
+ assert.equal(new URL(f.location.href).searchParams.get('rfModule'),'mold');
+ assert.equal(new URL(f.location.href).searchParams.get('moldStage'),'failure');
+ f.api.navigate('quality-inspections',null,'quality');f.finish(2);await turn();
+ assert.equal(new URL(f.location.href).searchParams.get('moldStage'),'failure');
+ f.api.approval('quality');f.finish(3);await turn();
+ assert.equal(new URL(f.location.href).searchParams.get('rfModule'),null);
+ assert.equal(new URL(f.location.href).searchParams.get('moldStage'),null);
+});
 void test('actual invalidation clears private globals and bfcache still requires revalidation',async()=>{const f=await fixture();f.sync.requiresReload=true;f.sync.identity=null;f.events['process-delivery-invalidated']();assert.deepEqual(Object.keys(f.window.IMPORTED_DATA),[]);f.events.pageshow({persisted:true});assert(f.calls.includes('reload'));});
 void test('actual popstate commits player intent only after fresh catalog and keeps numbered entry',async()=>{
  const f=await fixture();let intent;

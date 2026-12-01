@@ -1,0 +1,56 @@
+name: Test mold inspection
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - '.github/workflows/mold-inspection-review.yml'
+      - '.openai/hosting.json'
+      - 'package-lock.json'
+      - 'app/api/mold-inspection/**'
+      - 'app/api/tooling/**'
+      - 'app/api/process-bootstrap/**'
+      - 'lib/mold-*.mjs'
+      - 'lib/mold-*.ts'
+      - 'lib/tooling*.ts'
+      - 'lib/piece-calibration*.mjs'
+      - 'lib/process-state.ts'
+      - 'lib/state-records.ts'
+      - 'public/process/mold-inspection.*'
+      - 'public/process/index.html'
+      - 'public/process/routine-iqc.js'
+      - 'public/process/delivery-navigation.js'
+      - 'public/process/shared-state.js'
+      - 'public/process/tooling.js'
+      - 'public/process/tooling.css'
+      - 'tests/*mold*'
+permissions:
+  contents: read
+concurrency:
+  group: mold-inspection-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  acceptance:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
+      CLOUDFLARE_CF_FETCH_ENABLED: 'false'
+      WRANGLER_SEND_METRICS: 'false'
+      WRANGLER_WRITE_LOGS: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: test "$(git rev-parse HEAD)" = "$PROCESS_PROGRAM_COMMIT"
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --incremental false
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: node --test --test-concurrency=1 tests/test-mold-promotion-native.test.mjs tests/mold-inspection-projection.test.mjs tests/mold-tooling-projection.test.mjs tests/mold-test-routine-ui.test.mjs tests/piece-calibration-reset-model.test.mjs tests/routine-reset-assets.test.mjs tests/navigation-adapters.test.mjs tests/delivery-navigation.test.mjs tests/tooling-mold-master-ui.acceptance.mjs tests/tooling-mold-piece-guards.test.cjs
