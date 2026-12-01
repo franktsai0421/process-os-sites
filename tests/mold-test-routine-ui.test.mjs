@@ -111,6 +111,8 @@ for(const lang of ['zh-TW','vi'])for(const width of [320,390,1280]){
    assert.equal(await app.locator('.mold-master').count(),2);
    await app.locator('.mold-master>summary').first().click();
    const cards=app.locator('.mold-piece');
+   // Expanding a master lazily mounts its pieces on the browser's queued toggle.
+   await cards.nth(2).waitFor({state:'visible'});
    assert.equal(await cards.count(),3);
    assert.equal(await cards.locator('[data-id]').count(),2);
    assert.match(await cards.nth(1).textContent(),/SYN-100-A2.*2026-11-05.*2026-12-15/s);
