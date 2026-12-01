@@ -7,8 +7,13 @@ on:
       - 'lib/piece-calibration*'
       - 'lib/equipment-test-removal.ts'
       - 'lib/equipment-workflow.ts'
+      - 'lib/equipment-usage.ts'
+      - 'lib/equipment-record-reader.ts'
       - 'app/api/routine-equipment/**'
       - 'tests/equipment-test-removal-browser.test.mjs'
+      - 'tests/equipment-use-rule.test.mjs'
+      - 'tests/equipment-usage-latency.test.mjs'
+      - 'tests/equipment-dispatch-history.mjs'
       - 'public/process/piece-calibration.*'
       - 'tests/piece-calibration*'
       - '.github/workflows/piece-calibration-review.yml'
@@ -35,3 +40,4 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: node --test --test-concurrency=1 tests/piece-calibration-reset-model.test.mjs tests/piece-calibration-native-integration.test.mjs tests/piece-calibration-native-browser.test.mjs tests/piece-calibration-workflow-browser.test.mjs tests/piece-calibration-evidence-browser.test.mjs tests/equipment-test-removal-browser.test.mjs tests/piece-calibration-scoped-storage.test.mjs tests/piece-calibration-checkpoint-io.test.mjs tests/piece-calibration-checkpoint-preflight.test.mjs
+      - run: node --test --test-concurrency=1 tests/equipment-use-rule.test.mjs tests/equipment-usage-latency.test.mjs

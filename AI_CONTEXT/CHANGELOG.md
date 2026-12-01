@@ -1,3 +1,7 @@
+## 2026-12-01 · 一般設備刪除引用查核
+
+並行讀取必要的標準版本，合併 IPQC-AB 小範圍的讀取批次，沿用逐件校驗及核准前的修訂核對。見[設備規格](../docs/specs/current/QUALITY_EQUIPMENT.md)。
+
 ## 2026-11-30 · TEST 檢具主檔單件清理
 
 一般檢具刪除依標準、例行檢驗與校準實際引用判定，核准後保留原設備 ID 與歷史。見[設備規格](../docs/specs/current/QUALITY_EQUIPMENT.md)。

@@ -128,6 +128,7 @@ async function equipmentUsage(
         (count) => {
           trace.bodies += count;
         },
+        6,
       );
     }
   }
@@ -338,8 +339,11 @@ async function equipmentUsage(
         // this exact version AND row. Unrelated rows in that version stay archival.
         if (ids?.size) await visit(v.snapshot, false, ids);
       }
-      await flush();
+      // AB scopes share an inspection policy. Coalesce small scopes while
+      // bounding queued work independently of the reader's byte budget.
+      if (key !== 'ipqcABMasterControl' || pending.size >= 48) await flush();
     }
+    await flush();
   }
   for (const [key, ids] of legacy)
     if (ids.size) {
