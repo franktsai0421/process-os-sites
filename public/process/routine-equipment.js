@@ -70,7 +70,7 @@
   function inputTargetCurrent(){return !!inputOwner&&inputOwner.page===host&&inputOwner.tab===host?.dataset?.activeTab&&inputOwner.connected===host?.isConnected&&inputOwner.versionId===selectedVersionId&&inputOwner.generation===control?.workflow?.generation;}
   function inputOwnerCurrent(){return inputPrincipalCurrent()&&inputTargetCurrent()&&!window.ProcessSync?.requiresReload&&!!inputOwner.delivery&&window.ProcessSync?.isCurrentDelivery?.(inputOwner.delivery)===true;}
   function rememberInputOwner(delivery=window.ProcessSync?.captureDelivery?.()){inputOwner={actor:identity(),id:identity()?.id,epoch:window.ProcessSync?.identityGeneration?.(),delivery,page:host,tab:host?.dataset?.activeTab,connected:host?.isConnected,versionId:selectedVersionId,generation:control?.workflow?.generation};}
-  function sharedTransport(){const id=identity()?.id;if(!id)throw Error('LOGIN_REQUIRED');if(!inputOwnerCurrent()&&hasLocalDraftInput())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');if(!inputOwner)rememberInputOwner();if(sharedActor!==id||sharedClient?.isBeginRuntimeCurrent?.()===false){sharedActor=id;sharedClient=window.createSharedDraftClient({endpoint:api+'/workflow?caseMetadata=1',durableBegin:true,equipmentLocalSave:true,allowUnknownDeparture:true,guardAccessResults:true,legacyArchive:true,conditionalState:true,actorId:id,headers,permissionGates:{create:'#routine-add,#routine-add-submit,[data-node-add]',edit:'#routine-add,#routine-begin,#routine-form-apply,#routine-add-submit,[data-equipment-edit],[data-node-add],[data-node-edit],#routine-dialog-confirm,[data-issue-result],[data-issue-resolve]',save:'#routine-save',submit:'#routine-submit',withdraw:'#routine-withdraw,[data-routine-review="withdraw"]',approve:'[data-routine-review="approve"]',return:'[data-routine-review="reject"]',history:'#routine-case-history',delete:'#routine-delete,[data-equipment-delete],[data-node-delete]'}});sharedClient.watchOperationOutcome?.(()=>updateEquipmentLocalStatus());}return sharedClient;}
+  function sharedTransport(){const id=identity()?.id;if(!id)throw Error('LOGIN_REQUIRED');if(!inputOwnerCurrent()&&hasLocalDraftInput())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');if(!inputOwner)rememberInputOwner();if(sharedActor!==id||sharedClient?.isBeginRuntimeCurrent?.()===false){sharedActor=id;sharedClient=window.createSharedDraftClient({endpoint:api+'/workflow?caseMetadata=1',durableBegin:true,equipmentLocalSave:true,equipmentRemovalReview:caseId=>!!caseId&&control?.workflow?.pendingId===caseId&&pendingEquipmentRemovals(control.versions.find(v=>v.id===caseId&&v.status==='pending')).length>0,allowUnknownDeparture:true,guardAccessResults:true,legacyArchive:true,conditionalState:true,actorId:id,headers,permissionGates:{create:'#routine-add,#routine-add-submit,[data-node-add]',edit:'#routine-add,#routine-begin,#routine-form-apply,#routine-add-submit,[data-equipment-edit],[data-node-add],[data-node-edit],#routine-dialog-confirm,[data-issue-result],[data-issue-resolve]',save:'#routine-save',submit:'#routine-submit',withdraw:'#routine-withdraw,[data-routine-review="withdraw"]',approve:'[data-routine-review="approve"]',return:'[data-routine-review="reject"]',history:'#routine-case-history',delete:'#routine-delete,[data-equipment-delete],[data-node-delete]'}});sharedClient.watchOperationOutcome?.(()=>updateEquipmentLocalStatus());}return sharedClient;}
   const identityFields = ['assetCode','pieceMark'];
   const identityLabel = value => String(value ?? '').trim().toUpperCase();
   function snapshotChanges(base,next){const patches=[],guards=[],fields={equipment:['assetCode','pieceMark','name','unit','spec','owner','enabled','calibrationMethod','calibrationCycle','customCycle','calibratedAt','expiresAt','notes','intakeDate','confirmed','photoId','photoHidden','groupId'],groups:['name','nameZh','nameVi','photoId','spec','notes','categoryId','subcategoryId'],categories:['name','photoId'],subcategories:['name','categoryId','photoId'],issues:['status','resolution']};
@@ -4270,6 +4270,12 @@
     try { await read();if(owns())reviewRender(); } catch (error) {if(owns()){navigationError=error; target.querySelector('.routine-review-body').textContent = displayDraftError(error);}}
   }
 
+  function pendingEquipmentRemovals(proposal) {
+    const previous=active()?.equipment;
+    if(!Array.isArray(previous)||!Array.isArray(proposal?.equipment))return [];
+    const retained=new Set(proposal.equipment.map(row=>row.id));
+    return previous.filter(row=>!retained.has(row.id));
+  }
   function reviewRender() {
     if (!reviewHost?.isConnected) return;
     reviewHost.querySelector('h3').textContent = t('檢具與測試設備 · 待確認', 'Dưỡng kiểm và thiết bị đo · Chờ duyệt');
@@ -4279,6 +4285,7 @@
     body.innerHTML = pending.length ? pending.map(version => {
       // Compute diff vs baseline
       const baseMap = new Map((base?.equipment || []).map(e => [e.id, e]));
+      const removed = pendingEquipmentRemovals(version);
       const added = version.equipment.filter(e => !baseMap.has(e.id));
       const disabled = version.equipment.filter(e => baseMap.has(e.id) && baseMap.get(e.id).enabled && !e.enabled);
       const modified = version.equipment.filter(e => {
@@ -4319,6 +4326,7 @@
             <span class="routine-diff-badge routine-diff-disable">${t('停用設備', 'Vô hiệu hóa')} ${disabled.length} ${t('筆', 'mục')}</span>
           `}
         </div>
+        ${removed.length ? `<div data-equipment-removals><b>${t('提議刪除的設備','Thiết bị đề nghị xóa')} (${removed.length})</b>${removed.map(row=>`<p data-i18n-skip="true">${h(row.assetCode)}／${h(row.pieceMark)} · ${h(displayName(row))}</p>`).join('')}</div>` : ''}
         ${snapshotDiff(t('類別', 'Nhóm'), base?.categories, version.categories)}
         ${snapshotDiff(t('子類別', 'Phân nhóm'), base?.subcategories, version.subcategories)}
         ${snapshotDiff(t('規格群組', 'Nhóm quy cách'), base?.groups, version.groups)}

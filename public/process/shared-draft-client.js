@@ -401,7 +401,7 @@
       return false;
     }catch{return true;}
   };
-  window.createSharedDraftClient = ({endpoint,actorId,headers,legacyArchive=false,permissionGates,conditionalState=false,guardAccessResults=false,responseProjection,externalDurableCanvas,externalDurableBounded,abCreateRejections,allowUnknownDeparture=false,durableBegin=false,equipmentLocalSave=false,processLocalSave=false,fqcComparedSave=false,iqcComparedSave=false}) => {
+  window.createSharedDraftClient = ({endpoint,actorId,headers,legacyArchive=false,permissionGates,conditionalState=false,guardAccessResults=false,responseProjection,externalDurableCanvas,externalDurableBounded,abCreateRejections,allowUnknownDeparture=false,durableBegin=false,equipmentLocalSave=false,equipmentRemovalReview,processLocalSave=false,fqcComparedSave=false,iqcComparedSave=false}) => {
     // Hosted FQC Apply can legitimately finish after the old 15s cutoff. The
     // exact bounded FQC and IQC routes share authoring's 45s budget, not an unbounded
     // retry. Timeout still means unknown and only the original receipt is read.
@@ -1100,7 +1100,10 @@
       const cCreate=body?.command?.action==='apply'&&body.command.moduleAction==='create-item'&&/^\/api\/ipqc-c\/workflow(?:\?|$)/.test(endpoint);
       const toolingDraftWrite=boundedScope==='tooling'&&/^\/api\/tooling\/workflow(?:\?|$)/.test(endpoint)&&['save','submit','withdraw','return','approve'].includes(body?.command?.action);
       const equipmentDraftWrite=equipmentLocalSave&&['save','submit'].includes(body?.command?.action);
-      const requestDeadline=ipqcSlowIO||equipmentDraftWrite?180000:['begin','begin-v1'].includes(body?.action)||cCreate||toolingDraftWrite?45000:body?(processLifecycle(body.command)?180000:mutationDeadline):45000;
+      // An equipment removal approval verifies every required historical reference again.
+      // Keep its receipt/unknown path and the existing finite reference-check deadline.
+      const removalApproval=equipmentLocalSave&&body?.command?.action==='approve'&&equipmentRemovalReview?.(body.command.caseId)===true;
+      const requestDeadline=ipqcSlowIO||equipmentDraftWrite?180000:['begin','begin-v1'].includes(body?.action)||cCreate||toolingDraftWrite||removalApproval?45000:body?(processLifecycle(body.command)?180000:mutationDeadline):45000;
       let deadlineExpired=false,phase='headers';
       const controller=new AbortController(),timer=catalogExplicitIO||masterExplicitIO?null:setTimeout(()=>{deadlineExpired=true;controller.abort();},requestDeadline);
       // One-shot UI notices only: no polling, read or resend. The finite deadline

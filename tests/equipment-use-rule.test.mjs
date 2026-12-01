@@ -479,7 +479,24 @@ void test('catalog operator removes a disabled approved piece and a separate rev
       ]);
       const page = await ctx.newPage();
       page.on('dialog', (d) => d.accept());
-      page.setDefaultTimeout(10000);
+      const delayed = process.env.EQUIPMENT_USAGE_SLOW_ARCHIVE === '1';
+      page.setDefaultTimeout(delayed ? 45_000 : 10_000);
+      if (delayed) {
+        await page.route('**/api/routine-equipment**', async (route) => {
+          const request = route.request();
+          const action =
+            request.method() === 'POST' &&
+            request.postDataJSON()?.command?.action;
+          if (
+            !request.url().includes('deletionCheck=') &&
+            !['save', 'submit', 'approve'].includes(action)
+          )
+            return route.continue();
+          const response = await route.fetch();
+          await new Promise((resolve) => setTimeout(resolve, 21_500));
+          return route.fulfill({ response });
+        });
+      }
       return page;
     }
     const home =
@@ -534,6 +551,9 @@ void test('catalog operator removes a disabled approved piece and a separate rev
       .waitFor();
     if (!(await approve.isVisible()))
       await reviewer.locator('[data-review-jump=equipment]').click();
+    const removedRows = reviewer.locator('[data-equipment-removals] p');
+    assert.equal(await removedRows.count(), 1);
+    assert((await removedRows.first().innerText()).includes('Synthetic spare'));
     await approve.click();
     const confirm = reviewer.locator('dialog[open]');
     try {
