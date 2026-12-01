@@ -61,23 +61,36 @@ async function effectiveCatalog(request: Request) {
 }
 
 async function deletionCheck(request:Request,id:string){
- const authKeys=[...identityKeys,'processAccessControl','maintenanceMode'];
- const auth=await readState({keys:authKeys});
- const authorized=async(state:typeof auth)=>!!await identity(request,state)&&await can(request,state,'equipment.view')&&await can(request,state,'equipment.edit')&&await can(request,state,'equipment.delete');
- if(!await authorized(auth))return reply({error:'FORBIDDEN'},403);
- if(!id||id.length>200)return reply({error:'INVALID_EQUIPMENT'},422);
- const state=await readState({keys:[...authKeys,KEY,'pieceCalibrationLedger'],modelKey:KEY,deferHistory:true,deferDependencyHistory:true});
- if(auth.revision!==state.revision)return reply({error:'DATA_CHANGED'},409);
- const control=parseEquipmentWorkflow(state.values[KEY],state.recordStorage?.models.get(KEY));
- const rows=control.workflow?.working.equipment??control.versions.find(v=>v.id===control.activeVersionId)?.equipment??[];
- if(!rows.some(r=>r.id===id))return reply({error:'ENTITY_REMOVED_OR_AMBIGUOUS'},409);
- try{
-   const {blocked}=await verifiedEquipmentUsage(state,new Set([id]),'eligibility');
-   const after=await readState({keys:authKeys});
-   if(!await authorized(after))return reply({error:'FORBIDDEN'},403);
-   if(after.revision!==state.revision)return reply({error:'DATA_CHANGED'},409);
-   return reply({eligible:!blocked.has(id),reason:blocked.get(id)??null});
- }catch(error){return reply({error:'EQUIPMENT_REFERENCES_UNVERIFIED',...(error instanceof DraftConflict&&{details:error.details})},503);}
+  const authKeys=[...identityKeys,'processAccessControl','maintenanceMode'];
+  const auth=await readState({keys:authKeys});
+  const authorized=async(state:typeof auth)=>!!await identity(request,state)
+    &&await can(request,state,'equipment.view')&&await can(request,state,'equipment.edit')&&await can(request,state,'equipment.delete');
+  if(!await authorized(auth))return reply({error:'FORBIDDEN'},403);
+  if(!id||id.length>200)return reply({error:'INVALID_EQUIPMENT'},422);
+  const requestId=crypto.randomUUID();
+  const unavailable=(module:string,stage:string)=> {
+    const details={operation:'eligibility',requestId,module,stage,reason:'read-failed'};
+    console.info('[equipment-reference-incomplete]',JSON.stringify(details));
+    return reply({error:'EQUIPMENT_REFERENCES_UNVERIFIED',details},503);
+  };
+  let result:Response;
+  try{
+    console.info('[equipment-reference-read]',JSON.stringify({operation:'eligibility',requestId,module:KEY,stage:'catalog-baseline'}));
+    const state=await readState({keys:[...authKeys,KEY,'pieceCalibrationLedger'],modelKey:KEY,deferHistory:true,deferDependencyHistory:true});
+    if(auth.revision!==state.revision)return reply({error:'DATA_CHANGED'},409);
+    const control=parseEquipmentWorkflow(state.values[KEY],state.recordStorage?.models.get(KEY));
+    const rows=control.workflow?.working.equipment??control.versions.find(v=>v.id===control.activeVersionId)?.equipment??[];
+    if(!rows.some(r=>r.id===id))return reply({error:'ENTITY_REMOVED_OR_AMBIGUOUS'},409);
+    const {blocked}=await verifiedEquipmentUsage(state,new Set([id]),'eligibility',requestId);
+    result=reply({eligible:!blocked.has(id),reason:blocked.get(id)??null});
+  }catch(error){
+    result=error instanceof DraftConflict&&error.details?reply({error:'EQUIPMENT_REFERENCES_UNVERIFIED',details:error.details},503):unavailable(KEY,'catalog-baseline');
+  }
+  try{
+    const after=await readState({keys:authKeys});
+    if(!await authorized(after))return reply({error:'FORBIDDEN'},403);
+    return after.revision===auth.revision?result:reply({error:'DATA_CHANGED'},409);
+  }catch{return unavailable('authorization','recheck');}
 }
 
 export async function GET(request: Request) {

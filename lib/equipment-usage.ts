@@ -111,7 +111,10 @@ async function equipmentUsage(
       const batch = [...pending.values()];
       pending.clear();
       trace.stage = 'body';
-
+      console.info(
+        '[equipment-reference-read]',
+        JSON.stringify({ ...trace, requiredBodies: batch.length }),
+      );
       await visitEquipmentRecords(
         batch,
         async (entry, body) => {
@@ -453,6 +456,7 @@ export async function verifiedEquipmentUsage(
     | 'submit'
     | 'approve'
     | 'restore',
+  requestId = crypto.randomUUID(),
 ) {
   const trace: ReadContext = {
     module: 'catalog',
@@ -462,19 +466,9 @@ export async function verifiedEquipmentUsage(
     bodiesVerified: 0,
     checkpoints: 0,
     operation,
-    requestId: crypto.randomUUID(),
+    requestId,
   };
   const started = Date.now();
-  // A suspended upstream read can outlast the browser's observation. This
-  // emits one phase marker without ending the operation or changing its result.
-  const delayed = setTimeout(
-    () =>
-      console.info(
-        '[equipment-reference-wait]',
-        JSON.stringify({ ...trace, elapsedMs: Date.now() - started }),
-      ),
-    10000,
-  );
   try {
     const result = await equipmentUsage(state, candidates, trace);
     console.info(
@@ -513,7 +507,5 @@ export async function verifiedEquipmentUsage(
       JSON.stringify({ ...details, elapsedMs: Date.now() - started }),
     );
     throw new DraftConflict('EQUIPMENT_REFERENCES_UNVERIFIED', 503, details);
-  } finally {
-    clearTimeout(delayed);
   }
 }
