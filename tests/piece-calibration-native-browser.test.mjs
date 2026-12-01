@@ -170,7 +170,9 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   await calApprove(created.doc);
   const initial=(await f.state()).docs.find(d=>d.kind==='initial');assert.equal(initial.ids.length,2);
   await page.goto(main+'&calStage=initial');await page.locator('[data-open="'+initial.id+'"]').click();
-  assert.equal(await page.locator('[data-doc] a[data-cal-ref]').count(),2);
+  const initialPanel=page.locator('[data-doc="'+initial.id+'"]');
+  await initialPanel.locator('fieldset[data-row]').first().waitFor();
+  assert.equal(await initialPanel.locator('a[data-cal-ref]').count(),2);
   for(const id of initial.ids){
    const row=page.locator('fieldset[data-row="'+id+'"]');
    await row.locator('[name=day]').fill('2026-09-17');await row.locator('[name=outcome]').selectOption('pass');
