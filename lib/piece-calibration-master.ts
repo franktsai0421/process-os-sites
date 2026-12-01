@@ -33,7 +33,7 @@ type Library={
 export const standardKeys=['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl'] as const;
 type StandardKey=typeof standardKeys[number];
 function unverified():never{throw Error('EQUIPMENT_REFERENCES_UNVERIFIED');}
-function* liveSnapshots(lib:Library,includeActive=true){
+export function* liveSnapshots(lib:Library,includeActive=true){
  if(!Array.isArray(lib?.versions))unverified();
  if(includeActive&&lib.activeVersionId){
   const active=lib.versions.filter(v=>v.id===lib.activeVersionId&&v.status==='approved');
@@ -52,18 +52,17 @@ function* liveSnapshots(lib:Library,includeActive=true){
   if(flow.saved)yield flow.saved.content;
  }
 }
-function* sources(key:StandardKey,raw:string){
- const root=JSON.parse(raw);
+export function* standardLibraries(key:StandardKey,root:Record<string,any>){
  if(key==='qualityMasterControl'){
-  for(const [name,lib] of Object.entries<Library>(root.libraries))
-   for(const body of liveSnapshots(lib))yield {name:name.toUpperCase(),body,whole:false};
+  for(const [name,lib] of Object.entries<Library>(root.libraries))yield {name:name.toUpperCase(),lib,whole:false};
  }else if(key==='ipqcABMasterControl'){
-  for(const [scope,lib] of Object.entries<Library>(root.scopes))
-   for(const body of liveSnapshots(lib))yield {name:'IPQC-AB '+scope,body,whole:false};
-  if(root.moduleDraft)for(const body of liveSnapshots(root.moduleDraft,false))yield {name:'IPQC-AB ',body,whole:true};
- }else{
-  for(const body of liveSnapshots(root))yield {name:key==='iqcMasterControl'?'IQC':'IPQC-C',body,whole:false};
- }
+  for(const [scope,lib] of Object.entries<Library>(root.scopes))yield {name:'IPQC-AB '+scope,lib,whole:false};
+  if(root.moduleDraft)yield {name:'IPQC-AB ',lib:root.moduleDraft as Library,whole:true};
+ }else yield {name:key==='iqcMasterControl'?'IQC':'IPQC-C',lib:root as Library,whole:false};
+}
+function* sources(key:StandardKey,raw:string){
+ for(const {name,lib,whole} of standardLibraries(key,JSON.parse(raw)))
+  for(const body of liveSnapshots(lib,!whole))yield {name,body,whole};
 }
 function matchingScopes(body:unknown,whole:boolean,id:string):string[]{
  const result:string[]=[];

@@ -1477,3 +1477,456 @@ test('completed cancelled-import successor supports proof and separately approve
     await f.close();
   }
 });
+
+test('fixture removal scans distinct and repeated FQC history through final approval and CAS retry', async () => {
+  const f = await setup('1', '1', {
+    transfer: true,
+    sparePiece: true,
+    restartable: true,
+  });
+  try {
+    const { dispatch, read, piece, birth, grant } = await scenario(f);
+    let bucket = await f.mf.getR2Bucket('STATE_ARCHIVE');
+    const state = () =>
+      f.db
+        .prepare('SELECT revision,"values" FROM shared_state WHERE id=1')
+        .first();
+    const root = JSON.parse((await state()).values);
+    const aggregate = await (
+      await bucket.get(root.__processRecords.values.qualityMasterControl.key)
+    ).json();
+    const lib = aggregate.libraries.fqc;
+    const active = lib.versions.find((v) => v.id === lib.activeVersionId);
+    const source = await (
+      await bucket.get(active.snapshot.__immutableBody.key)
+    ).json();
+    const ref = async (value) => {
+      const text = JSON.stringify(value),
+        sha256 = createHash('sha256').update(text).digest('hex'),
+        key = 'state-records/v1/' + sha256 + '.json';
+      await bucket.put(key, text);
+      return { sha256, key };
+    };
+    const content = { ...source, syntheticInstruction: 'x'.repeat(512 * 1024) };
+    const clean = await ref(content);
+    const copies = 1400;
+    for (let i = 0; i < copies; i++)
+      lib.versions.push({
+        ...active,
+        id: 'archived-' + i,
+        status: 'superseded',
+        snapshot: { __immutableBody: clean },
+      });
+    const distinct = [];
+    let distinctBytes = 0;
+    const template = source.items[0];
+    for (let version = 1; version <= 64; version++) {
+      const items = Array.from({ length: 192 }, (_, i) => ({
+        ...template,
+        id: 'isolated-inspection-' + i,
+        checkNo: String(i + 1),
+        equipmentId: 'synthetic-gauge-' + (i % 24),
+        nameZh: '成品尺寸檢查 ' + (i + 1),
+        nameVi: 'Kiểm tra kích thước ' + (i + 1),
+        method:
+          'Zero the gauge, measure the three indicated positions and record each reading in millimetres.',
+        acceptance: {
+          nominal: 40 + i,
+          tolerance: 0.05 + version / 10000,
+          unit: 'mm',
+          sample: 3,
+        },
+        checkpoints: Array.from({ length: 5 }, (_, j) => ({
+          position: j + 1,
+          feature: 'surface-' + j,
+          instruction:
+            'Check fixture seating, measure across the marked faces and retain the largest deviation.',
+        })),
+      }));
+      const snapshot = { ...source, items, revision: version };
+      distinctBytes += Buffer.byteLength(JSON.stringify(snapshot));
+      const handle = await ref(snapshot);
+      distinct.push(handle);
+      lib.versions.push({
+        ...active,
+        id: 'inspection-history-' + version,
+        status: 'superseded',
+        snapshot: { __immutableBody: handle },
+      });
+    }
+    assert.equal(new Set(distinct.map((r) => r.sha256)).size, 64);
+    const last = lib.versions.at(-1);
+    const good = await ref(aggregate);
+    const effectiveReread = async () => {
+      const c = await read();
+      return c.versions
+        .find((v) => v.id === c.activeVersionId)
+        .equipment.some((row) => row.id === piece);
+    };
+    async function withRef(r) {
+      const latest = await state(),
+        envelope = JSON.parse(latest.values);
+      envelope.__processRecords.values.qualityMasterControl = r;
+      return { raw: JSON.stringify(envelope), revision: latest.revision };
+    }
+    async function install(r) {
+      const { raw, revision } = await withRef(r);
+      const change = await f.db
+        .prepare(
+          'UPDATE shared_state SET "values"=?,revision=revision+1 WHERE id=1 AND revision=?',
+        )
+        .bind(raw, revision)
+        .run();
+      assert.equal(change.meta.changes, 1);
+    }
+    const probe = async () => {
+      const res = await dispatch(
+        '/api/routine-equipment?fixtureRemoval=' + piece,
+      );
+      return { status: res.status, ...(await res.json()) };
+    };
+    await install(good);
+    const { fixtureStandardEvidence } = loadWorkerModules({
+      STATE_ARCHIVE: {
+        get: async (key) => {
+          counts.set(key, (counts.get(key) || 0) + 1);
+          return bucket.get(key);
+        },
+      },
+    })('lib/equipment-fixture-standards.ts');
+    const counts = new Map();
+    const selection = {
+      revision: (await state()).revision,
+      recordStorage: { envelope: JSON.parse((await state()).values) },
+    };
+    const projected = await fixtureStandardEvidence(selection, piece);
+    assert.equal(projected.mentioned, false);
+    assert.equal(counts.get(clean.key), 1);
+    for (const handle of distinct) assert.equal(counts.get(handle.key), 1);
+    // Exercise the original reader's expansion using a smaller deterministic ceiling.
+    // Abort before allocating the multipart history string in a shared CI runner.
+    const records = f.load('lib/state-records.ts');
+    let aliasBytes = 0;
+    await assert.rejects(
+      () =>
+        records.decodeRecordValues(bucket, selection.recordStorage.envelope, {
+          keys: ['qualityMasterControl'],
+          chargeBodyUse: (key) => {
+            if (key === clean.key) {
+              aliasBytes += Buffer.byteLength(content.syntheticInstruction);
+              if (aliasBytes >= 8 * 1024 * 1024)
+                throw RangeError('synthetic expanded string limit');
+            }
+          },
+        }),
+      /synthetic expanded string limit/,
+    );
+    const elapsed = [];
+    for (let round = 0; round < 3; round++) {
+      const start = performance.now();
+      assert.equal((await probe()).eligible, true);
+      elapsed.push(Math.round(performance.now() - start));
+    }
+    console.info('[fixture standard history]', {
+      aliases: copies,
+      logicalBytes:
+        copies * Buffer.byteLength(JSON.stringify(content)) + distinctBytes,
+      distinctObjects: distinct.length,
+      distinctBytes,
+      uniqueBodyReads: counts.get(clean.key),
+      allStandardReads: [...counts.values()].reduce((a, b) => a + b, 0),
+      elapsedMs: elapsed,
+    });
+    // The limit counts UTF-8 bytes of each physical JSON record, including metadata.
+    const limit = 8 * 1024 * 1024;
+    const sizeFixture = { ...source, syntheticInstruction: '' };
+    const padding = limit - Buffer.byteLength(JSON.stringify(sizeFixture));
+    const atLimit = {
+      ...sizeFixture,
+      syntheticInstruction: 'x'.repeat(padding),
+    };
+    assert.equal(Buffer.byteLength(JSON.stringify(atLimit)), limit);
+    last.snapshot = { __immutableBody: await ref(atLimit) };
+    await install(await ref(aggregate));
+    assert.equal((await probe()).eligible, true);
+    last.snapshot = {
+      __immutableBody: await ref({
+        ...atLimit,
+        syntheticInstruction: atLimit.syntheticInstruction + 'x',
+      }),
+    };
+    await install(await ref(aggregate));
+    assert.equal((await probe()).status, 503);
+    const diagnosticPath = '/api/routine-equipment?fixtureDiagnostic=' + piece;
+    const diagnostic = {
+      ...grant,
+      purpose: 'inspect-unused-test-fixture-eligibility-v1',
+      issuedAt: new Date(Date.now() - 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+    };
+    const select = async (flags) => {
+      await f.restart(flags);
+      bucket = await f.mf.getR2Bucket('STATE_ARCHIVE');
+    };
+    assert.equal((await dispatch(diagnosticPath)).status, 403);
+    await select({
+      PROCESS_EQUIPMENT_TEST_DIAGNOSTIC: JSON.stringify(diagnostic),
+    });
+    const over = await dispatch(diagnosticPath);
+    assert.equal(over.status, 503);
+    assert.deepEqual(await over.json(), {
+      error: 'FIXTURE_STANDARD_RECORD_SIZE',
+    });
+    await install(good);
+    const before = await state();
+    const accepted = await dispatch(diagnosticPath);
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { eligible: true });
+    assert.equal((await probe()).status, 403);
+    assert.equal((await dispatch(diagnosticPath, 'POST', '{}')).status, 405);
+    for (const r of [
+      await dispatch(diagnosticPath + '&caseMetadata=1'),
+      await dispatch(diagnosticPath + '&fixtureDiagnostic=' + piece),
+      await dispatch(diagnosticPath.replace(piece, randomUUID())),
+      await dispatch(diagnosticPath, 'GET', null, {
+        Authorization: 'Bearer synthetic',
+      }),
+      await dispatch(diagnosticPath, 'GET', null, {
+        'Sec-Fetch-Site': 'cross-site',
+      }),
+      await dispatch(diagnosticPath, 'GET', null, {
+        Origin: 'https://wrong.invalid',
+      }),
+      await dispatch(diagnosticPath, 'GET', null, {}, 'viewer'),
+      await dispatch(diagnosticPath, 'GET', null, { cookie: '' }),
+    ]) {
+      assert.equal(r.status, 403);
+      assert.deepEqual(await r.json(), { error: 'FORBIDDEN' });
+    }
+    assert.deepEqual(await state(), before);
+    const initialFqc = root.__processRecords.values.qualityMasterControl;
+    await install(initialFqc);
+    const beforeDenied = await state();
+    const working = (await read()).workflow;
+    const pathForDenial = ['equipment', { id: piece }];
+    const denied = await dispatch(
+      api,
+      'POST',
+      JSON.stringify({
+        command: {
+          action: 'apply',
+          clientId: 'isolated-acceptance',
+          operationId: randomUUID(),
+          sequence: 1,
+          generation: working.generation,
+          expectedRevision: working.revision,
+          patches: [{ op: 'remove', path: pathForDenial }],
+          guards: [
+            {
+              path: pathForDenial,
+              value: working.working.equipment.find((r) => r.id === piece),
+            },
+          ],
+        },
+      }),
+    );
+    assert.equal(denied.status, 422);
+    assert.deepEqual(await state(), beforeDenied);
+    for (const changes of [
+      {
+        expiresAt: new Date(
+          Date.parse(diagnostic.issuedAt) + 900001,
+        ).toISOString(),
+      },
+      { expiresAt: new Date(Date.now() - 1000).toISOString() },
+      { issuedAt: new Date(Date.now() + 60000).toISOString() },
+      { programCommit: 'f'.repeat(40) },
+      { ownerId: 'different-owner' },
+      { transferId: 'different-transfer' },
+      { purpose: grant.purpose },
+    ]) {
+      await select({
+        PROCESS_EQUIPMENT_TEST_DIAGNOSTIC: JSON.stringify({
+          ...diagnostic,
+          ...changes,
+        }),
+      });
+      assert.equal((await dispatch(diagnosticPath)).status, 403);
+    }
+    await select({
+      PROCESS_EQUIPMENT_TEST_DIAGNOSTIC: JSON.stringify({
+        ...diagnostic,
+        creationRowSha256: '0'.repeat(64),
+      }),
+    });
+    const wrongEvidence = await dispatch(diagnosticPath);
+    assert.equal(wrongEvidence.status, 200);
+    assert.deepEqual(await wrongEvidence.json(), { eligible: false });
+    await select({
+      PROCESS_EQUIPMENT_TEST_REMOVAL: JSON.stringify(diagnostic),
+    });
+    assert.equal((await probe()).status, 403);
+    assert.equal((await dispatch(diagnosticPath)).status, 403);
+    assert.deepEqual(await state(), beforeDenied);
+    await install(good);
+    await select({ PROCESS_EQUIPMENT_TEST_REMOVAL: JSON.stringify(grant) });
+    const lateReference = {
+      ...source,
+      items: [
+        ...source.items,
+        { ...template, id: 'archived-only-inspection', equipmentId: piece },
+      ],
+    };
+    const other = await ref(lateReference);
+    last.snapshot = { __immutableBody: other };
+    const blocked = await ref(aggregate);
+    await install(blocked);
+    assert.equal((await probe()).eligible, false);
+    const missing = 'f'.repeat(64);
+    assert.equal(
+      await bucket.head('state-records/v1/' + missing + '.json'),
+      null,
+    );
+    for (const bad of [
+      null,
+      {},
+      {
+        __immutableBody: {
+          key: 'state-records/v1/' + missing + '.json',
+          sha256: missing,
+        },
+      },
+      { __immutableBody: await ref({ items: null }) },
+    ]) {
+      last.snapshot = bad;
+      await install(await ref(aggregate));
+      assert.equal((await probe()).status, 503);
+    }
+    last.snapshot = { __immutableBody: other };
+    await bucket.put(other.key, '{"items":[]}');
+    await install(blocked);
+    assert.equal((await probe()).status, 503);
+    await ref(lateReference);
+    await install(good);
+    let sequence = 0;
+    async function make(action, extra = {}) {
+      const flow = (await read()).workflow;
+      return JSON.stringify({
+        command: {
+          action,
+          ...extra,
+          operationId: randomUUID(),
+          clientId: 'bounded-fixture',
+          sequence: ++sequence,
+          expectedRevision: flow.revision,
+          generation: flow.generation,
+        },
+      });
+    }
+    async function send(body, expected = 200) {
+      const r = await dispatch(api, 'POST', body);
+      const out = await r.json();
+      assert.equal(r.status, expected, JSON.stringify(out));
+      return out;
+    }
+    const path = ['equipment', { id: piece }],
+      row = (await read()).workflow.working.equipment.find(
+        (e) => e.id === piece,
+      );
+    const removal = await make('apply', {
+      patches: [{ op: 'remove', path }],
+      guards: [{ path, value: row }],
+    });
+    await send(removal);
+    await install(blocked);
+    await send(await make('save'), 422);
+    await install(good);
+    const save = await make('save'),
+      saved = (await send(save)).receipt;
+    const duplicate = await send(save);
+    assert.equal(duplicate.receipt.savedId, saved.savedId);
+    const submission = {
+      savedId: saved.savedId,
+      reason: 'Isolated reference scan',
+    };
+    await install(blocked);
+    await send(await make('submit', submission), 422);
+    await install(good);
+    // Effective standards must still protect unrelated disabled equipment in the proposal.
+    last.snapshot = { __immutableBody: clean };
+    const priorActive = active.snapshot;
+    active.snapshot = {
+      __immutableBody: await ref({
+        ...source,
+        items: [...source.items, { equipmentId: 'spare' }],
+      }),
+    };
+    await install(await ref(aggregate));
+    assert.equal((await probe()).eligible, true);
+    await send(await make('submit', submission), 422);
+    active.snapshot = priorActive;
+    await install(good);
+    const submitted = (await send(await make('submit', submission))).receipt;
+    const approval = { caseId: submitted.caseId, selfReviewConfirmed: true };
+    last.snapshot = {
+      __immutableBody: {
+        key: 'state-records/v1/' + missing + '.json',
+        sha256: missing,
+      },
+    };
+    await install(await ref(aggregate));
+    const beforeMissing = await state();
+    await send(await make('approve', approval), 500);
+    assert.deepEqual(await state(), beforeMissing);
+    assert.equal((await read()).workflow.pendingId, submitted.caseId);
+    await install(good);
+    // Install a competing canonical FQC reference at the actual approval UPDATE.
+    // Ignore that UPDATE so the real workflow retries against the new D1 revision.
+    const race = await withRef(blocked);
+    await f.db
+      .prepare(
+        'CREATE TABLE fixture_competitor (payload TEXT NOT NULL, fired INTEGER NOT NULL)',
+      )
+      .run();
+    await f.db
+      .prepare('INSERT INTO fixture_competitor VALUES (?,0)')
+      .bind(race.raw)
+      .run();
+    await f.db
+      .prepare(
+        'CREATE TRIGGER fixture_concurrent_reference BEFORE UPDATE ON shared_state WHEN (SELECT fired FROM fixture_competitor)=0 BEGIN UPDATE fixture_competitor SET fired=1; UPDATE shared_state SET revision=OLD.revision+1, "values"=(SELECT payload FROM fixture_competitor) WHERE id=OLD.id; SELECT RAISE(IGNORE); END',
+      )
+      .run();
+    const conflicted = await dispatch(
+      api,
+      'POST',
+      await make('approve', approval),
+    );
+    assert([409, 422].includes(conflicted.status), await conflicted.text());
+    assert.equal(
+      (await f.db.prepare('SELECT fired FROM fixture_competitor').first())
+        .fired,
+      1,
+    );
+    assert.equal((await state()).revision, race.revision + 1);
+    assert(await effectiveReread());
+    assert.equal((await read()).workflow.pendingId, submitted.caseId);
+    await send(await make('approve', approval), 422);
+    await install(good);
+    await send(await make('approve', approval));
+    assert.equal(await effectiveReread(), false);
+    const history = (await f.json('/api/routine-equipment/workflow', 'frank'))
+      .control;
+    assert.deepEqual(
+      history.versions.find((v) => v.id === birth.id).equipment,
+      birth.equipment,
+    );
+    assert.deepEqual(
+      JSON.parse((await state()).values).__processRecords.values
+        .qualityMasterControl,
+      good,
+    );
+  } finally {
+    await f.close();
+  }
+});

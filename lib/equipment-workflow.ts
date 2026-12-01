@@ -1,4 +1,5 @@
-import {fixtureRemovalFence,testRemovalGrant,verifyFixtureRemoval} from './equipment-test-removal';
+import {fixtureStandardEvidence,type FixtureStandardEvidence} from './equipment-fixture-standards';
+import {fixtureRemovalFence,fixtureRemovalActor,testRemovalGrant,verifyFixtureRemoval} from './equipment-test-removal';
 import type {State} from './process-state';
 import type {DraftContext} from './shared-draft';
 import {lockedDateChanges} from './piece-calibration-master';
@@ -26,6 +27,7 @@ export function parseEquipmentWorkflow(raw?:string,prepared?:unknown):EquipmentS
 const fields:Record<keyof EquipmentSnapshot,string[]>={equipment:['assetCode','pieceMark','name','unit','spec','owner','enabled','calibrationMethod','calibrationCycle','customCycle','calibratedAt','expiresAt','notes','intakeDate','confirmed','photoId','photoHidden','groupId'],groups:['name','nameZh','nameVi','photoId','spec','notes','categoryId','subcategoryId'],categories:['name','photoId'],subcategories:['name','categoryId','photoId'],issues:['status','resolution']};
 export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<EquipmentSnapshot,EquipmentSharedControl>{
  const grant=request&&testRemovalGrant(request);
+ let scanned:FixtureStandardEvidence|undefined;
  let verifiedState:State|undefined,verifiedLineage:import('./equipment-test-lineage').EquipmentLineage|undefined;
  type RemovalContext=DraftContext<EquipmentSnapshot>&{removableFixture?:string};
  const adapter:WorkflowAdapter<EquipmentSnapshot,EquipmentSharedControl>={
@@ -33,27 +35,35 @@ export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<Eq
   preparedModel:true,permissionOnlyRead:true,
   commitFence:state=>grant&&verifiedLineage&&verifiedState===state?fixtureRemovalFence(grant,verifiedLineage):undefined,
  async prepareWrite(command){
+   scanned=undefined;verifiedState=undefined;verifiedLineage=undefined;
    const row=await readSharedStateRow();
    if(!row)return null;
    const referenceHistory=command?.action==='restore'||!!command?.patches?.some(p=>p.op==='remove'&&p.path[0]==='equipment');
    const options={referenceHistory,validateReferences:command?.action==='submit'||command?.action==='approve',
      allocate:!!command?.patches?.some(p=>p.op==='insert'),caseId:command?.caseId,saveId:command?.restoreSaveId};
-   let prepared=await prepareEquipmentWrite(env.STATE_ARCHIVE,row,options);
-   if(!prepared||!grant||!request||!command||!['apply','save','submit','approve'].includes(command.action))return prepared;
-   const model=prepared.state.recordStorage?.models.get('routineEquipmentControl') as EquipmentSharedControl|undefined;
+   const ordinary=()=>prepareEquipmentWrite(env.STATE_ARCHIVE,row,options);
+   if(!grant||!request||!command||!['apply','save','submit','approve'].includes(command.action))return ordinary();
+   const explicit=command.patches?.some(p=>p.op==='remove'&&p.path[0]==='equipment'&&typeof p.path[1]==='object'&&p.path[1].id===grant.pieceId);
+   if(command.action==='apply'&&!explicit)return ordinary();
+   // Select against the same D1 row before reading any standards. A receipt
+   // replay needs the original fingerprint and access checks but no history scan.
+   const start=await prepareEquipmentWrite(env.STATE_ARCHIVE,row,{...options,referenceHistory:false,validateReferences:false});
+   if(!start)return null;
+   const model=start.state.recordStorage.models.get('routineEquipmentControl') as EquipmentSharedControl|undefined;
    const flow=model?.workflow;
-   if(!model||!flow||flow.receipts[command.operationId])return prepared;
-   const active=model.versions.find(v=>v.id===model.activeVersionId);
-   if(!active?.equipment.some(row=>row.id===grant.pieceId))return prepared;
-   const proposal=command.action==='approve'?flow.cases.find(c=>c.id===command.caseId)?.content:flow.working;
-   const explicitlyRemoved=command.patches?.some(p=>p.op==='remove'&&p.path[0]==='equipment'&&typeof p.path[1]==='object'&&p.path[1].id===grant.pieceId);
-   if(!explicitlyRemoved&&proposal?.equipment.some(row=>row.id===grant.pieceId))return prepared;
-   if(!referenceHistory)prepared=await prepareEquipmentWrite(env.STATE_ARCHIVE,row,{...options,referenceHistory:true});
-   if(prepared){
-     const state=prepared.state,full=state.recordStorage.models.get('routineEquipmentControl') as EquipmentSharedControl;
-     const lineage=await verifyFixtureRemoval(request,state,full,grant);
-     if(lineage){verifiedState=state;verifiedLineage=lineage;}
+   if(flow?.receipts[command.operationId])return start;
+   const active=model?.versions.find(v=>v.id===model.activeVersionId);
+   const proposal=command.action==='approve'?flow?.cases.find(c=>c.id===command.caseId)?.content:flow?.working;
+   if(!flow||!active?.equipment.some(r=>r.id===grant.pieceId)||(!explicit&&(!proposal||proposal.equipment.some(r=>r.id===grant.pieceId)))){
+     return options.referenceHistory||options.validateReferences?ordinary():start;
    }
+   if(!await fixtureRemovalActor(request,start.state,grant))return ordinary();
+   const prepared=await prepareEquipmentWrite(env.STATE_ARCHIVE,row,{...options,referenceHistory:true,separateFixtureStandards:true});
+   if(!prepared)return null;
+   const state=prepared.state,full=state.recordStorage.models.get('routineEquipmentControl') as EquipmentSharedControl;
+   scanned=await fixtureStandardEvidence(state,grant.pieceId,new Set(full.workflow!.working.equipment.map(e=>e.id)));
+   const lineage=await verifyFixtureRemoval(request,state,full,grant,scanned);
+   if(lineage){verifiedState=state;verifiedLineage=lineage;}
    return prepared;
  },
  needsFullHistory:command=>!!command?.patches?.some(p=>p.op==='insert'),
@@ -72,7 +82,8 @@ export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<Eq
    const active=control.versions.find(v=>v.id===control.activeVersionId),version=openedVersion(control)||active;
    const quality=parse(state.values.qualityMasterControl,{}) as {libraries?:Record<string,{activeVersionId?:string;versions?:{id:string;snapshot?:{items?:{equipmentId?:string;deleted?:boolean;isDeleted?:boolean}[]}}[]}>};
    const libraries=[...Object.values(quality.libraries||{}),...['iqcMasterControl','ipqcCMasterControl'].map(key=>parse(state.values[key],{})),...Object.values(parse(state.values.ipqcABMasterControl,{scopes:{}}).scopes||{})] as {activeVersionId?:string;versions?:{id:string;snapshot?:{items?:{equipmentId?:string;deleted?:boolean;isDeleted?:boolean}[]}}[]}[];
-   const referenced=new Set(libraries.flatMap(lib=>lib.versions?.find(v=>v.id===lib.activeVersionId)?.snapshot?.items?.filter(i=>!i.deleted&&!i.isDeleted&&i.equipmentId).map(i=>i.equipmentId)||[]));
+   const fixtureStandards=scanned?.state===state?scanned:undefined;
+   const referenced=fixtureStandards?.effectiveIds??new Set(libraries.flatMap(lib=>lib.versions?.find(v=>v.id===lib.activeVersionId)?.snapshot?.items?.filter(i=>!i.deleted&&!i.isDeleted&&i.equipmentId).map(i=>i.equipmentId)||[]));
    const asVersion=(content:EquipmentSnapshot):EquipmentVersion=>({...version,id:version?.id||'initial',number:version?.number||1,status:'draft',revision:version?.revision||0,creatorId:base.actor.id,creatorName:base.actor.name,createdAt:base.at,updatedAt:base.at,history:version?.history||[],...content});
    const removableFixture=verifiedState===state&&base.actor.admin&&grant&&Date.now()<Date.parse(grant.expiresAt)?grant.pieceId:undefined;
    const checkRemoval=(content:EquipmentSnapshot)=>{
@@ -101,7 +112,7 @@ export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<Eq
          const references=(value:unknown,id:string):boolean=>!!value&&typeof value==='object'&&(Array.isArray(value)?value.some(row=>references(row,id)):Object.entries(value).some(([key,row])=>['equipmentId','sourceEquipmentId','targetEquipmentId','activeEquipmentId'].includes(key)&&row===id||typeof row==='object'&&references(row,id)));
          for(const row of removed){
            if(row.id!==removableFixture&&control.versions.some(v=>(v.status==='approved'||v.history?.some(e=>e.action==='approved'||e.action==='approve'))&&v.equipment.some(e=>e.id===row.id)))throw new DraftConflict('EFFECTIVE_EQUIPMENT_DELETE_FORBIDDEN',422);
-           if(['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl'].some(key=>references(parse(state.values[key],{}),row.id))||references(control.pendingReplacements,row.id))throw new DraftConflict('EQUIPMENT_STILL_REFERENCED',422);
+           if((fixtureStandards?fixtureStandards.historicalIds.has(row.id):['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl'].some(key=>references(parse(state.values[key],{}),row.id)))||references(control.pendingReplacements,row.id))throw new DraftConflict('EQUIPMENT_STILL_REFERENCED',422);
          }
        }
        try{Object.assign(content,checkedSnapshot(asVersion(previous),content,true,true));}catch(e){throw new DraftConflict(e instanceof Error?e.message:'INVALID_STRUCTURE',422);}
