@@ -1036,7 +1036,7 @@
         [['aql','AQL'],['fixed',t('固定件數','Số mẫu cố định')],['quantity',t('批次數量','Số lượng lô')],['custom',t('自訂','Tùy chỉnh')]]:
         [['week',t('週','Tuần')],['month',t('月','Tháng')],['quarter',t('季','Quý')],['half-year',t('半年','Nửa năm')],['year',t('年','Năm')],['custom',t('自訂','Tùy chỉnh')]])
         .map(([key,label])=>`<option value="${key}" ${rule.kind===key?'selected':''}>${label}</option>`).join('')}</select></label>
-      ${batch&&custom?`<label>${t('自訂項目名稱','Tên mục tùy chỉnh')}<input class="ab-rule-name" value="${h(rule.name || '')}" ${readonly?'readonly':''}></label>`:''}
+      ${batch&&custom?`<label>${t('自訂項目名稱（送審必填）','Tên mục tùy chỉnh (bắt buộc khi gửi duyệt)')}<input class="ab-rule-name" value="${h(rule.name || '')}" ${readonly?'readonly':''}></label>`:''}
       ${batch||custom?`<label>${batch?t('對應數量或文字內容','Số lượng hoặc nội dung'):t('自訂週期內容','Chu kỳ tùy chỉnh')}<input class="ab-rule-value" value="${h(rule.value || '')}" ${readonly?'readonly':''}></label>`:''}
       ${readonly?'':`<button type="button" data-ab-remove-rule="${index}">${t('移除規則','Xóa quy tắc')}</button>`}</div>`;
   }
@@ -1159,7 +1159,19 @@
       });
     };
     window.renderSharedDraftValidation?.({client:moduleClient,flow,after,language:vi()?'vi':'zh',
-      label:issue=>{const {scopeKey,stageCode,row}=target(issue);return [scopeKey||'IPQC-AB',stageCode,row?.code].filter(Boolean).join(' · ');},
+      label:issue=>{
+        const {scopeKey,stageCode,row}=target(issue),label=[scopeKey||'IPQC-AB',stageCode,row?.code];
+        if(issue.code==='FREQUENCY_INVALID'&&Array.isArray(row?.rules)){
+          row.rules.forEach((rule,index)=>{
+            if(rule?.cadence!=='batch'||rule.kind!=='custom')return;
+            const missing=[];
+            if(!rule.name?.trim())missing.push(t('自訂項目名稱','tên mục tùy chỉnh'));
+            if(!rule.value?.trim())missing.push(t('取樣內容','nội dung lấy mẫu'));
+            if(missing.length)label.push(t('規則 '+(index+1)+' 缺少','Quy tắc '+(index+1)+' thiếu')+' '+missing.join('、'));
+          });
+        }
+        return label.filter(Boolean).join(' · ');
+      },
       canLocate:issue=>{const {member,row}=target(issue);return !!row&&!!member&&catalog.groups.some(g=>g.line===member.line&&g.name===member.group)&&moduleClient.permission('edit')===true;},
       onLocate:allowLocate?locate:null});
     return true;
@@ -1195,6 +1207,16 @@
     }
     for(const node of host.querySelectorAll('input,select,button,textarea'))for(const property of ['oninput','onchange','onclick','oncompositionstart','oncompositionend'])if(typeof node[property]==='function')node[property]=guardWorking(node,node[property]);
     window.VersionDraftUI?.mount(host,{localUnsaved:!!localEntry()?.version.unpersisted||localDirty()||hasLocalFilterForm()||!!modal&&!modal.readonly,versionTitle,savedMetadata:control?.moduleDraft?.workflow?.saved,savedLabel:()=>t('全模組已存快照：儲存者與時間','Bản chụp đã lưu toàn mô-đun: người lưu và thời gian'),header:'.ipqcab-version',historyClient:()=>moduleTransport(),mountApprovedHistory,module:'IPQC-AB',moduleActions:true,scope:t('全部 IPQC-AB 草稿；A／B 全部群組與工段','Tất cả bản nháp IPQC-AB; mọi nhóm và công đoạn A/B'),version:version(),versions:scope()?.versions,active:active(),flow:control?.moduleDraft?.workflow||scope()?.workflow,busy,failed:sharedClient?.hasUnknown(),actions:{begin:'#ipqcab-begin',save:'#ipqcab-save',submit:'#ipqcab-submit',withdraw:'#ipqcab-withdraw'},review:()=>{state.view='approval';state.approvalTab='quality';window.render();},errors:'[data-ab-issue-kind="error"],[data-shared-issue-kind="error"]',missing:'[data-ab-issue-kind="missing"],[data-shared-issue-kind="missing"]',checked:{errors:true,missing:true},history:['[data-shared-issue-kind="warning"]'],remove:['.ipqcab-history','#ab-case-history'],status:['#ipqcab-shared-status']});
+    const module=control?.moduleDraft,stamp=module?.lastSaveAction,snapshotLabel=host.querySelector('[data-vd-saver]');
+    if(snapshotLabel){
+      const latest=document.createElement('span');
+      latest.dataset.abLastSave='';
+      const current=module?.workflow?.saved && stamp?.savedId===module.workflow.saved.id && stamp.generation===module.workflow.generation;
+      latest.textContent=t('全模組最近一次成功存取','Lần lưu toàn mô-đun thành công gần nhất')+'：'+(current
+        ? stamp.actor.name+' · '+new Date(stamp.at).toLocaleString(vi()?'vi-VN':'zh-TW')+(stamp.unchanged?t('（內容無變更）',' (nội dung không đổi)'):'')
+        : t('尚無操作紀錄','Chưa có ghi nhận thao tác'));
+      snapshotLabel.before(latest);
+    }
     window.mountSharedDraftRequestProgress?.(host,[moduleClient,sharedClient,...legacyABClients()],vi()?'vi':'zh');
     const body = host.querySelector('.ipqcab-dialog-body');
     if (body && modal) {
