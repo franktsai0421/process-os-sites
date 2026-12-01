@@ -2,7 +2,11 @@ import { env } from 'cloudflare:workers';
 import type { State } from './process-state';
 import { DraftConflict } from './shared-draft';
 import { isImmutableRecordBody } from './state-records';
-import { checkedEquipmentRecord } from './equipment-fixture-standards';
+import {
+  checkedEquipmentRecord,
+  visitEquipmentRecords,
+  type EquipmentRecordRef,
+} from './equipment-record-reader';
 import {
   standardKeys,
   standardLibraries,
@@ -33,14 +37,36 @@ type Reason =
   | 'CALIBRATION_RESET';
 type IdentifierSet = ReadonlySet<string>;
 
-export async function equipmentUsage(state: State, candidates: IdentifierSet) {
+type ReadContext = {
+  module: string;
+  stage: 'aggregate' | 'body' | 'checkpoint' | 'validate';
+  aggregates: number;
+  bodies: number;
+  bodiesVerified: number;
+  checkpoints: number;
+  operation: string;
+  requestId: string;
+};
+async function equipmentUsage(
+  state: State,
+  candidates: IdentifierSet,
+  trace: ReadContext,
+) {
   const blocked = new Map<string, Reason>(),
     effectiveIds = new Set<string>();
   const seen = new Map<string, Set<string>>();
   const manifest = state.recordStorage?.envelope.__processRecords.values;
+  function enter(module: string) {
+    trace.module = module;
+    trace.stage = 'aggregate';
+    console.info('[equipment-reference-read]', JSON.stringify(trace));
+  }
   async function root(key: string, required: boolean) {
-    if (manifest && Object.hasOwn(manifest, key))
+    enter(key);
+    if (manifest && Object.hasOwn(manifest, key)) {
+      trace.aggregates++;
       return record(await checkedEquipmentRecord(manifest[key]));
+    }
     if (!manifest && Object.hasOwn(state.values, key))
       return record(JSON.parse(state.values[key]));
     if (
@@ -51,25 +77,59 @@ export async function equipmentUsage(state: State, candidates: IdentifierSet) {
     // The canonical manifest contains every initialized aggregate, including empty modules.
     return undefined;
   }
+  type Work = {
+    ref: EquipmentRecordRef;
+    checks: { role: string; run: (body: Row) => void | Promise<void> }[];
+    roles: Set<string>;
+  };
+  const pending = new Map<string, Work>();
   async function inspect(
     value: unknown,
     role: string,
     fn: (body: Row) => void | Promise<void>,
     revisit = false,
   ) {
+    trace.stage = 'validate';
     if (!isImmutableRecordBody(value)) {
       const body = record(value);
       if ('__immutableBody' in body) return unknown();
       await fn(body);
       return;
     }
-    const ref = value.__immutableBody;
-    const roles = seen.get(ref.sha256) ?? new Set<string>();
-    if (!revisit && roles.has(role)) return;
-    if (seen.size >= 8192 && !seen.has(ref.sha256)) return unknown();
-    await fn(record(await checkedEquipmentRecord(ref)));
-    roles.add(role);
-    seen.set(ref.sha256, roles);
+    const ref = value.__immutableBody,
+      prior = seen.get(ref.sha256),
+      queued = pending.get(ref.sha256);
+    if (!revisit && (prior?.has(role) || queued?.roles.has(role))) return;
+    if (!prior && !queued && seen.size + pending.size >= 8192) return unknown();
+    const work = queued ?? { ref, checks: [], roles: new Set<string>() };
+    work.roles.add(role);
+    work.checks.push({ role, run: fn });
+    pending.set(ref.sha256, work);
+  }
+  async function flush() {
+    while (pending.size) {
+      const batch = [...pending.values()];
+      pending.clear();
+      trace.stage = 'body';
+
+      await visitEquipmentRecords(
+        batch,
+        async (entry, body) => {
+          const verified = seen.get(entry.ref.sha256) ?? new Set<string>();
+          trace.bodiesVerified++;
+          trace.stage = 'validate';
+          for (const check of entry.checks) {
+            await check.run(record(body));
+            verified.add(check.role);
+          }
+          seen.set(entry.ref.sha256, verified);
+          trace.stage = 'body';
+        },
+        (count) => {
+          trace.bodies += count;
+        },
+      );
+    }
   }
   function hit(id: unknown, reason: Reason) {
     const key = text(id);
@@ -142,6 +202,7 @@ export async function equipmentUsage(state: State, candidates: IdentifierSet) {
     ['routineIqcControl', 'ROUTINE_IQC', 'iqc'],
   ] as const) {
     const r = await root(key, false);
+    trace.stage = 'validate';
     if (!r) continue;
     if (r.schemaVersion !== 1) return unknown();
     const calendar = scope === 'iqc' ? record(r.calendar) : r;
@@ -203,6 +264,7 @@ export async function equipmentUsage(state: State, candidates: IdentifierSet) {
       await checkPage(record(page.baseline).content);
       await flowValues(record(page.workflow), checkPage);
     }
+    await flush();
     // Routine Reset preserves settlement metadata only. It has no archived inspection payload.
     if (resetLedger(r).entries.some((e) => e.scope !== scope)) return unknown();
   }
@@ -215,6 +277,7 @@ export async function equipmentUsage(state: State, candidates: IdentifierSet) {
   for (const key of standardKeys) {
     const r = (await root(key, true))!,
       reason = moduleReason[key];
+    trace.stage = 'validate';
     if (key === 'qualityMasterControl' && !record(r.libraries).fqc)
       return unknown();
     if (key === 'ipqcABMasterControl') record(r.scopes);
@@ -272,12 +335,21 @@ export async function equipmentUsage(state: State, candidates: IdentifierSet) {
           v.id;
         const ids = legacy.get(k);
         await visit(v.snapshot, !whole && v.id === lib.activeVersionId, ids);
-        if (ids && !ids.size) legacy.delete(k);
       }
       if (lib.workflow) await flowValues(lib.workflow, (v) => visit(v));
+      await flush();
     }
   }
-  if (legacy.size) return unknown();
+  for (const [key, ids] of legacy)
+    if (ids.size) {
+      trace.module = key.startsWith('ROUTINE_FQC/')
+        ? 'routineFqcControl'
+        : 'routineIqcControl';
+      trace.stage = 'validate';
+      return unknown();
+    }
+  enter('pieceCalibrationLedger');
+  trace.stage = 'validate';
   // Legacy replacement queue entries are proposals. The coordinator always
   // requires a fresh explicit edit; the resulting standard snapshot is read above.
   if (
@@ -334,6 +406,8 @@ export async function equipmentUsage(state: State, candidates: IdentifierSet) {
     const hash = text(e.checkpoint);
     if (checked.has(hash)) continue;
     if (checked.size >= 256) return unknown();
+    trace.stage = 'checkpoint';
+    trace.checkpoints++;
     const point = await readRecoveryManifest(env.STATE_ARCHIVE, hash);
     if (
       point.intent !== e.intentDigest ||
@@ -370,11 +444,76 @@ export async function equipmentUsage(state: State, candidates: IdentifierSet) {
 }
 
 export async function verifiedEquipmentUsage(
-  ...args: Parameters<typeof equipmentUsage>
+  state: State,
+  candidates: IdentifierSet,
+  operation:
+    | 'eligibility'
+    | 'apply'
+    | 'save'
+    | 'submit'
+    | 'approve'
+    | 'restore',
 ) {
+  const trace: ReadContext = {
+    module: 'catalog',
+    stage: 'validate',
+    aggregates: 0,
+    bodies: 0,
+    bodiesVerified: 0,
+    checkpoints: 0,
+    operation,
+    requestId: crypto.randomUUID(),
+  };
+  const started = Date.now();
+  // A suspended upstream read can outlast the browser's observation. This
+  // emits one phase marker without ending the operation or changing its result.
+  const delayed = setTimeout(
+    () =>
+      console.info(
+        '[equipment-reference-wait]',
+        JSON.stringify({ ...trace, elapsedMs: Date.now() - started }),
+      ),
+    10000,
+  );
   try {
-    return await equipmentUsage(...args);
-  } catch {
-    throw new DraftConflict('EQUIPMENT_REFERENCES_UNVERIFIED', 503);
+    const result = await equipmentUsage(state, candidates, trace);
+    console.info(
+      '[equipment-reference-complete]',
+      JSON.stringify({
+        ...trace,
+        elapsedMs: Date.now() - started,
+        outcome: result.blocked.size ? 'referenced' : 'clear',
+      }),
+    );
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    const reasons: Record<string, string> = {
+      FIXTURE_STANDARD_RECORD_SIZE: 'object-size',
+      SNAPSHOT_JSON_LIMIT: 'object-size',
+      FIXTURE_STANDARD_RECORD_MISSING: 'missing-object',
+      FIXTURE_STANDARD_RECORD_INTEGRITY: 'digest-mismatch',
+      FIXTURE_STANDARD_RECORD_REFERENCE: 'invalid-reference',
+      FIXTURE_STANDARD_RECORD_ENCODING: 'invalid-encoding',
+      FIXTURE_STANDARD_RECORD_SHAPE: 'invalid-shape',
+      EQUIPMENT_REFERENCES_UNVERIFIED: 'invalid-shape',
+      RESET_CHECKPOINT_UNVERIFIED: 'unverified-checkpoint',
+    };
+    const reason =
+      reasons[message] ??
+      (error instanceof SyntaxError
+        ? 'invalid-json'
+        : error instanceof Error &&
+            ['TimeoutError', 'AbortError'].includes(error.name)
+          ? 'interrupted'
+          : 'read-failed');
+    const details = { ...trace, reason };
+    console.info(
+      '[equipment-reference-incomplete]',
+      JSON.stringify({ ...details, elapsedMs: Date.now() - started }),
+    );
+    throw new DraftConflict('EQUIPMENT_REFERENCES_UNVERIFIED', 503, details);
+  } finally {
+    clearTimeout(delayed);
   }
 }

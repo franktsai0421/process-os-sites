@@ -242,7 +242,7 @@ export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<Eq
      const role=command.action==='apply'||command.action==='restore'?'edit':command.action;
      if(!context.allowed('view')||!context.allowed(role))throw new DraftConflict('FORBIDDEN',403);
      if(!contextState)throw new DraftConflict('EQUIPMENT_REFERENCES_UNVERIFIED',503);
-     return verifiedEquipmentUsage(contextState,ids).then(evidence=>{
+     return verifiedEquipmentUsage(contextState,ids,command.action as 'apply'|'save'|'submit'|'approve'|'restore').then(evidence=>{
      for(const reason of evidence.blocked.values())throw new DraftConflict('EQUIPMENT_USED_'+reason,422);
      checked=ids;ordinaryEffective=evidence.effectiveIds;
        return applyVerified(control,command,context);

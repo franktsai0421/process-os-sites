@@ -1,3 +1,4 @@
+import {DraftConflict} from '@/lib/shared-draft';
 import {verifiedEquipmentUsage} from '@/lib/equipment-usage';
 import {fixtureDiagnosticGET} from '@/lib/equipment-fixture-diagnostic';
 import {testRemovalGrant,fixtureRemovalActor,verifyFixtureRemoval} from '@/lib/equipment-test-removal';
@@ -71,12 +72,12 @@ async function deletionCheck(request:Request,id:string){
  const rows=control.workflow?.working.equipment??control.versions.find(v=>v.id===control.activeVersionId)?.equipment??[];
  if(!rows.some(r=>r.id===id))return reply({error:'ENTITY_REMOVED_OR_AMBIGUOUS'},409);
  try{
-   const {blocked}=await verifiedEquipmentUsage(state,new Set([id]));
+   const {blocked}=await verifiedEquipmentUsage(state,new Set([id]),'eligibility');
    const after=await readState({keys:authKeys});
    if(!await authorized(after))return reply({error:'FORBIDDEN'},403);
    if(after.revision!==state.revision)return reply({error:'DATA_CHANGED'},409);
    return reply({eligible:!blocked.has(id),reason:blocked.get(id)??null});
- }catch{return reply({error:'EQUIPMENT_REFERENCES_UNVERIFIED'},503);}
+ }catch(error){return reply({error:'EQUIPMENT_REFERENCES_UNVERIFIED',...(error instanceof DraftConflict&&{details:error.details})},503);}
 }
 
 export async function GET(request: Request) {

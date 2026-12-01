@@ -1,5 +1,7 @@
-import { createHash } from 'node:crypto';
-import { env } from 'cloudflare:workers';
+import {
+  checkedEquipmentRecord,
+  visitEquipmentRecords,
+} from './equipment-record-reader';
 import type { State } from './process-state';
 import {
   standardKeys,
@@ -7,7 +9,7 @@ import {
   liveSnapshots,
 } from './piece-calibration-master';
 import { isImmutableRecordBody } from './state-records';
-import { maximumJsonBytes, readBoundedBody } from './snapshot-redaction.mjs';
+import { maximumJsonBytes } from './snapshot-redaction.mjs';
 
 type Ref = { key: string; sha256: string };
 type Usage = 'items' | 'scopes' | 'effective';
@@ -22,25 +24,6 @@ const equipmentFields = new Set([
   'targetEquipmentId',
   'activeEquipmentId',
 ]);
-
-export async function checkedEquipmentRecord(ref: Ref) {
-  if (!isImmutableRecordBody({ __immutableBody: ref })) return fail();
-  const obj = await env.STATE_ARCHIVE.get(ref.key);
-  if (!obj) throw Error('FIXTURE_STANDARD_RECORD_MISSING');
-  if (obj.size <= 0 || obj.size > maximumJsonBytes)
-    throw Error('FIXTURE_STANDARD_RECORD_SIZE');
-  const bytes = await readBoundedBody(obj.body, maximumJsonBytes);
-  if (
-    bytes.length !== obj.size ||
-    createHash('sha256').update(bytes).digest('hex') !== ref.sha256
-  )
-    throw Error('FIXTURE_STANDARD_RECORD_INTEGRITY');
-  const value: unknown = JSON.parse(
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-  );
-  if (!value || typeof value !== 'object') return fail();
-  return value;
-}
 
 // The catalog encoder never receives these read-only facts. The caller's State
 // and the exact piece bind them to a single revision and request.
@@ -160,15 +143,22 @@ export async function fixtureStandardEvidence(
     visit(root, true);
     // Only digests and checked roles survive a body. A repeated historical
     // alias cannot multiply its payload in memory or in a JSON string.
-    for (const [sha, { ref, roles }] of refs) {
-      const prior = verified.get(sha);
-      if (prior && [...roles].every((role) => prior.has(role))) continue;
-      if (!prior && verified.size >= 8192) return fail();
-      const body = await checkedEquipmentRecord(ref);
+    const required = [...refs.values()].filter(({ ref, roles }) => {
+      const prior = verified.get(ref.sha256);
+      return !prior || [...roles].some((role) => !prior.has(role));
+    });
+    if (
+      verified.size +
+        required.filter(({ ref }) => !verified.has(ref.sha256)).length >
+      8192
+    )
+      return fail();
+    await visitEquipmentRecords(required, async ({ ref, roles }, body) => {
+      const prior = verified.get(ref.sha256);
       if (!prior) visit(body, false);
       validate(body, roles);
-      verified.set(sha, new Set([...(prior ?? []), ...roles]));
-    }
+      verified.set(ref.sha256, new Set([...(prior ?? []), ...roles]));
+    });
   }
   return { state, piece, mentioned, historicalIds, effectiveIds };
 }

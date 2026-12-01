@@ -204,8 +204,42 @@ void test('ordinary approved equipment removal checks structured standards, reco
         ],
       }),
     });
-    assert.equal((await probe()).status, 503);
+    async function unavailable(module, stage, reason) {
+      const response = await probe(),
+        data = await response.json();
+      assert.equal(response.status, 503);
+      assert.equal(data.error, 'EQUIPMENT_REFERENCES_UNVERIFIED');
+      assert.equal(data.details.module, module);
+      assert.equal(data.details.stage, stage);
+      assert.equal(data.details.reason, reason);
+      assert.match(data.details.requestId, /^[a-f0-9-]{36}$/);
+      assert.deepEqual(
+        Object.keys(data.details).sort(),
+        [
+          'aggregates',
+          'bodies',
+          'bodiesVerified',
+          'checkpoints',
+          'module',
+          'operation',
+          'reason',
+          'requestId',
+          'stage',
+        ].sort(),
+      );
+    }
+    await unavailable('routineFqcControl', 'validate', 'invalid-shape');
     await install({ routineFqcControl: null });
+    const broken = await variant({ id: 'quarantined-probe', equipmentId: '' });
+    const brokenRoot = await get(broken),
+      brokenBody =
+        brokenRoot.libraries.fqc.versions.at(-1).snapshot.__immutableBody;
+    await install({ qualityMasterControl: broken });
+    await bucket.put(brokenBody.key, '{"items":[]}');
+    await unavailable('qualityMasterControl', 'body', 'digest-mismatch');
+    await bucket.delete(brokenBody.key);
+    await unavailable('qualityMasterControl', 'body', 'missing-object');
+    await install({ qualityMasterControl: harmless });
     const unusedBaseline = await state();
     await f.send('operator', { action: 'newPlan', ids: [id] });
     await expectProbe('CALIBRATION');
@@ -229,7 +263,11 @@ void test('ordinary approved equipment removal checks structured standards, reco
       ledger.audit.at(-1).checkpoint +
       '.json';
     await bucket.delete(archive);
-    assert.equal((await probe()).status, 503);
+    await unavailable(
+      'pieceCalibrationLedger',
+      'checkpoint',
+      'unverified-checkpoint',
+    );
     // The following approval uses the isolated original never-used scenario.
     await f.db
       .prepare(

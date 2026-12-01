@@ -490,6 +490,7 @@
       try { if(readBeginRecovery())readUnavailable=true; } catch { readUnavailable=true; }
       if(action==='save'&&!client?.hasUnknown())pendingSaveBatch=null;
       message=error.message==='SYNC_CONFIRMATION_REQUIRED'?t('同步回應尚未核對；輸入與原值保留，請先重新載入核對，不會自動重送。','Chưa đối chiếu phản hồi đồng bộ; giữ dữ liệu nhập và giá trị gốc, hãy tải lại đối chiếu; không tự gửi lại.'):error.message;
+      if(error.details?.requestId&&error.details?.reason)message=evidenceMessage(error.details);
       if(Array.isArray(error.details?.issues)){
         const flow=control.workflow;
         problemSnapshot={kind:action==='submit'?'saved':'case',id:action==='submit'?flow.saved?.id:more.versionId||flow.pendingId,generation:flow.generation};
@@ -945,6 +946,9 @@
     });
   }
 
+  function evidenceMessage(details){
+    return t('引用查核未完成，已保留草稿。','Chưa xác minh xong tham chiếu. Đã giữ bản nháp.')+' '+[details.module,details.stage,details.reason,details.requestId].join(' / ');
+  }
   function usageMessage(reason){
     const labels={FQC:['FQC','FQC'],IQC:['IQC','IQC'],IPQC_AB:['IPQC-AB','IPQC-AB'],IPQC_C:['IPQC-C','IPQC-C'],
       ROUTINE_FQC:['例行 FQC','FQC định kỳ'],ROUTINE_IQC:['例行 IQC','IQC định kỳ'],CALIBRATION:['校準紀錄','hồ sơ hiệu chuẩn'],
@@ -1737,15 +1741,15 @@
       if(persisted){
         const query=fixtureCandidate?'fixtureRemoval':'deletionCheck';
         const response=await fetch(api+'?'+query+'='+encodeURIComponent(id),{cache:'no-store',headers:headers(),signal:action.controller.signal});
-        const proof=response.ok?await response.json():null;
+        const proof=await response.json();
         if(!sameContext()||!transferOwnerCurrent(owner)||referenceAction!==action)return;
-        if(proof?.eligible!==true||(fixtureCandidate&&proof.pieceId!==id)){
-          message=proof?.reason?usageMessage(proof.reason):t('無法核實刪除資格，已保留草稿。','Không thể xác minh điều kiện xóa. Đã giữ bản nháp.');
+        if(!response.ok||proof?.eligible!==true||(fixtureCandidate&&proof.pieceId!==id)){
+          message=proof?.details?.requestId?evidenceMessage(proof.details):proof?.reason?usageMessage(proof.reason):t('無法核實刪除資格，已保留草稿。','Không thể xác minh điều kiện xóa. Đã giữ bản nháp.');
           return;
         }
       }
     } catch {
-      if(sameContext()&&referenceAction===action)message=t('引用檢查未完成，已保留草稿。','Chưa xác minh được tham chiếu. Đã giữ bản nháp.');
+      if(sameContext()&&referenceAction===action)message=action.controller.signal.aborted?t('頁面等候 45 秒後仍未收到查核結果，已保留草稿。','Trang chưa nhận được kết quả sau 45 giây. Đã giữ bản nháp.'):t('引用檢查未完成，已保留草稿。','Chưa xác minh được tham chiếu. Đã giữ bản nháp.');
       return;
     } finally {clearTimeout(timer);if(referenceAction===action){referenceAction=null;if(sameContext()&&transferOwnerCurrent(owner))render();}}
     if(!sameContext()||action.controller.signal.aborted||!transferOwnerCurrent(owner)||JSON.stringify(item)!==before)return;
