@@ -5,57 +5,44 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 const require = createRequire(import.meta.url);
 const { fixture } = require('../scripts/equipment-atomic-fixture.cjs');
-void test('all equipment removal stages verify distinct historical records under storage latency', async () => {
-  const baseline = process.env.EQUIPMENT_USAGE_SERIAL_BASELINE === '1';
-  // A serial 64-object scan at 1,330 ms per object takes about 85 seconds.
-  // This is a synthetic latency scenario, independent of hosted timing attribution.
-  const slow = process.env.EQUIPMENT_USAGE_SLOW_ARCHIVE === '1';
-  const headerDelayMs = slow ? 1030 : 15;
-  const bodyDelayMs = slow ? 300 : 5;
-  for (let round = 0; round < (slow ? 1 : 3); round++) {
+void test('all removal stages batch 53 active/open AB bodies and ignore archives', async () => {
+  const baseline = process.env.EQUIPMENT_USAGE_V128_BASELINE === '1';
+  // Recreate the observed request shape with invented contents only.
+  const headerDelayMs = 30, bodyDelayMs = 5;
+  for (let round = 0; round < 3; round++) {
     const h = await fixture();
     try {
-      const archives = new Set(),
-        versions = [];
+      const selected = new Set(), old = new Set();
       let bytes = 0;
-      for (let v = 0; v < 64; v++) {
-        const snapshot = {
-          items: Array.from({ length: 192 }, (_, i) => ({
-            id: 'item-' + i,
-            equipmentId: '',
-            name: '件數與尺寸 ' + i,
-            method:
-              'Compare both faces and record the largest measured deviation.',
-            tolerance: v / 1000,
-            checkNo: 'F-' + i,
-          })),
-        };
-        const body = JSON.stringify(snapshot);
-        archives.add(
-          'state-records/v1/' +
-            createHash('sha256').update(body).digest('hex') +
-            '.json',
-        );
-        bytes += Buffer.byteLength(body);
-        versions.push({ id: 'history-' + v, status: 'superseded', snapshot });
+      function library(scope, withDraft = false) {
+        const versions = (withDraft ? ['approved', 'draft', 'superseded'] : ['approved', 'superseded']).map((status) => {
+          const equipmentId = status === 'superseded' ? 'source' : '';
+          const snapshot = { items: [{ id: 'measure', name: scope + '/' + status, equipmentId }] };
+          const body = JSON.stringify(snapshot);
+          const key = 'state-records/v1/' + createHash('sha256').update(body).digest('hex') + '.json';
+          (status === 'superseded' ? old : selected).add(key);
+          if (status !== 'superseded') bytes += Buffer.byteLength(body);
+          return { id: scope + '/' + status, status, snapshot };
+        });
+        return { activeVersionId: versions[0].id, versions };
       }
       await h.mutate((values) => {
-        const empty = { activeVersionId: null, versions: [] };
+        const scopes = Object.fromEntries(Array.from({ length: 29 }, (_, i) => ['A:' + i, library('A:' + i, i >= 5)]));
         Object.assign(values, {
-          qualityMasterControl: JSON.stringify({
-            libraries: { fqc: { activeVersionId: null, versions } },
-          }),
-          iqcMasterControl: JSON.stringify(empty),
-          ipqcCMasterControl: JSON.stringify(empty),
-          ipqcABMasterControl: JSON.stringify({ scopes: {} }),
+          qualityMasterControl: JSON.stringify({ libraries: { fqc: library('FQC') } }),
+          iqcMasterControl: JSON.stringify(library('IQC')),
+          ipqcCMasterControl: JSON.stringify(library('C', true)),
+          ipqcABMasterControl: JSON.stringify({ scopes }),
         });
       });
+      assert.equal(selected.size, 57);
       let inFlight = 0,
         peak = 0,
         gets = 0;
       const original = h.env.STATE_ARCHIVE.get.bind(h.env.STATE_ARCHIVE);
       h.env.STATE_ARCHIVE.get = async (key) => {
-        if (!archives.has(key)) return original(key);
+        assert(!old.has(key), "archived standard should not be read");
+        if (!selected.has(key)) return original(key);
         gets++;
         inFlight++;
         peak = Math.max(peak, inFlight);
@@ -114,13 +101,10 @@ void test('all equipment removal stages verify distinct historical records under
           gets,
           peak,
         });
-        if (slow && !baseline) {
-          assert(timings.at(-1).ms < 45_000, name + ' exceeded the 45s budget');
-        }
-        assert.equal(gets, 64, name);
+        assert.equal(gets, 57, name);
         assert.equal(inFlight, 0);
         assert(
-          baseline ? peak === 1 : peak === 6,
+          baseline ? peak === 2 : peak === 6,
           name + ' concurrency ' + peak,
         );
         return out;

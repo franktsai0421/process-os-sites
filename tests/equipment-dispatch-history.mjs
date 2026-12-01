@@ -25,8 +25,8 @@ export async function installDispatchHistory(f) {
       const revision = ordinal++;
       const items = Array.from({ length: 192 }, (_, j) => ({
         id: 'item-' + j,
-        inspectionMode: 'equipment',
-        equipmentId: 'other-' + (j % 31),
+        inspectionMode: i === 0 ? 'manual' : 'equipment',
+        equipmentId: i === 0 ? '' : 'other-' + (j % 31),
         name: 'Synthetic inspection ' + j,
         drawing: 'fixture-' + revision,
         tolerance: '±0.02 mm',
@@ -36,14 +36,14 @@ export async function installDispatchHistory(f) {
       const ref = await store({ items });
       historyBytes += Buffer.byteLength(JSON.stringify({ items }));
       distinct.add(ref.sha256);
-      lastBody = ref;
+      if (i === 0) lastBody = ref;
       versions.push({
         id: 'revision-' + revision,
-        status: 'superseded',
+        status: i === 0 ? 'approved' : 'superseded',
         snapshot: { __immutableBody: ref },
       });
     }
-    return { activeVersionId: null, versions };
+    return { activeVersionId: versions[0].id, versions };
   }
   const empty = { schemaVersion: 1, jobs: [], documents: [], cases: [] };
   const records = {

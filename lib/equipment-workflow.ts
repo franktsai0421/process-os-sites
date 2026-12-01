@@ -123,7 +123,7 @@ export function equipmentWorkflowForRequest(request?:Request):WorkflowAdapter<Eq
      },
      semantic:content=>({...content,issues:content.issues.map(({resolvedAt:_at,resolvedBy:_by,resolvedById:_id,...issue})=>issue)}),
      structure(content,previous){
-       if(lockedDateChanges(active?.equipment||[],content.equipment,state.values.pieceCalibrationLedger).length)throw new DraftConflict('CALIBRATION_DATES_LOCKED',422);
+       if(lockedDateChanges((active?.equipment||[]).filter(row=>!checked.has(row.id)||content.equipment.some(candidate=>candidate.id===row.id)),content.equipment,state.values.pieceCalibrationLedger).length)throw new DraftConflict('CALIBRATION_DATES_LOCKED',422);
        const removed=previous.equipment.filter(row=>!content.equipment.some(next=>next.id===row.id));
        if(removed.length){
          const references=(value:unknown,id:string):boolean=>!!value&&typeof value==='object'&&(Array.isArray(value)?value.some(row=>references(row,id)):Object.entries(value).some(([key,row])=>['equipmentId','sourceEquipmentId','targetEquipmentId','activeEquipmentId'].includes(key)&&row===id||typeof row==='object'&&references(row,id)));
