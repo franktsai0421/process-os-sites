@@ -41,6 +41,22 @@ void test('fresh Save read merges old nonconflicting guards and matrix cells whi
  const row=r.body.control.workflow.saved.content.scopes['A:G'].items[0];assert.equal(row.standard,'Mine');assert.equal(row.methodText,'Peer before read');assert.deepEqual(row.productCodes,['P1','P2']);
  const after=f.snapshot();assert.equal((await send(f,c)).status,200);assert.deepEqual(f.snapshot(),after,'exact receipt replay never writes again');
 });
+void test('a delayed older Save receipt cannot replace the latest successful Save action',async t=>{
+ const {f,g,id}=await setup(t),first=await command(f,g,[set(id,'standard','','First')]);
+ assert.equal((await send(f,first)).status,200);
+ const next=await command(f,await group(f),[set(id,'standard','First','Second')]);
+ next.sequence=first.sequence+1;
+ const saved=await send(f,next);
+ assert.equal(saved.status,200,JSON.stringify(saved.body));
+ const stamp=saved.body.control.lastSaveAction;
+ assert.equal(stamp.savedId,saved.body.receipt.savedId);
+ const before=f.snapshot(),replayed=await send(f,first);
+ assert.equal(replayed.status,200);
+ assert.notEqual(replayed.body.receipt.savedId,stamp.savedId);
+ assert.deepEqual(replayed.body.control.lastSaveAction,stamp);
+ assert.deepEqual(f.snapshot(),before);
+});
+
 void test('fresh pins never bypass a genuine same-field dependency conflict or pending lock',async t=>{
  const {f,g,id}=await setup(t);await peer(f,id,'standard','Peer');const c=await command(f,g,[set(id,'standard','','Mine')]),before=f.snapshot(),r=await send(f,c);
  assert.equal(r.status,409);assert.equal(r.body.error,'DEPENDENCY_CHANGED_RECONFIRM');assert.equal(r.body.details.scope,'A:G');assert.deepEqual(f.snapshot(),before);

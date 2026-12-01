@@ -829,6 +829,12 @@ void test('two signed-in editors save and reopen the whole-module snapshot; unch
   await waitLoaded(second);
   const noop = await save(second, 'unchanged', null);
   assert.deepEqual(noop, previous);
+  const currentAction = (await s.state()).root.moduleDraft.lastSaveAction;
+  assert.deepEqual(currentAction.actor, {id:'compiled-editor', name:'Synthetic editor'});
+  assert.equal(currentAction.savedId, previous.id);
+  assert.equal(currentAction.unchanged, true);
+  assert(Date.parse(currentAction.at) >= Date.parse(previous.at));
+  assert.match(await second.page.locator('[data-ab-last-save]').innerText(), /Synthetic editor.*nội dung không đổi/);
   assert(
     (await second.page.locator('[data-vd-saver]').innerText()).includes(
       previous.actor.name,
@@ -844,9 +850,21 @@ void test('two signed-in editors save and reopen the whole-module snapshot; unch
       'compiled-editor',
     ),
   );
+  const reopened = await s.open('compiled-viewer');
+  await reopened.go();
+  assert.match(await reopened.page.locator('[data-ab-last-save]').innerText(), /Synthetic editor.*內容無變更/);
+  assert((await reopened.page.locator('[data-vd-saver]').innerText()).includes(previous.actor.name));
+  const forbidden = await s.cmd(reopened, 'save');
+  assert.equal(forbidden.status,403);
+  assert.deepEqual((await s.state()).root.moduleDraft.lastSaveAction,currentAction);
   const next = await save(second, 'editor-two', 'Valid second edit');
   assert.equal(next.actor.id, 'compiled-editor');
   assert.notEqual(next.id, previous.id);
+  const nextAction = (await s.state()).root.moduleDraft.lastSaveAction;
+  assert.equal(nextAction.savedId,next.id);
+  assert.equal(nextAction.unchanged,false);
+  assert.equal(nextAction.actor.id,next.actor.id);
+  assert.equal(nextAction.at,next.at);
   assert(Date.parse(next.at) > Date.parse(previous.at));
   assert.equal(
     next.content.scopes['A:GROUP-1'].items[0].standard,
@@ -957,4 +975,64 @@ void test('action preparation rereads a newer saved revision, rejects drift afte
   const basis = await s.call(forbidden, 'GET', 'module=1&actionBasis=1');
   assert.equal(basis.status, 403);
   assert.equal(basis.body.control, undefined);
+});
+
+void test('custom frequency correction keeps the original sampling text through Save, Submit and independent review', async (t) => {
+  const rule = {id:'synthetic-custom',cadence:'batch',kind:'custom',name:'',value:'Đọc hướng dẫn / 必核條件（依條件取樣）'};
+  const s = await setup(t,{rules:[rule]});
+  const initial = (await s.state()).root.moduleDraft.workflow.saved;
+  const editor = await s.open('compiled-editor',390,'vi');
+  const submitter = await s.open('compiled-submitter');
+  const post = (page, action) => page.waitForResponse(r => r.request().method()==='POST' &&
+    new URL(r.url()).searchParams.get('module')==='1' && r.request().postDataJSON()?.command?.action===action);
+  const submit = async () => {
+    await submitter.go();
+    await submitter.page.locator('#ipqcab-submit').click();
+    const dialog=submitter.page.locator('dialog[open]');
+    await dialog.locator('textarea').fill('Synthetic frequency verification');
+    const response=post(submitter.page,'submit');
+    await dialog.locator('button[type=submit]').click();
+    return response;
+  };
+  assert.equal((await submit()).status(),422);
+  await submitter.page.locator('.vd-errors article').filter({hasText:'自訂項目名稱'}).first().waitFor({state:'attached'});
+  assert.deepEqual((await s.state()).root.moduleDraft.workflow.saved, initial);
+  await editor.go();
+  await editor.page.locator('[data-ab-edit-item]').first().click();
+  assert.equal(await editor.page.locator('.ab-rule-value').inputValue(),rule.value);
+  assert.equal(await editor.page.locator('.ab-rule-name').inputValue(),'');
+  const chosenName='Kiểm tra theo hướng dẫn';
+  await editor.page.locator('.ab-rule-name').fill(chosenName);
+  await editor.page.locator('#ab-apply').click();
+  const persisted = post(editor.page,'save');
+  await editor.page.locator('#ipqcab-save').click();
+  assert.equal((await persisted).status(),200);
+  const expected=[{...rule,name:chosenName}];
+  const state=await s.state();
+  const saved=state.root.moduleDraft.workflow.saved;
+  assert.equal(saved.actor.id,'compiled-editor');
+  assert.deepEqual(saved.content.scopes['A:GROUP-1'].items[0].rules,expected);
+  assert.deepEqual(state.root.moduleDraft.workflow.saves.find(v=>v.id===initial.id),initial);
+  const accepted=await submit();
+  assert.equal(accepted.status(),200,await accepted.text());
+  const {page,go}=s.admin;
+  await go();
+  await page.locator('#ipqcab-line').waitFor();
+  await page.evaluate(()=>{void ProcessDeliveryNavigation.approval('quality');});
+  const approve=page.locator('[data-ab-module-action=approve]').first();
+  await approve.waitFor({state:'attached'});
+  const closed=page.locator('details:not([open])').filter({has:approve});
+  while(await closed.count()) await closed.first().locator(':scope > summary').click();
+  await approve.click();
+  const reviewed=post(page,'approve');
+  await page.locator('dialog[open] button[type=submit]').click();
+  const result=await reviewed;
+  assert.equal(result.status(),200,await result.text());
+  const final=(await s.state()).root;
+  const member=final.scopes['A:GROUP-1'];
+  const effective=member.versions.find(v=>v.id===member.activeVersionId);
+  assert.equal(effective.status,'approved');
+  assert.deepEqual(effective.snapshot.items[0].rules,expected);
+  assert.equal(final.moduleDraft.workflow.cases.at(-1).result.actor.id,'frank');
+  assert.deepEqual(final.moduleDraft.workflow.saves.find(v=>v.id===initial.id),initial);
 });

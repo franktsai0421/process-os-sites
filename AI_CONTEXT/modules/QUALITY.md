@@ -413,6 +413,8 @@ The IQC check-item editor keeps visual/equipment mode, enabled status, ordered i
 
 2026-10-07 整份文稿取代 review5 逐群組批次：IPQC-AB 使用 moduleDraft 單一固定快照／案件，涵蓋全部 A/B 群組，以同次 CAS 整份鎖定、核准、發回或撤回。FQC／IQC／C／檢具及模具各自 whole-library，Submit 僅使用最後成功手動 Save；不代替使用者儲存。一般員工依模組存取權可編輯／儲存／送審／撤回，審核仍另查權限，自審明確確認並留下理由。根因、測試與日常限制見 [整份文稿驗收](../../docs/ipqc-reference/20261007-whole-module-progress.md)。
 
+IPQC-AB 整份草稿的最近成功存取人與時間記於 `moduleDraft.lastSaveAction`，與該次操作收據同一個 CAS 提交。內容無變更仍會留下本次操作者，既有快照的作者、時間與 ID 保留。重播收據不更新操作時間。舊紀錄沒有相符操作戳記時顯示尚無紀錄。按批次的自訂規則可先存草稿；送審需同時有名稱及取樣內容。全模組報錯欄指出缺少的欄位與規則序號；處理舊資料時保留原文、方式與規則 ID，只填寫業務已確認的名稱。
+
 ## Source routes
 
 2026-10-07 例行檢查操作回饋：主頁分開計畫／報告清單與申請分類，方框旁標草稿／待審。版本確認平台新增「例行檢查」第四分頁與 FQC／IQC／模具設備／檢具與測試設備四入口；目前僅 FQC 實作，計畫、執行／複測、免做、處置分組，固定案件在平台直接審核，品質資料庫不再重複計數。捨棄／復原、版本系譜、必要缺漏導引與理由政策詳見 [ROUTINE_FQC 模型](../models/ROUTINE_FQC.md)；[22 項回饋驗收](../../docs/routine-fqc/20261007-operations.md)。此理由例外只適用 routine-fqc scope，不修改品質標準及其他模組。

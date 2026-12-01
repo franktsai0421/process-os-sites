@@ -10,7 +10,9 @@ import {projectSharedVersion,type WorkflowAdapter,type VersionedControl,type Num
 // One immutable module save/case. Group versions remain compatible with process
 // source IDs and retain their earlier independent history.
 export type AbModuleSnapshot={scopes:Record<string,AbSnapshot>;bases:Record<string,string|null>};
-export type AbModuleControl=VersionedControl<AbModuleSnapshot>;
+export type AbModuleControl=VersionedControl<AbModuleSnapshot>&{
+ lastSaveAction?:{actor:{id:string;name:string};at:string;generation:string;savedId:string;unchanged:boolean};
+};
 export type AbModuleRoot=AbControl&{moduleDraft?:AbModuleControl};
 export function abModulePending(root:AbControl){return (root as AbModuleRoot).moduleDraft?.workflow?.pendingId;}
 
@@ -159,6 +161,15 @@ export function abModuleWorkflowAdapter():WorkflowAdapter<AbModuleSnapshot,AbMod
    };
   },
   apply(control,command,context){let flow=control.workflow!;
+   const recordSave=(result:ReturnType<typeof applyDraftCommand<AbModuleSnapshot>>)=>{
+    const receipt=result.receipt;
+    if(command.action==='save'&&!flow.receipts[command.operationId]&&receipt.savedId){
+     // Commit this stamp with the original receipt and state CAS. A replay does not become a new Save.
+     const {id,name}=context.actor;
+     control.lastSaveAction={actor:{id,name},at:context.at,generation:receipt.generation,savedId:receipt.savedId,unchanged:receipt.unchanged};
+    }
+    return result;
+   };
    if(command.moduleAction==='save-local-v1'&&!flow.receipts[command.operationId]){
     localSaveBasis(control,command,requestState);
     if(!context.allowed('view')||!context.allowed('edit'))throw new DraftConflict('FORBIDDEN',403);
@@ -169,7 +180,7 @@ export function abModuleWorkflowAdapter():WorkflowAdapter<AbModuleSnapshot,AbMod
     const candidate=applyAbLocalScopes(root,command,requestState,base,(context.allowed as (permission:string)=>boolean)('restore')===true&&(context.allowed as (permission:string)=>boolean)('create')===true);
     try{root=candidate;const next=snapshot(true);context.structure(next,next);
      const result=applyDraftCommand({...flow,working:next},command,{...context,allowed:p=>p==='save'?context.allowed('edit'):context.allowed(p)});
-     return result;
+     return recordSave(result);
     }catch(error){root=prior;throw error;}
    }
    if(command.action==='save'&&!flow.receipts[command.operationId]){const next=snapshot(true);context.structure(next,next);flow={...flow,working:next};}
@@ -177,7 +188,7 @@ export function abModuleWorkflowAdapter():WorkflowAdapter<AbModuleSnapshot,AbMod
    // current group content, not the module's working copy from its last Save.
    // The kernel clones this request-local view; this never saves implicitly.
    if(command.action==='submit'&&!flow.receipts[command.operationId])flow={...flow,working:snapshot(true,false)};
-   return applyDraftCommand(flow,command,context);
+   return recordSave(applyDraftCommand(flow,command,context));
   }
  };
 }
