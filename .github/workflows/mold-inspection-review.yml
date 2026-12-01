@@ -54,3 +54,4 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: node --test --test-concurrency=1 tests/test-mold-promotion-native.test.mjs tests/mold-inspection-projection.test.mjs tests/mold-tooling-projection.test.mjs tests/mold-test-routine-ui.test.mjs tests/piece-calibration-reset-model.test.mjs tests/routine-reset-assets.test.mjs tests/navigation-adapters.test.mjs tests/delivery-navigation.test.mjs tests/tooling-mold-master-ui.acceptance.mjs tests/tooling-mold-piece-guards.test.cjs
+      - run: node --test --test-concurrency=1 tests/mold-reference-media.test.mjs tests/mold-reference-media-ui.test.mjs

@@ -446,6 +446,7 @@
     <p>${h(t('Tần suất dùng chung; mã và ngày theo từng chiếc. Số lượng được tính tự động; đề nghị tạm ngưng tại Kiểm tra khuôn.','同組共用頻率；編號與日期各自填寫。在用數量自動計算；停用請從例行檢查申請。'))}</p>
     ${statusRead!=='ready'?`<p role="status">${h(statusRead==='error'?t('Không tải được trạng thái; tạm khóa ngày kiểm tra.','未能讀取檢查狀態；暫時鎖定檢查日期。'):t('Đang đọc trạng thái kiểm tra…','正在讀取檢查狀態…'))} ${statusRead==='error'?button('data-piece-retry',t('Thử lại','重試')):''}</p>`:''}
     <div class="tooling-piece-list">${pieceData.filter(p=>!isArchived(p)).map(renderPiece).join('')||`<small>${h(t('Không có chiếc đang dùng','目前沒有在用模具'))}</small>`}</div>
+    ${archived.length?renderMasterAlerts(statusAlerts(archived.map(p=>({...stateForPiece(p),mark:p.pieceCode})))):''}
     ${archived.length?`<details ${archiveOpen?'open':''}><summary>${h(t('Ngưng sử dụng / Đã thanh lý','停用／報廢紀錄'))} · ${archived.length}</summary><div class="tooling-piece-list">${archived.map(renderPiece).join('')}</div></details>`:''}`;
   };
   const loadStatuses=async()=>{

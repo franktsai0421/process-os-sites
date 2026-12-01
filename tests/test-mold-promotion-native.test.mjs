@@ -115,6 +115,16 @@ test('compiled TEST runs two mold pieces through real approved state, photos, di
   await post({action:'newPlan',ids},'reader',403);
   const {doc:planDoc}=await post({action:'newPlan',ids});
   assert.ok(planDoc);
+  const focus='focus='+encodeURIComponent(planDoc);
+  const combined=await get('?view=list&'+focus);
+  assert.equal(combined.focus.document.id,planDoc);assert.equal(combined.revision,revision);
+  assert.equal(combined.focus.document.status,'draft');assert.equal(combined.identityId,'writer');
+  assert.deepEqual(combined.items,(await get('?view=list')).items);
+  await call(f,'?view=list&'+focus,{id:'reviewer'},403);
+  await call(f,'?view=review&'+focus,{id:'reviewer'},400);
+  await call(f,'?view=tooling&'+focus,{id:'tooling'},400);
+  await call(f,'?view=list&pending-count=1&'+focus,{id:'reviewer'},400);
+  await call(f,'?view=list&focus=absent',{id:'reader'},404);
   const {document:{plan}}=await get('?view=list&document='+encodeURIComponent(planDoc));
   await post({action:'newPlan',ids:[b.id]},'writer',422);
   await post({action:'save',doc:planDoc,start:f.day,end:f.day});

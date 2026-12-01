@@ -3,6 +3,7 @@ import {readState,readSharedStateRow,stateRevisionIsCurrent,calibrationPermissio
 import {preparePieceCalibrationRecords,isImmutableRecordBody,readImmutableRecord} from '@/lib/state-records';
 import {archivedPieces,catalog,readLedger,effective,transition,stateFor,listFacts} from '@/lib/piece-calibration.mjs';
 import {listMaster,listDocuments,listLedger,reviewCatalog,reviewFacts,workStages} from '@/lib/piece-calibration-list.mjs';
+import {addEquipmentReferences,pinEquipmentReferences} from '@/lib/piece-calibration-reference.mjs';
 import {calibrationMetadata} from '@/lib/piece-calibration-metadata.mjs';
 import {prepareResetCheckpoint} from '@/lib/piece-calibration-checkpoint.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
@@ -75,6 +76,8 @@ async function handle(request:Request,write:boolean){
      }
    }
    const catalogView=review||work?reviewCatalog(items,archive,docs,document):{items,archive};
+   if(!review&&!work)addEquipmentReferences(catalogView,master);
+   else if(document)addEquipmentReferences(catalogView,master,new Set<string>(docs.find((d:{id:string})=>d.id===document)?.ids||[]));
    if(!await phase.current())return reply({error:'FORBIDDEN'},403);
    return reply({revision,actions,...catalogView,...(stages&&{stage,counts:{...stages.counts,items:items.length}}),docs,today,photoUploadAllowed:actions.includes('save')});
   }
@@ -104,6 +107,7 @@ async function handle(request:Request,write:boolean){
   }else{
    next=transition(ledger,master,cmd,{actor,now,today,uid:()=>crypto.randomUUID()});
    const target=next.docs.find((d:{id:string})=>d.id===cmd.doc);
+   if(cmd.action==='approve')pinEquipmentReferences(target,master);
    if(cmd.action==='newPlan')doc=next.docs.at(-1)?.id;
    if(target&&['save','submit','approve'].includes(cmd.action)){
     const photos=[...new Set<string>(target.rows.flatMap((r:{photos:string[]})=>r.photos))];

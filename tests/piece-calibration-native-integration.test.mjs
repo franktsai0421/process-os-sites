@@ -1,3 +1,4 @@
+import './piece-calibration-reference.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setup,pixel,photoEndpoint,endpoint} from './piece-calibration-native-fixture.mjs';

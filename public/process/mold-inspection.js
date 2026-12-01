@@ -19,6 +19,14 @@ const n=k=>names[k]?t(...names[k]):k;
 const apiPath='/api/mold-inspection';
 const stageKey='moldStage',modalId='mold-'+crypto.randomUUID();
 const photoPath=apiPath+'/photo',photoRead=photoPath+'?id=';
+const toolingPhoto='/api/tooling/photo?id=';
+const referenceLabel=()=>tr('器具參考圖','Ảnh tham khảo của khuôn');
+const referenceURL=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id)?toolingPhoto+id:'';
+function referenceImage(id,compact=false){
+ const src=referenceURL(id),label=referenceLabel(),missing=tr('無參考圖','Không có ảnh tham khảo');
+ const image=src?'<img src="'+src+'" loading="lazy" decoding="async" width="56" height="56" alt="">':'';
+ return '<span class="mold-reference'+(compact?' mold-reference-compact':'')+'">'+(src?'<a class="mold-reference-link" data-mold-reference href="'+src+'" aria-label="'+h(label)+'"><span aria-hidden="true">▧</span>'+image+'</a>':'<span class="mold-reference-empty" role="img" aria-label="'+h(missing)+'" title="'+h(missing)+'">▧</span>')+(compact?'':'<small>'+h(src?label:missing)+'</small>')+'</span>';
+}
 const title=()=>t('檢具與測試設備校準','Hiệu chuẩn dụng cụ và thiết bị thử nghiệm');
 const fieldLabel=(r,key)=>r[key+'Vi']?tr(r[key]||r[key+'Vi'],r[key+'Vi']):r[key];
 const fieldValue=(r,key)=>r[key]||r[key+'Vi']||'';
@@ -53,9 +61,14 @@ function selection(){
    flag.hidden=!count;flag.textContent=tr('已選 '+count+' 件','Đã chọn '+count);
  }
  get('[data-clear]').disabled=!selected.size;
- get('[data-selected-list]').innerHTML=[...selected].map(id=>pieceSummary(id)).join('');
+ const seen=new Set();
+ get('[data-selected-list]').innerHTML=[...selected].map(id=>pieceSummary(id,null,seen)).join('');
  get('[data-selection-details]').hidden=!selected.size;
  get('[data-selected-label]').textContent=t('已選設備','Thiết bị đã chọn')+' · '+selected.size;
+ const hint=get('[data-mold-selection-hint]');
+ hint.hidden=!hidden;
+ const guidance=hidden?tr('篩選藏了 '+hidden+' 件已選模具。要建立計畫，請到「篩選」按「清除所有篩選」；已選模具會保留。','Bộ lọc đang ẩn '+hidden+' khuôn đã chọn. Để lập kế hoạch, vào “Bộ lọc” và chọn “Xóa tất cả bộ lọc”. Các khuôn đã chọn vẫn được giữ.'):'';
+ if(hint.textContent!==guidance)hint.textContent=guidance;
  get('[data-create]').disabled=busy||!allowed('newPlan')||!selected.size||!!hidden||new Set(rows.filter(r=>selected.has(r.id)).map(r=>r.method)).size!==1;
 }
 function repaintFrom(control){
@@ -86,10 +99,14 @@ function masterDetails(r){
  const dates=group(t('校準狀態','Tình trạng hiệu chuẩn'),[[t('最近校準日','Lần hiệu chuẩn gần nhất'),r.dates?.calibratedAt],[t('有效期限','Ngày hết hạn'),r.dates?.expiresAt],[t('狀態','Trạng thái'),n(r.status)],[tr('入庫日期','Ngày nhập kho'),r.inboundDate],[tr('共用檢查頻率','Tần suất kiểm tra chung'),frequency(r)]]);
  return '<div class="cal-detail-grid">'+category+dates+'</div>';
 }
-function pieceSummary(id){
+function pieceSummary(id,doc,seen){
+ const frozen=doc?.status==='approved'&&['initial','retest'].includes(doc.kind);
+ const row=byId(id),photo=frozen?doc.rows?.find(row=>row.id===id)?.referencePhotoId:row?.referencePhotoId;
+ const key=(row?.toolId||id)+':'+referenceURL(photo),show=!seen.has(key);seen.add(key);
+ const image=show?referenceImage(photo):'';
  const r=byId(id);
- if(!r)return '<article class="cal-piece-summary"><strong>'+reference(id)+'</strong><p>'+t('目前設備主檔無此單件資料','Danh mục hiện tại không có thông tin thiết bị này')+'</p></article>';
- return '<article class="cal-piece-summary"><strong>'+reference(id)+'</strong><p>'+h(n(r.method))+' · '+t('有效期限','Hạn hiệu chuẩn')+' '+h(r.dates?.expiresAt||'—')+' · '+t('現況','Hiện trạng')+' <span class="cal-status" data-tone="'+h(r.status)+'">'+h(n(r.status))+'</span></p><details><summary>'+t('設備明細','Chi tiết thiết bị')+'</summary>'+masterDetails(r)+'</details></article>';
+ if(!r)return '<article class="cal-piece-summary"><div class="mold-summary-identity">'+image+'<strong>'+reference(id)+'</strong></div><p>'+t('目前設備主檔無此單件資料','Danh mục hiện tại không có thông tin thiết bị này')+'</p></article>';
+ return '<article class="cal-piece-summary"><div class="mold-summary-identity">'+image+'<strong>'+reference(id)+'</strong></div><p>'+h(n(r.method))+' · '+t('有效期限','Hạn hiệu chuẩn')+' '+h(r.dates?.expiresAt||'—')+' · '+t('現況','Hiện trạng')+' <span class="cal-status" data-tone="'+h(r.status)+'">'+h(n(r.status))+'</span></p><details><summary>'+t('設備明細','Chi tiết thiết bị')+'</summary>'+masterDetails(r)+'</details></article>';
 }
 function submittedInfo(d){
  const info=d.submitter;
@@ -119,11 +136,13 @@ function moldMasterCard(key,rows,total){
  const r=rows[0],due=rows.filter(p=>p.due).length,missing=rows.filter(p=>p.missing.includes('expiry')).length;
  const open=expandedMolds.has(key),count=rows.length===total?tr(total+' 件',''+total+' chiếc'):tr('顯示 '+rows.length+'／'+total+' 件','Hiện '+rows.length+' / '+total+' chiếc');
  const name=tr(r.name||r.nameVi,r.nameVi||r.name)||tr('未記錄名稱','Chưa ghi tên');
- return '<details class="rf-calendar-card mold-master" data-mold-master="'+h(key)+'"'+(open?' open':'')+'><summary><span class="mold-master-heading"><span class="cal-code">'+h(r.assetCode||unknownAsset())+'</span><strong>'+h(name)+'</strong></span>'+
- '<span class="mold-master-facts">'+[fieldLabel(r,'category'),frequency(r),count].filter(Boolean).map(v=>'<span>'+h(v)+'</span>').join('')+'</span>'+
- '<span class="mold-master-status">'+(due?'<span class="rf-period-chip cal-status" data-tone="expired">'+tr('到期 '+due+' 件',due+' đến hạn')+'</span>':'')+(missing?'<span class="rf-period-chip cal-status" data-tone="missing">'+tr('待補期限 '+missing+' 件',missing+' thiếu hạn')+'</span>':'')+
+ const filteredCategory=!!filters.elements.category?.value;
+ const alerts=[['maintenance',rows.filter(p=>p.status==='maintenance').length],['retired',rows.filter(p=>p.status==='retired').length],['failed',rows.filter(p=>p.status!=='retired'&&(p.currentlyFailed??['failed','suspended'].includes(p.status))).length]].filter(([,total])=>total);
+ return '<div class="mold-master-shell">'+referenceImage(r.referencePhotoId,true)+'<details class="rf-calendar-card mold-master" data-mold-master="'+h(key)+'"'+(open?' open':'')+'><summary><span class="mold-master-heading"><span class="cal-code">'+h(r.assetCode||unknownAsset())+'</span><strong>'+h(name)+'</strong></span>'+
+ '<span class="mold-master-facts">'+[!filteredCategory&&fieldLabel(r,'category'),frequency(r),count].filter(Boolean).map(v=>'<span>'+h(v)+'</span>').join('')+'</span>'+
+ '<span class="mold-master-status">'+alerts.map(([tone,total])=>'<span class="rf-period-chip cal-status" data-tone="'+tone+'">'+h(n(tone)+' · '+total)+'</span>').join('')+(due?'<span class="rf-period-chip cal-status" data-tone="expired">'+tr('到期 '+due+' 件',due+' đến hạn')+'</span>':'')+(missing?'<span class="rf-period-chip cal-status" data-tone="missing">'+tr('待補期限 '+missing+' 件',missing+' thiếu hạn')+'</span>':'')+
  '<span class="rf-period-chip cal-status" data-tone="available" data-mold-selected hidden></span><span class="mold-master-expand" aria-hidden="true"></span><span class="mold-master-expand-label">'+tr('單件明細與操作','Chi tiết và thao tác từng chiếc')+'</span></span></summary>'+
- '<div class="mold-master-pieces" data-mold-pieces>'+(open?rows.map(itemCard).join(''):'')+'</div></details>';
+ '<div class="mold-master-pieces" data-mold-pieces>'+(open?rows.map(itemCard).join(''):'')+'</div></details></div>';
 }
 // Project only this physical piece's approved documents; the master asset code is not a join key.
 function pieceCycles(piece,sourceDocs=state.docs){
@@ -195,7 +214,7 @@ function eventMarkup(e,repeat=0){
  const photos=(result?.photos||[]).filter(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id));
  const window=e.window||result?.retestTiming;
  const facts=[result?.date&&t('實際日 ','Ngày thực tế ')+result.date,result?.outcome&&n(result.outcome),result?.expiresAt&&t('有效至 ','Hạn đến ')+result.expiresAt,e.scheduled&&((tr('預定日期（越南） ','Ngày dự kiến (Việt Nam) ')))+windowText({start:e.scheduled,end:e.scheduledEnd||e.scheduled}),window&&((tr('核准預定日期（越南） ','Ngày dự kiến đã duyệt (Việt Nam) ')))+windowText(window),lateText(result?.date,window),e.retiredOn&&t('報廢日 ','Ngày thanh lý ')+e.retiredOn,e.reason,e.submitter?.at&&t('送審 ','Đã gửi ')+eventDay({review:e.submitter})+' '+(e.submitter.name||''),eventDay(e)?t('核准 ','Đã duyệt ')+eventDay(e)+' '+(e.review?.name||''):t('核准日期未記錄','Chưa ghi ngày duyệt')].filter(Boolean);
- return '<li data-step="'+h(e.kind)+'"><strong>'+h(n(e.kind))+(repeat?' · '+repeat:'')+'</strong><p>'+facts.map(h).join(' · ')+'</p>'+photos.map((id,i)=>'<a class="cal-evidence" href="'+photoRead+encodeURIComponent(id)+'" target="_blank" rel="noopener">'+t('照片 ','Ảnh ')+(i+1)+'</a>').join(' ')+'</li>';
+ return '<li data-step="'+h(e.kind)+'"><strong>'+h(n(e.kind))+(repeat?' · '+repeat:'')+'</strong><p>'+facts.map(h).join(' · ')+'</p>'+(isReport(e)?referenceImage(result?.referencePhotoId):'')+photos.map((id,i)=>'<a class="cal-evidence" href="'+photoRead+encodeURIComponent(id)+'" target="_blank" rel="noopener">'+t('照片 ','Ảnh ')+(i+1)+'</a>').join(' ')+'</li>';
 }
 function roundTimeline(c){
  let repeat=0;
@@ -310,11 +329,18 @@ function paintFeedback(focus=false){
  if(focus&&area.isConnected){area.focus({preventScroll:true});const box=area.getBoundingClientRect();if(box.bottom<0||box.top>innerHeight)area.scrollIntoView({block:'nearest'});}
 }
 function reconcile(verified){
- for(const [id,revision] of uncertain){
+ for(const [id,intent] of uncertain){
+   if(context.review&&!state.docs.some(d=>d.id===id)){
+     if(state.revision<intent.revision+(intent.ack?0:1))continue;
+     uncertain.delete(id);
+     if(intent.ack)notify(intent.label+' · '+t('已核准，待審清單已更新。','Đã duyệt. Danh sách chờ duyệt đã cập nhật.'),'success');
+     else notify(t('文件已不在待審清單；未收到核准回覆，請到模具檢查紀錄核對結果。','Hồ sơ không còn trong danh sách chờ duyệt; chưa nhận được phản hồi duyệt. Hãy kiểm tra lịch sử kiểm tra khuôn.'));
+     continue;
+   }
    const doc=verified?.id===id?verified:state.docs.find(d=>d.id===id);
    if(doc?.status==='approved'){
      uncertain.delete(id);notify(humanDoc(doc)+' · '+t('已核准，待審清單已更新。','Đã duyệt. Danh sách chờ duyệt đã cập nhật.'),'success');
-   }else if(verified?.id===id&&doc&&state.revision>revision){
+   }else if(verified?.id===id&&doc&&!intent.ack&&state.revision>intent.revision){
      uncertain.delete(id);notify(humanDoc(doc)+' · '+t('已讀回最新版本。請核對目前狀態','Đã tải phiên bản mới. Hãy kiểm tra trạng thái')+' · '+n(doc.status));
    }
  }
@@ -368,10 +394,10 @@ function renderDocs(){
  get('[data-doc-tools]').hidden=context.review;
  get('[data-doc-tools]').innerHTML=['','draft','pending'].map(status=>'<button type="button" class="rf-btn '+(status===docFilter?'primary':'')+'" data-doc-filter="'+status+'" aria-pressed="'+(status===docFilter)+'">'+(status?h(n(status)):t('全部','Tất cả'))+' · '+queue.filter(d=>!status||d.status===status).length+'</button>').join('');
  get('[data-doc-layout]').classList.toggle('has-selection',!!header);
- documents.innerHTML=rows.map(d=>d.kind==='failure'?'<article class="rf-calendar-document"><strong>'+d.ids.map(reference).join(', ')+'</strong><span>'+n('failed')+'</span>'+(allowed('branch')?((byId(d.ids[0])?.status!=='maintenance')?['retestRequest','pauseRequest','scrapRequest']:['retestRequest','scrapRequest']).map(k=>'<button class="rf-btn" data-branch="'+k+'" data-source="'+h(d.id)+'">'+(k==='retestRequest'?t('復測','Kiểm tra lại'):k==='pauseRequest'?tr('申請停用','Đề nghị tạm ngưng'):t('報廢','Thanh lý'))+'</button>').join(''):'')+'</article>':'<button type="button" class="rf-calendar-document '+(d.id===chosen?'selected':'')+'" data-open="'+h(d.id)+'"><span class="rf-calendar-doc-top"><strong>'+h(n(d.kind))+'</strong><span class="rf-tag">'+h(n(d.status))+'</span></span><small>'+d.ids.map(reference).join(' / ')+'</small>'+moldScheduleLine(d)+(Number.isSafeInteger(d.photoCount)?'<small>'+t('已存照片','Ảnh đã lưu')+' · '+d.photoCount+'</small>':'')+(d.status==='pending'&&submittedInfo(d)?'<small>'+submittedInfo(d)+'</small>':'')+'</button>').join('')||empty(t('此階段沒有工作','Không có việc ở bước này'));
+ documents.innerHTML=rows.map(d=>d.kind==='failure'?'<article class="rf-calendar-document"><strong>'+d.ids.map(reference).join(', ')+'</strong><span class="cal-status" data-tone="'+(byId(d.ids[0])?.status==='maintenance'?'maintenance':'failed')+'">'+h(n(byId(d.ids[0])?.status==='maintenance'?'maintenance':'failed'))+'</span>'+(allowed('branch')?((byId(d.ids[0])?.status!=='maintenance')?['retestRequest','pauseRequest','scrapRequest']:['retestRequest','scrapRequest']).map(k=>'<button class="rf-btn" data-branch="'+k+'" data-source="'+h(d.id)+'">'+(k==='retestRequest'?t('復測','Kiểm tra lại'):k==='pauseRequest'?tr('申請停用','Đề nghị tạm ngưng'):t('報廢','Thanh lý'))+'</button>').join(''):'')+'</article>':'<button type="button" class="rf-calendar-document '+(d.id===chosen?'selected':'')+'" data-open="'+h(d.id)+'"><span class="rf-calendar-doc-top"><strong>'+h(n(d.kind))+'</strong><span class="rf-tag">'+h(n(d.status))+'</span></span><small>'+d.ids.map(reference).join(' / ')+'</small>'+moldScheduleLine(d)+(Number.isSafeInteger(d.photoCount)?'<small>'+t('已存照片','Ảnh đã lưu')+' · '+d.photoCount+'</small>':'')+(d.status==='pending'&&submittedInfo(d)?'<small>'+submittedInfo(d)+'</small>':'')+'</button>').join('')||empty(t('此階段沒有工作','Không có việc ở bước này'));
  get('[data-doc-detail]').innerHTML=selectedDoc?[selectedDoc].map(d=>{
  const button=(a,name)=>allowed(a)?'<button class="rf-btn '+(['save','submit','approve'].includes(a)?'primary':'')+'" type="button" data-act="'+a+'" '+(a==='approve'&&(busy||uncertain.has(d.id)||confirmation?.id===d.id)?'disabled':'')+'>'+name+'</button>':'';
- const retestWindow=approvedRetestWindow(d);
+ const retestWindow=approvedRetestWindow(d),seenReferencePhotos=new Set();
  const evidence=(d.rows||[]).map(r=>'<article class="ri-batch"><strong>'+reference(r.id)+'</strong><p>'+(d.kind==='retest'?t('實際復測日','Ngày kiểm tra lại thực tế'):t('實際校準日','Ngày hiệu chuẩn thực tế'))+' '+h(r.date)+' · <b>'+t('本次判定','Kết quả lần này')+' '+h(n(r.outcome))+'</b>'+ (lateText(r.date,retestWindow)?' · <strong data-late>'+h(lateText(r.date,retestWindow))+'</strong>':'')+'</p>'+(r.photos||[]).map((id,i)=>'<a class="rf-photo" target="_blank" rel="noopener" href="'+photoRead+encodeURIComponent(id)+'">'+t('照片','Ảnh')+' '+(i+1)+'</a>').join(' ')+'</article>').join('');
  const fields=d.ids.map(id=>{const row=(d.rows||[]).find(r=>r.id===id);
  return '<fieldset data-row="'+h(id)+'"><legend>'+reference(id)+'</legend><label>'+(d.kind==='retest'?t('實際復測日','Ngày kiểm tra lại thực tế'):t('實際校準日','Ngày hiệu chuẩn thực tế'))+'<input type="date" name="day" aria-describedby="cal-day-'+h(id)+'" max="'+h(state.today)+'" value="'+h(row?.date)+'"><small id="cal-day-'+h(id)+'" data-date-error aria-live="polite"></small><small data-retest-late aria-live="polite"></small></label><label>'+t('判定','Kết quả')+choices('outcome',d.flow===2?['pass','fail']:['pass','fail','abnormal']).replace('value="'+h(row?.outcome)+'"','selected value="'+h(row?.outcome)+'"')+'</label><label>'+((tr('報告照片（送審時至少一張）','Ảnh báo cáo (ít nhất một khi gửi duyệt)')))+'<input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/gif" multiple></label><small>'+t('已存照片','Ảnh đã lưu')+' '+(row?.photos?.length||0)+'</small>'+(((row?.photos||[]).map((pid,i)=>'<a class="rf-photo" target="_blank" rel="noopener" href="'+photoRead+encodeURIComponent(pid)+'">'+tr('查看照片 ','Xem ảnh ')+(i+1)+'</a>').join(' ')))+'<small data-new-photos></small></fieldset>';}).join('');
@@ -387,7 +413,7 @@ function renderDocs(){
  const audit=events?'<details class="cal-audit"><summary>'+t('文件歷程','Lịch sử hồ sơ')+'</summary><ol>'+events+'</ol></details>':'';
  const plan=(detailContext.length?detailContext:state.docs).find(x=>x.kind==='plan'&&x.plan===d.plan);
  const facts=(d.status!=='draft'&&submittedInfo(d)?'<p><b>'+t('送審人／時間','Người gửi / thời điểm')+'</b> '+submittedInfo(d)+'</p>':'')+(plan?.start&&!(d.kind==='plan'&&d.status==='draft')?'<p><b>'+(d.kind==='retest'||d.kind==='retestRequest'?t('原校準計畫期間','Thời gian kế hoạch hiệu chuẩn ban đầu'):t('計畫期間','Thời gian kế hoạch'))+'</b> '+h(plan.start)+' ～ '+h(plan.end)+'</p>':'')+(d.kind==='retest'?'<p><b>'+((tr('核准的預定復測日期（越南）','Ngày kiểm tra lại dự kiến đã duyệt (Việt Nam)')))+'</b> '+(retestWindow?h(windowText(retestWindow)):t('未記錄','Chưa ghi nhận'))+'</p>':'')+(d.scheduled?'<p>'+sched+' '+h(windowText({start:d.scheduled,end:d.scheduledEnd||d.scheduled}))+'</p>':'')+(d.reason&&d.status!=='draft'?'<p><b>'+t('原因','Lý do')+'</b> '+h(d.reason)+'</p>':'');
- return '<section data-doc="'+h(d.id)+'"><button class="rf-btn" data-back>'+t('返回清單','Về danh sách')+'</button><h3>'+h(n(d.kind))+' · '+h(n(d.status))+'</h3><div class="cal-pieces">'+d.ids.map(pieceSummary).join('')+'</div>'+(last?.action==='return'?'<p>'+t('退回原因','Lý do trả về')+' '+h(last.reason)+'</p>':'')+facts+(d.status==='draft'?'':evidence)+'<div class="rf-actions">'+
+ return '<section data-doc="'+h(d.id)+'"><button class="rf-btn" data-back>'+t('返回清單','Về danh sách')+'</button><h3>'+h(n(d.kind))+' · '+h(n(d.status))+'</h3><div class="cal-pieces">'+d.ids.map(id=>pieceSummary(id,d,seenReferencePhotos)).join('')+'</div>'+(last?.action==='return'?'<p>'+t('退回原因','Lý do trả về')+' '+h(last.reason)+'</p>':'')+facts+(d.status==='draft'?'':evidence)+'<div class="rf-actions">'+
  (d.status==='draft'?fieldsForActor+'<div class="cal-draft-actions">'+button('save',t('儲存草稿','Lưu nháp'))+'<div class="cal-submit"><button class="rf-btn primary" type="button" data-act="submit" disabled>'+t('送審','Gửi duyệt')+'</button><small data-submit-hint></small></div>'+(d.flow===2?button('discard',t('放棄草稿','Bỏ bản nháp')):'')+'</div>':d.status==='pending'?(context.review?button('approve',t('核准','Phê duyệt'))+(d.flow===2?button('return',t('退回','Trả về')):''):(d.flow===2?button('withdraw',t('撤回','Thu hồi')):'')):d.kind==='handling'&&!state.docs.some(x=>x.plan===d.plan&&x.kind==='scrap'&&x.ids.includes(d.ids[0]))?button('scrap',n('scrap')):'')+'</div><p role="status" class="cal-draft-notice" data-draft-notice></p>'+confirmPanel(d)+audit+'</section>';}).join(''):empty(header?t('正在讀取文件…','Đang tải hồ sơ…'):t('選擇一筆工作開始','Chọn một hồ sơ'));
  updateDraftControls();
 }
@@ -491,7 +517,8 @@ function checkDocument(data,id){
 }
 function revokeView(){
  state=undefined;detailDoc=null;detailContext=[];chosen=null;confirmation=null;pieceIndex.clear();selected.clear();uncertain.clear();dirty=false;needsRead=false;feedback=null;
- for(const selector of ['[data-reset]','[data-archived]','[data-review-feedback]','[data-selection-details]'])get(selector).hidden=true;
+ for(const selector of ['[data-reset]','[data-archived]','[data-review-feedback]','[data-selection-details]','[data-mold-selection-hint]'])get(selector).hidden=true;
+ get('[data-mold-selection-hint]').textContent='';
  for(const selector of ['[data-selected-list]','[data-archived-list]','[data-mold-totals]','[data-doc-detail]','[data-doc-tools]','[data-cycle-list]','[data-count]'])get(selector).replaceChildren();
  for(const el of pane.querySelectorAll('[data-mold-stage-count],[data-mold-stages] .rf-flow-count'))el.textContent='';
  for(const el of pane.querySelectorAll('[data-create],[data-clear]'))el.disabled=true;
@@ -500,10 +527,10 @@ function revokeView(){
 }
 function readFailure(error){
  if(!context.current()||error.message==='DELIVERY_SUPERSEDED')return;
- if(error.message==='AUTHORITY_CHANGED'||[401,403,404].includes(error.http)){
+ if(error.message==='AUTHORITY_CHANGED'||[401,403].includes(error.http)||(error.http===404&&error.message!=='DOCUMENT')){
   revokeView();tell(tr('目前帳號無法讀取模具檢查。','Tài khoản hiện không thể đọc kiểm tra khuôn.'));
  }else{
-  needsRead=true;tell(error.message==='REVISION'?tr('資料已變更，請重新讀取。','Dữ liệu đã thay đổi. Hãy tải lại.'):tr('無法讀取最新資料，請重試。','Không tải được dữ liệu mới nhất. Vui lòng thử lại.'));
+  needsRead=true;tell(error.message==='DOCUMENT'?tr('文件已不在此清單，請重新讀取。','Hồ sơ không còn trong danh sách này. Hãy tải lại.'):error.message==='REVISION'?tr('資料已變更，請重新讀取。','Dữ liệu đã thay đổi. Hãy tải lại.'):tr('無法讀取最新資料，請重試。','Không tải được dữ liệu mới nhất. Vui lòng thử lại.'));
  }
 }
 function pendingCount(){
@@ -513,15 +540,23 @@ function addReadPieces(data){
  for(const row of [...(data.items||[]),...(data.archive||[])])pieceIndex.set(row.id,row);
  indexPieceLabels(pieceIndex.values());
 }
-async function sync({verify=null}={}){
- const seq=++gen,next=assertRead(await api(null));
+async function sync({verify=null,reviewReceipt=null}={}){
+ const seq=++gen,focus=!context.review&&verify;
+ const next=assertRead(await api(null,focus?{focus}:{}));
  if(!Array.isArray(next.items)||!Array.isArray(next.archive)||!Array.isArray(next.docs)||!Array.isArray(next.actions))throw Error('INVALID_RESPONSE');
- const id=verify||[...uncertain.keys()][0]||(next.docs.some(d=>d.id===chosen)?chosen:null);
- const scoped=id?await scopedRead({document:id},next.revision):null;
+ // Review detail exists only while pending. Refresh the authorized queue, never
+ // fetch a now-closed document using review scope or fall back to broader access.
+ if(reviewReceipt&&(!context.review||next.revision<reviewReceipt.revision||next.docs.some(d=>d.id===reviewReceipt.doc)))throw Error('READBACK');
+ const candidate=verify||[...uncertain.keys()][0]||chosen;
+ const visible=next.docs.some(d=>d.id===candidate);
+ const id=(context.review?visible:verify||visible)?candidate:null;
+ // An older server will simply omit focus: retain independently verified scoped readback.
+ const bundled=focus&&id===focus&&Object.hasOwn(next,'focus');
+ const scoped=bundled?next.focus:id?await scopedRead({document:id},next.revision):null;
  if(seq!==gen||!context.current())return;
  const detail=id?checkDocument(scoped,id):null;
- needsRead=false;state=next;detailDoc=detail?.id===chosen?detail:null;detailContext=detailDoc?scoped.docs||[]:[];
- pieceIndex=new Map();addReadPieces(next);if(scoped)addReadPieces(scoped);
+ needsRead=false;state=next;detailDoc=detail?.id===chosen?detail:null;detailContext=detailDoc?(bundled?[...(scoped.docs||[]),detail]:scoped.docs||[]):[];
+ pieceIndex=new Map();addReadPieces(next);if(scoped&&!bundled)addReadPieces(scoped);
  for(const id of selected)if(!state.items.some(r=>r.id===id&&r.selectable))selected.delete(id);
  if(context.review||state.actions.includes('approve')||state.actions.includes('return'))context.recordCount?.(next.revision,pendingCount());
  get('[data-count]').textContent=context.review?n('review')+' · '+pendingCount():t('設備主檔已核准單件','Thiết bị theo danh mục đã duyệt')+' · '+state.items.length;
@@ -611,15 +646,17 @@ async function act(button){
    if(!window.ProcessDeliveryNavigation?.replaceDisplayURL?.(u))history.replaceState(history.state,'',u);
  }
  try{
-   const expected={newPlan:'draft',save:'draft',submit:'pending',withdraw:'draft',return:'draft'}[cmd.action];
-   const doc=await sync({verify:expected?(cmd.doc||response.doc):null});
+   const returned=context.review&&cmd.action==='return';
+   const expected={newPlan:'draft',save:'draft',submit:'pending',withdraw:'draft'}[cmd.action];
+   if(returned&&(response.doc!==cmd.doc||response.revision!==state.revision+1))throw Error('READBACK');
+   const doc=await sync({verify:expected?(cmd.doc||response.doc):null,reviewReceipt:returned?response:null});
    if(expected&&(!doc||doc.status!==expected||cmd.action==='save'&&!doc.saved))throw Error('READBACK');
    if(cmd.action==='save'&&doc.kind==='plan'&&(doc.start!==cmd.start||doc.end!==cmd.end))throw Error('READBACK');
    if(cmd.scheduled!==undefined&&(scheduleValue(doc.scheduled)!==cmd.scheduled||(cmd.scheduledEnd?scheduleValue(doc.scheduledEnd)!==cmd.scheduledEnd:!['',cmd.scheduled].includes(scheduleValue(doc.scheduledEnd)))))throw Error('READBACK');
    if(cmd.action==='save'&&cmd.reason!==undefined&&doc.reason!==cmd.reason.trim())throw Error('READBACK');
    if(cmd.rows&&!cmd.rows.every(row=>{const saved=doc.rows.find(r=>r.id===row.id);return saved&&saved.date===row.date&&saved.outcome===row.outcome&&row.photos.every(photo=>saved.photos.includes(photo));}))throw Error('READBACK');
  }catch(error){readFailure(error);if(state)needsRead=true;throw Error(t('站台已接受操作，請重新讀取以確認最新文件。','Hệ thống đã nhận thao tác. Hãy tải lại để xác minh hồ sơ.'));}
- const messages={newPlan:t('已建立計畫草稿，可填寫期間。','Đã tạo bản nháp. Bạn có thể điền thời gian kế hoạch.'),submit:t('已送審，等待核准。','Đã gửi, đang chờ duyệt.'),withdraw:t('已撤回，可編輯草稿。','Đã thu hồi, có thể sửa bản nháp.')};
+ const messages={return:t('已退回，待審清單已更新。','Đã trả về. Danh sách chờ duyệt đã cập nhật.'),newPlan:t('已建立計畫草稿，可填寫期間。','Đã tạo bản nháp. Bạn có thể điền thời gian kế hoạch.'),submit:t('已送審，等待核准。','Đã gửi, đang chờ duyệt.'),withdraw:t('已撤回，可編輯草稿。','Đã thu hồi, có thể sửa bản nháp.')};
  tell(messages[cmd.action]||t('已儲存','Đã lưu'));}
 async function approve(button){
  const intent=confirmation,doc=detailDoc;
@@ -631,8 +668,10 @@ async function approve(button){
  const pending=t('核准中，正在等待站台確認。','Đang duyệt, chờ hệ thống xác nhận.');
  notify(pending);let accepted=false;
  try{
-   await api({action:'approve',doc:doc.id,revision:intent.revision,selfConfirmed:true});accepted=true;
-   uncertain.set(doc.id,intent.revision);await sync();
+   const receipt=await api({action:'approve',doc:doc.id,revision:intent.revision,selfConfirmed:true});
+   accepted=receipt.doc===doc.id&&receipt.revision===intent.revision+1;
+   if(!accepted)throw Error('INVALID_RECEIPT');
+   uncertain.set(doc.id,{revision:receipt.revision,ack:true,label:humanDoc(doc)});await sync();
    if(uncertain.has(doc.id))notify(t('尚未讀回核准狀態，請重新讀取。','Chưa xác minh được trạng thái, hãy tải lại.'),'check');
  }catch(error){
    if(error.message==='AUTHORITY_CHANGED'||[401,403,404].includes(error.http)){readFailure(error);return;}
@@ -641,7 +680,7 @@ async function approve(button){
      const details={FORBIDDEN:t('目前帳號沒有核准權限','Tài khoản không có quyền duyệt'),REVIEW:t('審核人或待審狀態不符','Người duyệt hoặc trạng thái không phù hợp'),REVISION:t('文件版本已變更','Phiên bản đã thay đổi'),DATE_LOCKED:t('設備已進入校準或日期已鎖定，請退回日期變更。','Thiết bị đang hiệu chuẩn hoặc ngày đã khóa. Hãy trả lại hồ sơ sửa ngày.'),PHOTO_MISSING:t('找不到報告照片','Thiếu ảnh của báo cáo'),MASTER_CHANGED:t('設備主檔已變更','Danh mục thiết bị đã thay đổi')};
      notify(t('未核准','Chưa duyệt')+' · '+(details[error.message]||error.message),'check');
    }else{
-     uncertain.set(doc.id,intent.revision);
+     if(!accepted)uncertain.set(doc.id,{revision:intent.revision,ack:false});
      notify(accepted?t('站台已接受核准，尚未讀回最新清單。請重新讀取。','Hệ thống đã nhận phê duyệt. Hãy tải lại danh sách để xác minh.'):t('核准結果待確認，請重新讀取。','Chưa xác nhận được kết quả duyệt. Hãy tải lại.'),'check');
    }
  }finally{busy=false;if(context.current()&&state){renderDocs();paintFeedback(true);selection();}}
@@ -705,8 +744,9 @@ function shellMarkup(){return `
         <h3>${stages[0][1]}</h3>${('<div class="mold-scope-note"><span>'+tr('只列核准且已設共用頻率的模具。各件保留自己的到期日，也可提前排程；缺有效期限則待補設定，不能排程。','Chỉ liệt kê khuôn đã duyệt và có tần suất chung. Mỗi chiếc giữ hạn riêng và có thể lập lịch sớm; thiếu hạn thì chưa thể lập lịch.')+'</span><strong data-mold-totals></strong></div>')}
         <details data-filters ${matchMedia('(min-width:700px)').matches?'open':''}><summary>${t('篩選','Bộ lọc')}</summary><form></form></details>
         <div class="rf-calendar-toolbar"><b data-summary role="status"></b>
-          <button class="rf-btn primary" data-create disabled>${t('建立校準計畫','Lập kế hoạch hiệu chuẩn')}</button>
+          <button class="rf-btn primary" type="button" data-create aria-describedby="${modalId}-selection-hint" disabled>${t('建立校準計畫','Lập kế hoạch hiệu chuẩn')}</button>
           <button class="rf-btn" data-clear disabled>${t('清除選取','Bỏ chọn')}</button>
+          <p id="${modalId}-selection-hint" data-mold-selection-hint hidden></p>
         </div><section data-selection-details hidden><b data-selected-label></b><div data-selected-list class="cal-pieces"></div></section><div data-results class="rf-calendar-groups"></div><details data-archived hidden><summary></summary><div data-archived-list></div></details>
       </section>
       <dialog data-photo-dialog class="cal-record-dialog" aria-labelledby="${modalId}-photo-title">
@@ -740,7 +780,7 @@ photoDialog.addEventListener('close',()=>{if(!photoDialog.open)releasePhoto();})
 async function viewPhoto(link){
  releasePhoto();
  const request=new AbortController();photoRequest=request;
- const label=link.textContent.trim(),status=photoDialog.querySelector('[role=status]');
+ const label=link.getAttribute('aria-label')||link.textContent.trim(),status=photoDialog.querySelector('[role=status]');
  photoDialog.querySelector('h3').textContent=label;
  photoDialog.querySelector('[data-close-photo]').textContent=t('關閉','Đóng');
  status.textContent=t('正在載入照片…','Đang tải ảnh…');
@@ -797,8 +837,9 @@ function mayDiscard(){
  if(dirty&&!confirm(t('要離開並放棄尚未儲存的內容嗎？','Rời trang và bỏ thay đổi chưa lưu?')))return false;
  dirty=false;return true;
 }
+pane.addEventListener('load',event=>{if(event.target.matches?.('.mold-reference-link img'))event.target.classList.add('mold-image-ready');},true);
 pane.onclick=async e=>{
- const photo=e.target.closest('a.cal-evidence, [data-doc] a.rf-photo');
+ const photo=e.target.closest('a[data-mold-reference], a.cal-evidence, [data-doc] a.rf-photo');
  if(photo&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&context.current()){
    e.preventDefault();viewPhoto(photo);return;
  }
