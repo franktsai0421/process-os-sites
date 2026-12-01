@@ -56,6 +56,10 @@ function selection(){
  get('[data-selected-list]').innerHTML=[...selected].map(id=>pieceSummary(id)).join('');
  get('[data-selection-details]').hidden=!selected.size;
  get('[data-selected-label]').textContent=t('已選設備','Thiết bị đã chọn')+' · '+selected.size;
+ const hint=get('[data-mold-selection-hint]');
+ hint.hidden=!hidden;
+ const guidance=hidden?tr('篩選藏了 '+hidden+' 件已選模具。要建立計畫，請到「篩選」按「清除所有篩選」；已選模具會保留。','Bộ lọc đang ẩn '+hidden+' khuôn đã chọn. Để lập kế hoạch, vào “Bộ lọc” và chọn “Xóa tất cả bộ lọc”. Các khuôn đã chọn vẫn được giữ.'):'';
+ if(hint.textContent!==guidance)hint.textContent=guidance;
  get('[data-create]').disabled=busy||!allowed('newPlan')||!selected.size||!!hidden||new Set(rows.filter(r=>selected.has(r.id)).map(r=>r.method)).size!==1;
 }
 function repaintFrom(control){
@@ -491,7 +495,8 @@ function checkDocument(data,id){
 }
 function revokeView(){
  state=undefined;detailDoc=null;detailContext=[];chosen=null;confirmation=null;pieceIndex.clear();selected.clear();uncertain.clear();dirty=false;needsRead=false;feedback=null;
- for(const selector of ['[data-reset]','[data-archived]','[data-review-feedback]','[data-selection-details]'])get(selector).hidden=true;
+ for(const selector of ['[data-reset]','[data-archived]','[data-review-feedback]','[data-selection-details]','[data-mold-selection-hint]'])get(selector).hidden=true;
+ get('[data-mold-selection-hint]').textContent='';
  for(const selector of ['[data-selected-list]','[data-archived-list]','[data-mold-totals]','[data-doc-detail]','[data-doc-tools]','[data-cycle-list]','[data-count]'])get(selector).replaceChildren();
  for(const el of pane.querySelectorAll('[data-mold-stage-count],[data-mold-stages] .rf-flow-count'))el.textContent='';
  for(const el of pane.querySelectorAll('[data-create],[data-clear]'))el.disabled=true;
@@ -705,8 +710,9 @@ function shellMarkup(){return `
         <h3>${stages[0][1]}</h3>${('<div class="mold-scope-note"><span>'+tr('只列核准且已設共用頻率的模具。各件保留自己的到期日，也可提前排程；缺有效期限則待補設定，不能排程。','Chỉ liệt kê khuôn đã duyệt và có tần suất chung. Mỗi chiếc giữ hạn riêng và có thể lập lịch sớm; thiếu hạn thì chưa thể lập lịch.')+'</span><strong data-mold-totals></strong></div>')}
         <details data-filters ${matchMedia('(min-width:700px)').matches?'open':''}><summary>${t('篩選','Bộ lọc')}</summary><form></form></details>
         <div class="rf-calendar-toolbar"><b data-summary role="status"></b>
-          <button class="rf-btn primary" data-create disabled>${t('建立校準計畫','Lập kế hoạch hiệu chuẩn')}</button>
+          <button class="rf-btn primary" type="button" data-create aria-describedby="${modalId}-selection-hint" disabled>${t('建立校準計畫','Lập kế hoạch hiệu chuẩn')}</button>
           <button class="rf-btn" data-clear disabled>${t('清除選取','Bỏ chọn')}</button>
+          <p id="${modalId}-selection-hint" data-mold-selection-hint hidden></p>
         </div><section data-selection-details hidden><b data-selected-label></b><div data-selected-list class="cal-pieces"></div></section><div data-results class="rf-calendar-groups"></div><details data-archived hidden><summary></summary><div data-archived-list></div></details>
       </section>
       <dialog data-photo-dialog class="cal-record-dialog" aria-labelledby="${modalId}-photo-title">
