@@ -327,7 +327,7 @@
     if (!errors().some(e => e.id === errorId)) errorId = errors()[0]?.id || '';
     if (!scope()?.versions.some(v => v.id === versionId)) versionId = opened()?.id || active()?.id || scope()?.versions.at(-1)?.id || '';
   }
-  let loadGeneration=0;
+  let loadGeneration=0,displayedModule=null;
   function loadedSelection(body,keep){
     const next={control:body.control,catalog:body.catalog,equipment:body.equipment||[],revision:body.revision,line,group,stage,errorId,versionId,working};
     const selectedScope=()=>next.control.scopes[`${next.line}:${next.group}`];
@@ -392,6 +392,7 @@
       if(hasPrivateInput()&&`${next.line}:${next.group}`!==key())throw Error('LOCAL_BATCH_RECONFIRM');
       const commit=deliveryGate?.beforeCommit?.(next);if(!owns())return false;
       ({control,catalog,equipment,revision,line,group,stage,errorId,versionId,working}=next);if(localEntry()){working=localEntry().snapshot;versionId=localEntry().version.id;}lineageView=body.localLineage?.kind==='ipqc-ab-local-lineage-v1'&&body.localLineage.revision===body.revision?body.localLineage:null;commit?.();accessBlocked=null;if(!preserveInput&&!deliveryGate)inputBasisOwner=inputOwner();if(localBatch)message=batchNotice();localGate?.refresh();
+      displayedModule={control,revision,actor:requestActor,epoch:requestEpoch,delivery,host:requestHost};
       return true;
     }catch(error){if(!owns())return false;deny(error);throw error;}
   }
@@ -768,6 +769,23 @@
     return stagedJobs.length>0;
   }
 
+  async function readModuleForAction(client,current) {
+    const shown=displayedModule,sync=window.ProcessSync;
+    const sameDisplay=()=>current()&&shown&&displayedModule===shown&&control===shown.control&&revision===shown.revision&&
+      actor()===shown.actor&&shown.epoch===sync?.identityGeneration?.()&&shown.delivery!=null&&sync.isCurrentDelivery(shown.delivery)&&
+      !sync.requiresReload&&host===shown.host&&host?.isConnected&&!accessBlocked;
+    const model=control?.moduleDraft,flow=model?.workflow;
+    if(typeof client.readABActionBasis==='function'&&flow&&lineageView?.revision===revision&&sameDisplay()){
+      const basis=await client.readABActionBasis(current);
+      if(!current())throw Error('LOCAL_BATCH_RECONFIRM');
+      const fresh=basis.control?.workflow;
+      if(basis.abActionBasis===true&&basis.permissions?.view===true&&basis.revision===shown.revision&&sameDisplay()&&
+         fresh?.scope===flow.scope&&fresh.generation===flow.generation&&fresh.revision===flow.revision&&
+         fresh.pendingId===flow.pendingId&&fresh.saved?.id===flow.saved?.id)return {...basis,control:model};
+    }
+    return client.read(undefined,{isCurrent:current,requireAcceptedAccess:true});
+  }
+
   async function saveLocalModule(continuation=null){
     assertCurrentDisplay();
     if(busy||accessBlocked)return null;if(!localOwnerCurrent()){rejectForeignBatch();message='IDENTITY_CHANGED';return null;}const client=moduleTransport();
@@ -775,7 +793,7 @@
     if(localPending()){message='PREVIOUS_OPERATION_UNKNOWN';draw();return null;}
     if(modal&&!modal.readonly||hasLocalFilterForm()){message=t('請先完成或取消各篩選下保留的表單。','Hãy hoàn tất hoặc hủy biểu mẫu được giữ trong các bộ lọc.');draw();return null;}
     if(!permittedAction('edit')){message='FORBIDDEN';draw();return null;}
-    if(!localSaveScopes().length&&!moduleDrafts().length){message=t('沒有待存取的修改。','Không có thay đổi cần lưu.');draw();return null;}
+    if(!localSaveScopes().length&&!moduleDrafts().length){message=t(actor().id+' 已按存取；沒有待存取的修改。',actor().id+' đã nhấn lưu. Không có thay đổi cần lưu.');draw();return null;}
     if(continuation&&!localSaveIntentCurrent(continuation))return null;
     if(!continuation&&localSaveIntent&&localConflictRows()){message=t('請選擇目前衝突或取消此次存取。','Hãy chọn xung đột hiện tại hoặc hủy lần lưu.');draw({localConflictChoice:true});return null;}
     const owner=actor(),epoch=window.ProcessSync?.identityGeneration?.();let capture=JSON.stringify(localSaveScopes());const intent=continuation||{displayEpoch:historyDisplayEpoch,owner,epoch,delivery:window.ProcessSync?.captureDelivery?.(),host,lifetime:mutationLifetime,modal,client,stamp:capture,photoPins:new Map([...localPhotos].map(([id,staged])=>[id,{staged,file:staged.file,preview:staged.preview}]))};localSaveIntent=intent;if(!continuation)localConflict=null;
@@ -788,12 +806,19 @@
     let waiting=false,acknowledged=false,initialized=false,saveDispatched=false,recompare=false,mediaAcknowledged=false;const pin=pinLocalOperation(client),owns=()=>pin.current()&&(acknowledged||localSaveIntentCurrent(intent,false));
     const unchanged=()=>owns()&&JSON.stringify(localSaveScopes())===capture;busy=true;message='';draw();
     try{
-      let result=await client.read();if(!unchanged())throw Error('LOCAL_BATCH_RECONFIRM');
+      const recompareOriginal=continuation||localBeginReceipt||localBeginExpectation;
+      let result=recompareOriginal?await client.read():await readModuleForAction(client,unchanged);if(!unchanged())throw Error('LOCAL_BATCH_RECONFIRM');
       let flow=result.control?.workflow,saveScopes=JSON.parse(capture),saveEntries=[...localScopes.values()];
       const checkPermissions=permissions=>{const requiresRestore=saveScopes.some(s=>s.changes.some(c=>c.moduleAction==='restore-item-local-v1')),requiresCreate=requiresRestore||saveScopes.some(s=>s.changes.some(c=>c.moduleAction?.startsWith('create'))),requiresDelete=saveScopes.some(s=>s.changes.some(c=>c.moduleAction?.startsWith('delete')));if(permissions?.edit!==true||requiresCreate&&permissions?.create!==true||requiresDelete&&permissions?.delete!==true)throw Error('FORBIDDEN');if(requiresRestore&&permissions?.restore!==true)throw Error('RESTORE_PERMISSION_REQUIRED');};
+      let useDisplayed=result.abActionBasis===true;
       const compareAuthority=async()=>{
         for(let check=0;;check++){
-          if(await load(true,null,null,pin)!==true||!unchanged())throw Error('LOCAL_BATCH_RECONFIRM');
+          if(useDisplayed){
+            useDisplayed=false;
+            const access=await transport().permissions({isCurrent:unchanged,requireAcceptedAccess:true});
+            if(!unchanged()||access.permissions?.view!==true||access.permissions?.edit!==true)throw Error('LOCAL_BATCH_RECONFIRM');
+            if(access.revision!==result.revision){result=await client.read();flow=result.control?.workflow;continue;}
+          }else if(await load(true,null,null,pin)!==true||!unchanged())throw Error('LOCAL_BATCH_RECONFIRM');
           if(revision===result.revision&&control?.moduleDraft?.workflow?.generation===flow?.generation&&control?.moduleDraft?.workflow?.revision===flow?.revision)break;
           // Recompare only reads before any dispatch. Never repeat Begin, Save
           // or upload to recover a race, rejection or unknown result.
@@ -850,7 +875,11 @@
       localSent.confirmed=response.receipt;if(!unchanged())throw Error('LOCAL_BATCH_RECONFIRM');
       acknowledged=true;lastCommandAcknowledgement={actor:owner,epoch,action:'save',result:response};
       clearLocalEditing();pin.modal=null;pin.setSent(null);pin.refresh();if(await load(false,null,null,pin)===false||!owns())return null;
-      message=t('整份草稿已存取。','Đã lưu toàn bộ bản nháp.');return response;
+      const who=owner.id;
+      message=response.receipt.unchanged
+        ?t(who+' 已按存取；內容沒有變更，沿用原已存快照。',who+' đã nhấn lưu. Nội dung không đổi; giữ bản đã lưu trước đó.')
+        :t(who+' 已存取整份草稿。',who+' đã lưu toàn bộ bản nháp.');
+      return response;
     }catch(error){const owned=owns();if(owned||initialized&&!saveDispatched&&pin.current()&&localSaveIntent===intent){message=acknowledged?t('已儲存，但重新讀取遭拒或失敗；請重新核對權限，不要重送。','Đã lưu nhưng đọc lại bị từ chối hoặc lỗi; kiểm tra quyền, không gửi lại.'):initialized&&!saveDispatched?t('草稿已初始化，但本次尚未存取；本機修改仍保留，請再次按存取以重新比較。','Bản nháp đã được khởi tạo nhưng lần này chưa lưu; thay đổi cục bộ vẫn giữ. Hãy nhấn lưu lại để so sánh.')+' ('+error.message+')':displayDraftError(error);if(owned&&!client.hasUnknown()&&localSent&&client.isConfirmedRejection(error,localSent.command)){client.discardRejectedLocalSave(localSent.command);pin.setSent(null);if(['DRAFT_REVISION_CHANGED_RECONFIRM','MODULE_CHANGED_RECONFIRM'].includes(error.message)&&(intent.recomparisons||0)<2){intent.recomparisons=(intent.recomparisons||0)+1;intent.dispatched=false;intent.resolution=null;recompare=true;}}}
       // No Save was sent: a verified media ACK followed by revision drift can
       // re-enter comparison under the same owner/File pins. Confirmed Begin
@@ -879,7 +908,7 @@
     try{
       if(client.hasUnknown()){check();await client.resolveUnknown();check();}
       check();await client.flush();check();
-      let result=await client.read();check();
+      let result=action==='submit'?await readModuleForAction(client,()=>mutationCurrent(owner)):await client.read();check();
       if(['save','submit'].includes(action)&&(!result.control?.workflow||!result.control.versions?.some(v=>['draft','pending','pending-test'].includes(v.status)))){result=await client.begin();check();}
       const flow=result.control?.workflow;if(!flow)throw Error('WORKFLOW_LOAD_FAILED');
       const commandGeneration=flow.generation;let fields={expectedRevision:flow.revision,input:{stateRevision:result.revision}},commandAction=action;
@@ -1092,6 +1121,49 @@
     });
     if(client.permission('view')===undefined){const view=approvedHistoryView,current=captureHistoryDisplay();historyPermissionFlight=client.permissions({isCurrent:()=>approvedHistoryView===view&&current()}).then(()=>view.refreshControls(),()=>{});}
   }
+  function moduleValidation() {
+    const flow=control?.moduleDraft?.workflow;
+    if(!flow||accessBlocked||moduleClient?.isRuntimeCurrent?.()===false)return null;
+    const result=moduleClient?.validation(flow);
+    if(!result||(result.caseId?result.caseId!==flow.pendingId:flow.pendingId||result.savedId!==flow.saved?.id))return null;
+    return result;
+  }
+  function renderModuleValidation(after, allowLocate) {
+    const validation=moduleValidation();
+    if(!after||!validation)return false;
+    const model=control.moduleDraft,flow=model.workflow;
+    const submitted=validation.caseId?model.versions.find(v=>v.id===validation.caseId)?.snapshot:flow.saved?.content;
+    function target(issue) {
+      const [root,scopeKey,collection,selector]=issue.path||[];
+      if(root!=='scopes'||typeof scopeKey!=='string')return {};
+      const member=Object.hasOwn(control.scopes,scopeKey)?control.scopes[scopeKey]:null;
+      const content=member?submitted?.scopes?.[scopeKey]:null;
+      const rows=['items','errors'].includes(collection)?content?.[collection]:null;
+      const row=Array.isArray(rows)&&typeof selector?.id==='string'?rows.find(r=>r.id===selector.id):null;
+      const parent=collection==='items'&&row?content.errors?.find(e=>e.id===row.errorId):row;
+      return {scopeKey,member,collection,row,stageCode:parent?.stageCode};
+    }
+    const locate=issue=>{
+      const {scopeKey,member,collection,row}=target(issue);
+      if(!member||!row||moduleValidation()!==validation||!historyAllowsMutation()||busy||modal||viewer||localConflict||localPending())return;
+      void switchScope(member.line,member.group,()=>{
+        if(scopeKey!==key()||moduleValidation()!==validation||modal||viewer||busy||localPending()||!permittedAction('edit'))return;
+        const content=localEntry()?.snapshot||scope()?.workflow?.working||opened()?.snapshot||active()?.snapshot;
+        const current=content?.[collection]?.find(r=>!r.deleted&&r.id===row.id);
+        const parent=collection==='errors'?current:content?.errors.find(r=>!r.deleted&&r.id===current?.errorId);
+        if(!current||!parent){message=t('此項已不在目前草稿，請核對已存快照。','Mục này không còn trong bản nháp hiện tại; hãy kiểm tra bản đã lưu.');return;}
+        startLocal();
+        if(!routeStageCodes().includes(parent.stageCode))showRouteExtras=true;
+        stage=parent.stageCode;errorId=parent.id;
+        modal={type:collection==='items'?'item':'error',id:current.id,initial:clone(current)};
+      });
+    };
+    window.renderSharedDraftValidation?.({client:moduleClient,flow,after,language:vi()?'vi':'zh',
+      label:issue=>{const {scopeKey,stageCode,row}=target(issue);return [scopeKey||'IPQC-AB',stageCode,row?.code].filter(Boolean).join(' · ');},
+      canLocate:issue=>{const {member,row}=target(issue);return !!row&&!!member&&catalog.groups.some(g=>g.line===member.line&&g.name===member.group)&&moduleClient.permission('edit')===true;},
+      onLocate:allowLocate?locate:null});
+    return true;
+  }
   function draw(options = {}) {
     if(approvedHistoryView?.historical){approvedHistoryView.relabel();return;}approvedHistoryView?.retire();approvedHistoryView=null;
     clearConflictEscape();
@@ -1110,7 +1182,8 @@
       for(const node of host.querySelectorAll('[data-ipqc-reference]')){const index=retainedReferences.findIndex(old=>old.dataset.ipqcReference===node.dataset.ipqcReference);if(index>=0){node.after(retainedReferences.splice(index,1)[0]);node.remove();}}
     }else void window.ProcessIPQC.mountReferences(host);
     bind();sharedClient?.gatePermissions?.();bindConflictEscape();
-    window.renderSharedDraftValidation?.({client:sharedClient,flow:scope()?.workflow,after:host.querySelector('.ipqcab-version'),language:vi()?'vi':'zh',onLocate:issue=>{
+    const validationAnchor=host.querySelector('.ipqcab-version');
+    if(!renderModuleValidation(validationAnchor,true))window.renderSharedDraftValidation?.({client:sharedClient,flow:scope()?.workflow,after:validationAnchor,language:vi()?'vi':'zh',onLocate:issue=>{
       const id=issue.path?.[1]?.id,item=snapshot().items.find(row=>row.id===id),parent=snapshot().errors.find(row=>row.id===(item?.errorId||id));if(!parent||!editing())return;
       line=parent.line;group=parent.group;stage=parent.stageCode;errorId=parent.id;modal=item?{type:'item',id:item.id,readonly:false,initial:clone(item)}:{type:'error',id:parent.id,readonly:false,initial:clone(parent)};draw();
     }});
@@ -1165,14 +1238,16 @@
     return window.confirm(`${t('確認刪除','Xác nhận xóa')} ${noun}?`) &&
       window.confirm(`${t('再次確認：此操作僅修改草稿，保留歷史版本。','Xác nhận lần hai: chỉ thay đổi bản nháp, giữ lịch sử.')}`);
   }
+  async function switchScope(nextLine,nextGroup,afterRead){
+    if(!switchLocalFilter(nextLine,nextGroup))return;
+    const displayCurrent=captureHistoryDisplay(),owner=inputOwner(transport()),owns=()=>displayCurrent()&&inputOwnerCurrent(owner);
+    try{
+      await owner.client.permissions({isCurrent:owns,requireAcceptedAccess:true});
+      if(owns()){captureBatchInput();afterRead?.();draw();}
+    }catch(error){if(owns()){captureBatchInput();message=error.message;draw();}}
+  }
   function bind() {
     const q = selector => host.querySelector(selector);
-    const switchScope=async(nextLine,nextGroup)=>{
-      if(!switchLocalFilter(nextLine,nextGroup))return;
-      const displayCurrent=captureHistoryDisplay(),owner=inputOwner(transport()),owns=()=>displayCurrent()&&inputOwnerCurrent(owner);
-      try{await owner.client.permissions({isCurrent:owns});if(owns()){captureBatchInput();draw();}}
-      catch(error){if(owns()){captureBatchInput();message=error.message;draw();}}
-    };
     listenWorking(q('#ipqcab-line'),'change',e=>switchScope(e.target.value,''));
     listenWorking(q('#ipqcab-group'),'change',e=>switchScope(line,e.target.value));
     listenWorking(q('#ipqcab-route-extras'),'click',()=>{showRouteExtras=!showRouteExtras;selectDefaults();draw();});
@@ -1338,6 +1413,7 @@
       reviewLoading=task;reviewLoadingOwner=root;return task;
     }
     sharedClient?.gatePermissions?.();
+    renderModuleValidation(root.querySelector('.ipqcab-review > h3'),false);
     root.querySelectorAll('[data-ab-module-action]').forEach(el=>{const action=el.dataset.abModuleAction,permission=action==='reject'?'approval.reject':action==='approve'?'approval.approve':'approval.withdraw';el.disabled=!permitted(permission);el.onclick=()=>moduleSave(action,{versionId:el.dataset.caseId});});
     root.querySelectorAll('[data-ab-approve],[data-ab-reject]').forEach(el=>el.addEventListener('click',async()=>{
       if(busy)return;const [selectedLine,...parts]=(el.dataset.abApprove||el.dataset.abReject).split(':'),selectedGroup=parts.join(':');
@@ -1398,7 +1474,7 @@
     unknown:()=>false,failed:()=>false,unknownTransports:()=>[moduleClient,...legacyABClients(),photoDepartureTransport].filter(Boolean),unknownReady:()=>!busy,
     local:()=>localDirty()||hasLocalFilterForm()||!!modal&&!modal.readonly,canSave:()=>historyAllowsMutation()&&permittedAction('edit'),canDiscard:()=>true,save:()=>saveLocalModule(),
     discardUnknown(){abandonLocalEditing();},discard(){abandonLocalEditing();},closeClean(){abandonLocalEditing();},dialogs:()=>[...document.querySelectorAll('.ipqcab-overlay')],
-  }),{autoAbandon:true});},requiresSave:()=>false,saveForDeparture:()=>saveLocalModule(),canLeave:()=>true,error:()=>navigationError,reset(){historyDisplayEpoch++;approvedHistoryView?.retire();approvedHistoryView=null;abandonLocalEditing();mutationLifetime++;mutationSequence++;activeMutation=null;inputBasisOwner=null;receiptReadOwner=null;busy=false;loadGeneration++;accessBlocked=null;privateQuarantine=null;lastCommandAcknowledgement=null;host=null;reviewHost=null;control=null;catalog={groups:[],products:[],stages:[]};equipment=[];revision=null;sourceEntryApplied=false;reviewLoading=null;versionId='';navigationError=null;modalScrolls.clear();}},html:()=>'<section class="ipqcab-page" id="ipqcab-page">IPQC-AB…</section>',
+  }),{autoAbandon:true});},requiresSave:()=>false,saveForDeparture:()=>saveLocalModule(),canLeave:()=>true,error:()=>navigationError,reset(){historyDisplayEpoch++;approvedHistoryView?.retire();approvedHistoryView=null;abandonLocalEditing();mutationLifetime++;mutationSequence++;activeMutation=null;inputBasisOwner=null;receiptReadOwner=null;busy=false;loadGeneration++;accessBlocked=null;privateQuarantine=null;lastCommandAcknowledgement=null;host=null;reviewHost=null;displayedModule=null;control=null;catalog={groups:[],products:[],stages:[]};equipment=[];revision=null;sourceEntryApplied=false;reviewLoading=null;versionId='';navigationError=null;modalScrolls.clear();}},html:()=>'<section class="ipqcab-page" id="ipqcab-page">IPQC-AB…</section>',
     openItemView(requestedVersion,itemId,requestedScope=''){
       pendingItemView={versionId:requestedVersion,itemId,scope:requestedScope};
       if (host?.dataset.activeTab==='quality-ipqc-ab' && document.contains(host)) { showPendingItem();return; }

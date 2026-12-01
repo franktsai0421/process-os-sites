@@ -1,0 +1,42 @@
+name: IPQC AB save and submit review
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'lib/versioned-shared-workflow.ts'
+      - 'public/process/ipqc-ab.js'
+      - 'public/process/shared-draft-client.js'
+      - 'public/process/index.html'
+      - 'tests/ipqc-ab-compiled-gaps.acceptance.mjs'
+      - 'tests/ipqc-ab-save-revision-fence.test.mjs'
+      - '.github/workflows/ipqc-ab-save-submit-review.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ipqc-ab-save-submit-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  acceptance:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
+      CLOUDFLARE_CF_FETCH_ENABLED: 'false'
+      WRANGLER_SEND_METRICS: 'false'
+      WRANGLER_WRITE_LOGS: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: test "$(git rev-parse HEAD)" = "$PROCESS_PROGRAM_COMMIT"
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --incremental false
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: node --test --test-concurrency=1 tests/ipqc-ab-compiled-gaps.acceptance.mjs tests/ipqc-ab-save-revision-fence.test.mjs tests/navigation-adapters.test.mjs tests/routine-reset-assets.test.mjs

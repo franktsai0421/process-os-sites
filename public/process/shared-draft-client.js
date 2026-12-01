@@ -1155,7 +1155,7 @@
         // Pair a full owned projection with its state revision. Metadata-only
         // replies must never advance this token past a model the caller has seen.
         const flow=result.control?.workflow;
-        if(flow&&Number.isSafeInteger(result.revision)&&typeof flow.generation==='string'&&Number.isSafeInteger(flow.revision)&&(!conditionalRead||result.revision>=conditionalRead.revision))conditionalRead={flowToken:flow.generation+':'+flow.revision,revision:result.revision};
+        if(flow&&result.abActionBasis!==true&&Number.isSafeInteger(result.revision)&&typeof flow.generation==='string'&&Number.isSafeInteger(flow.revision)&&(!conditionalRead||result.revision>=conditionalRead.revision))conditionalRead={flowToken:flow.generation+':'+flow.revision,revision:result.revision};
         const canUsePost=postPin&&bomPostPinCurrent(postPin)&&postPin.record===boundedRecord&&postPin.modelVersion===boundedKnownVersion&&JSON.stringify(body.command)===postPin.commandRaw&&result.unchanged!==true&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(result.requestId||'')&&Number.isSafeInteger(result.revision)&&result.revision>postPin.globalRevision&&Array.isArray(result.control?.versions)&&flow?.scope==='bom'&&flow.generation===body.command.generation&&flow.revision===result.receipt?.revision&&flow.generation===result.receipt?.generation&&(flow.saved?.id||null)===result.receipt?.savedId&&flow.pendingId===null&&result.receipt?.caseId===null&&flow.working?.bom&&typeof flow.working.bom==='object'&&!Array.isArray(flow.working.bom);
         if(externalDurableBounded?.equipmentTransfer===true&&!body&&!result.receipt&&boundedPin===boundedKnownVersion){
           // Only a current, authorized destination read can arm a first-generation Save.
@@ -1350,6 +1350,7 @@
       stopMasterWait(){if(!masterExplicitIO)return false;const waits=[...masterWaits];for(const wait of waits)wait.stop();return waits.length>0;},
       masterReferences(kind,id,options){if(!masterExplicitIO||!processLocalSave)throw Error('PROCESS_REFERENCE_SCOPE_REQUIRED');return request('/api/master/references?scope=PROCESS&kind='+encodeURIComponent(kind)+'&id='+encodeURIComponent(id),undefined,options);},
       watchRequestProgress(listener){if(typeof listener!=='function')throw Error('PROGRESS_LISTENER_REQUIRED');requestProgressListeners.add(listener);return()=>requestProgressListeners.delete(listener);},
+      ...(boundedScope==='ipqc-ab:module'?{readABActionBasis:isCurrent=>request(query('actionBasis=1'),undefined,{isCurrent,requireAcceptedAccess:true})}:{}),
       read: (token,options)=>request(token?query(`since=${encodeURIComponent(conditionalState&&conditionalRead?.flowToken===token?'state:'+conditionalRead.revision:token)}`):endpoint,undefined,options),
       permissions:options=>request(query('permissions=1'),undefined,options),
       async recheckEquipmentDelivery(generation,isCurrent,accept){
@@ -1536,16 +1537,17 @@
     }
     clientAccounts.set(client,accountClient);transports.set(transportKey,client);return client;
   };
-  window.renderSharedDraftValidation=({client,flow,after,onLocate,label,language})=>{
+  window.renderSharedDraftValidation=({client,flow,after,onLocate,canLocate,label,language})=>{
     if(!after)return;
     after.parentElement?.querySelectorAll(':scope > .shared-validation').forEach(panel=>panel.remove());
     const validation=client?.validation(flow);if(!validation)return;
     const zh=language==='zh',t=(vi,cn)=>zh?cn:vi;
-    const terms={PRODUCT_NAME_ROUTE_REQUIRED:['Cần tên sản phẩm và tuyến công đoạn hợp lệ','產品名稱及有效工段路線待補'],REQUIRED_PROCESS_PRESETS_MISSING:['Thiếu mẫu quy trình bắt buộc','缺少必要流程範本'],NAME_REQUIRED:['Tên là bắt buộc','名稱必填'],FREQUENCY_REQUIRED:['Cần bổ sung tần suất kiểm tra','檢查頻率待補'],EQUIPMENT_UNAVAILABLE:['Thiết bị không còn khả dụng; kiểm tra liên kết','檢具目前不可用，請核對關聯'],STANDARD_REQUIRED:['Cần bổ sung tiêu chuẩn','標準待補'],METHOD_REQUIRED:['Cần bổ sung phương pháp','方法待補']};
-    const phrases={'項目標準未填':'Chưa điền tiêu chuẩn kiểm tra','檢查方式敘述未填':'Chưa mô tả phương pháp kiểm tra','檢查設備未選':'Chưa chọn thiết bị kiểm tra','錯誤名稱必填':'Tên lỗi là bắt buộc','產品已不在 C 線此工段路線':'Sản phẩm không còn thuộc công đoạn này của chuyền C','檢查方式敘述必填':'Mô tả phương pháp kiểm tra là bắt buộc','請設定檢查規則':'Hãy thiết lập quy tắc kiểm tra','新檢查項目需填標準，或說明不適用原因':'Hạng mục mới cần tiêu chuẩn hoặc lý do không áp dụng','新檢查項目的頻率必填':'Tần suất hạng mục mới là bắt buộc','尚未指定有效類別':'Chưa chọn nhóm hợp lệ','零件名稱空白':'Tên linh kiện còn trống','至少需要一條檢查規則':'Cần ít nhất một quy tắc kiểm tra','來源規則空白':'Quy tắc nguồn còn trống','按批次規則缺少有效數值或自訂名稱':'Quy tắc theo lô thiếu giá trị hợp lệ hoặc tên tùy chỉnh','按時間規則格式錯誤':'Định dạng quy tắc thời gian không hợp lệ'};
+    const terms={OFF_ROUTE_REPLACEMENT_MIXED_CHANGE:['Thay thế thiết bị trên tuyến cũ có kèm thay đổi khác; hãy kiểm tra toàn bộ bản nháp','舊路線的檢具替換混有其他修改，請核對整份草稿'],PRODUCT_NAME_ROUTE_REQUIRED:['Cần tên sản phẩm và tuyến công đoạn hợp lệ','產品名稱及有效工段路線待補'],REQUIRED_PROCESS_PRESETS_MISSING:['Thiếu mẫu quy trình bắt buộc','缺少必要流程範本'],NAME_REQUIRED:['Tên là bắt buộc','名稱必填'],FREQUENCY_REQUIRED:['Cần bổ sung tần suất kiểm tra','檢查頻率待補'],EQUIPMENT_UNAVAILABLE:['Thiết bị không còn khả dụng; kiểm tra liên kết','檢具目前不可用，請核對關聯'],STANDARD_REQUIRED:['Cần bổ sung tiêu chuẩn','標準待補'],METHOD_REQUIRED:['Cần bổ sung phương pháp','方法待補']};
+    const phrases={'產品與中控線別、群組或工段不符：':'Sản phẩm không khớp chuyền, nhóm hoặc công đoạn: ','已填檢查頻率格式不合法':'Tần suất kiểm tra đã nhập không hợp lệ','項目標準未填':'Chưa điền tiêu chuẩn kiểm tra','檢查方式敘述未填':'Chưa mô tả phương pháp kiểm tra','檢查設備未選':'Chưa chọn thiết bị kiểm tra','錯誤名稱必填':'Tên lỗi là bắt buộc','產品已不在 C 線此工段路線':'Sản phẩm không còn thuộc công đoạn này của chuyền C','檢查方式敘述必填':'Mô tả phương pháp kiểm tra là bắt buộc','請設定檢查規則':'Hãy thiết lập quy tắc kiểm tra','新檢查項目需填標準，或說明不適用原因':'Hạng mục mới cần tiêu chuẩn hoặc lý do không áp dụng','新檢查項目的頻率必填':'Tần suất hạng mục mới là bắt buộc','尚未指定有效類別':'Chưa chọn nhóm hợp lệ','零件名稱空白':'Tên linh kiện còn trống','至少需要一條檢查規則':'Cần ít nhất một quy tắc kiểm tra','來源規則空白':'Quy tắc nguồn còn trống','按批次規則缺少有效數值或自訂名稱':'Quy tắc theo lô thiếu giá trị hợp lệ hoặc tên tùy chỉnh','按時間規則格式錯誤':'Định dạng quy tắc thời gian không hợp lệ'};
     const panel=document.createElement('section');panel.className='shared-validation';
     for(const kind of ['error','missing','warning']){
-      const displayKind=issue=>issue.kind==='error'&&Object.hasOwn(terms,issue.message)?'missing':issue.kind;
+      const moduleAB=flow?.scope==='ipqc-ab:module';
+      const displayKind=issue=>!moduleAB&&issue.kind==='error'&&Object.hasOwn(terms,issue.message)?'missing':issue.kind;
       const issues=validation.issues.filter(issue=>displayKind(issue)===kind);if(!issues.length)continue;
       const group=document.createElement('details');group.open=true;group.dataset.sharedIssueKind=kind;
       const summary=document.createElement('summary');summary.textContent=(kind==='missing'?t('Cần bổ sung','待補'):kind==='warning'?t('Lưu ý','提醒'):t('Lỗi','報錯'))+' · '+issues.length;group.append(summary);
@@ -1554,9 +1556,9 @@
         let subject=flow?.saved?.content||flow?.working;for(const part of issue.path?.slice(0,2)||[])subject=typeof part==='object'?subject?.find?.(row=>row.id===part.id):subject?.[part];
         let message=terms[issue.message]?t(...terms[issue.message]):issue.message;if(!zh){for(const [source,target]of Object.entries(phrases))message=message.replace(source,target);message=message.replace(/^產品 (.+) 尚未涵蓋$/,'Sản phẩm $1 chưa được bao phủ');}
         const row=document.createElement('article'),text=document.createElement('p');text.textContent=(label?.(issue)||subject?.checkNo||subject?.code||subject?.assetCode||subject?.nameVi||subject?.name||issue.path?.filter(part=>typeof part==='object').map(part=>part.id).join(' / ')||'')+' · '+message;row.append(text);
-        const advisory=kind==='warning'||kind==='missing'&&(flow?.scope==='ipqc-c'||/^ipqc-ab:[AB]:.+/.test(flow?.scope||''))&&['IPQC_METHOD_MISSING','IPQC_FREQUENCY_MISSING','IPQC_PRODUCT_COVERAGE'].includes(issue.code);
+        const advisory=moduleAB?issue.kind!=='error':kind==='warning'||kind==='missing'&&(flow?.scope==='ipqc-c'||/^ipqc-ab:[AB]:.+/.test(flow?.scope||''))&&['IPQC_METHOD_MISSING','IPQC_FREQUENCY_MISSING','IPQC_PRODUCT_COVERAGE'].includes(issue.code);
         const impact=document.createElement('small');impact.textContent=advisory?t('Không chặn gửi duyệt','不阻擋送審'):t('Chặn gửi duyệt','阻擋送審');row.append(impact);
-        if(onLocate&&issue.path?.length&&client.permission('edit')!==false&&!flow?.pendingId){const button=document.createElement('button');button.type='button';button.className='button ghost';button.dataset.sharedIssueLocate='';button.textContent=t('Đến sửa nội dung hiện tại','前往修正目前內容');button.onclick=()=>{if(client.permission('edit')!==false)onLocate(issue);};row.append(button);}
+        if(onLocate&&(!canLocate||canLocate(issue))&&issue.path?.length&&client.permission('edit')!==false&&!flow?.pendingId){const button=document.createElement('button');button.type='button';button.className='button ghost';button.dataset.sharedIssueLocate='';button.textContent=t('Đến sửa nội dung hiện tại','前往修正目前內容');button.onclick=()=>{if(client.permission('edit')!==false)onLocate(issue);};row.append(button);}
         group.append(row);
       }
       if(validation.requestId){const request=document.createElement('small');request.textContent=t('Mã tra cứu: ','查詢編號：')+validation.requestId;group.append(request);}panel.append(group);

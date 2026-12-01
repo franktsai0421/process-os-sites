@@ -195,9 +195,10 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       // hydration and validation. Restore previews keep full dependencies.
       // Recheck identity on the newly selected snapshot.
       // Legacy formats already read the entire snapshot; avoid reading it twice.
+      const abBasis=isIpqcAB(request)&&adapter.scope==='ipqc-ab:module'&&selectors.get('module')==='1'&&selectors.get('actionBasis')==='1'&&[...selectors.keys()].every(k=>['module','actionBasis','caseMetadata','compact'].includes(k));
       const transferRead=equipmentTransferRead(request)&&['ipqc-ab:module','fqc','iqc'].includes(adapter.scope);
       const selectedKeys=adapter.permissionOnlyRead&&!selectors.has('restoreSaveId')?['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',adapter.key]:undefined;
-      const state=preflight&&!preflight.recordStorage?preflight:await readState({aggregateReadAhead:fqcReadAhead,keys:selectedKeys,metadataOnlyModel:transferRead,deferDependencyHistory:true,modelKey:adapter.preparedModel?adapter.key:undefined,deferHistory:true,caseId:selectors.get('caseId'),saveId:selectors.get('restoreSaveId'),versionId:selectors.get('versionId')||selectors.get('legacyVersionId')}),phase=await phaseFor(request,state),actor=phase?phase.actor:await identity(request,state),permissions=await currentPermissions(request,state,phase);
+      const state=preflight&&!preflight.recordStorage?preflight:await readState({aggregateReadAhead:fqcReadAhead,keys:selectedKeys,metadataOnlyModel:transferRead||abBasis,deferDependencyHistory:true,modelKey:adapter.preparedModel?adapter.key:undefined,deferHistory:true,caseId:selectors.get('caseId'),saveId:selectors.get('restoreSaveId'),versionId:selectors.get('versionId')||selectors.get('legacyVersionId')}),phase=await phaseFor(request,state),actor=phase?phase.actor:await identity(request,state),permissions=await currentPermissions(request,state,phase);
       if(!actor||!permissions.view||phase&&!await phase.current())return reply({error:'FORBIDDEN'},403);
       const query=new URL(request.url).searchParams;
       if(query.has('permissions'))return reply({permissions,revision:state.revision,otherReviewerAvailable:otherReviewerAvailable(state,actor.id)});
@@ -205,6 +206,11 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       // recheck identity/permissions before skipping an unchanged full projection.
       if(query.get('since')===`state:${state.revision}`)return reply({revision:state.revision,permissions,unchanged:true});
       const control=adapter.parse(state.values[adapter.key],state.recordStorage?.models.get(adapter.key)),flow=control.workflow;
+      // Revalidate the displayed module at its D1 revision before an explicit
+      // Save or Submit. Writers and receipt readbacks always use their own reads.
+      if(abBasis)return reply({abActionBasis:true,revision:state.revision,permissions,control:{workflow:flow?{
+        scope:flow.scope,generation:flow.generation,revision:flow.revision,pendingId:flow.pendingId,saved:flow.saved?{id:flow.saved.id}:null
+      }:null}});
       if(query.has('reviewMetadata'))return reply({revision:state.revision,permissions,review:workflowReviewMetadata(control,permissions.history)});
       // Explicit approved-only reads share the same immutable-body and authority fences.
       // Refresh authorization after all selected reads/hydration, including
