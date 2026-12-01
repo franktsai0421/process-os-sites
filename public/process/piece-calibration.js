@@ -63,10 +63,19 @@ function masterDetails(r){
  const dates=group(t('校準狀態','Tình trạng hiệu chuẩn'),[[t('最近校準日','Lần hiệu chuẩn gần nhất'),r.dates?.calibratedAt],[t('有效期限','Ngày hết hạn'),r.dates?.expiresAt],[t('狀態','Trạng thái'),n(r.status)]]);
  return '<div class="cal-detail-grid">'+category+dates+'</div>';
 }
-function pieceSummary(id){
- const r=byId(id);
- if(!r)return '<article class="cal-piece-summary"><strong>'+reference(id)+'</strong><p>'+t('目前設備主檔無此單件資料','Danh mục hiện tại không có thông tin thiết bị này')+'</p></article>';
- return '<article class="cal-piece-summary"><strong>'+reference(id)+'</strong><p>'+h(n(r.method))+' · '+t('有效期限','Hạn hiệu chuẩn')+' '+h(r.dates?.expiresAt||'—')+' · '+t('現況','Hiện trạng')+' <span class="cal-status" data-tone="'+h(r.status)+'">'+h(n(r.status))+'</span></p><details><summary>'+t('設備明細','Chi tiết thiết bị')+'</summary>'+masterDetails(r)+'</details></article>';
+const refLabel=()=>t('設備參考圖','Ảnh tham khảo thiết bị');
+function thumb(id){
+ const label=refLabel(),empty=t('無設備參考圖','Không có ảnh tham khảo thiết bị');
+ if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))return '<span class="cal-ref cal-no-ref" role="img" aria-label="'+empty+'" title="'+empty+'">▧</span>';
+ const url='/api/routine-equipment/photo?id='+id;
+ return '<a class="cal-ref" data-cal-ref aria-label="'+label+'" title="'+label+'" href="'+url+'"><span aria-hidden="true">▧</span><img loading="lazy" decoding="async" width="56" height="56" alt="" src="'+url+'"></a>';
+}
+function pieceSummary(id,doc){
+ const r=byId(id),frozen=doc?.status==='approved'&&['initial','retest'].includes(doc.kind);
+ const ref=frozen?doc.rows?.find(row=>row.id===id)?.equipmentReference:r?.equipmentReference;
+ const heading='<div class="cal-summary-identity">'+thumb(ref?.photoId)+'<strong>'+reference(id)+'</strong></div>';
+ if(!r)return '<article class="cal-piece-summary">'+heading+'<p>'+t('目前設備主檔無此單件資料','Danh mục hiện tại không có thông tin thiết bị này')+'</p></article>';
+ return '<article class="cal-piece-summary">'+heading+'<p>'+h(n(r.method))+' · '+t('有效期限','Hạn hiệu chuẩn')+' '+h(r.dates?.expiresAt||'—')+' · '+t('現況','Hiện trạng')+' <span class="cal-status" data-tone="'+h(r.status)+'">'+h(n(r.status))+'</span></p><details><summary>'+t('設備明細','Chi tiết thiết bị')+'</summary>'+masterDetails(r)+'</details></article>';
 }
 function submittedInfo(d){
  const info=d.submitter;
@@ -87,7 +96,7 @@ function itemCard(r){
  const heading='<span class="cal-title"><span class="cal-code">'+h([r.assetCode,r.mark].filter(Boolean).join(' / '))+'</span><strong>'+h(t(r.name||r.nameVi,r.nameVi||r.name)||'—')+'</strong>'+(ambiguousIds.has(r.id)?'<small class="cal-record-label">'+h(recordLabel(r))+'</small>':'')+'</span>';
  const picker=selectable?'<label class="cal-pick-line"><span class="cal-pick-control"><input type="checkbox" data-id="'+h(r.id)+'" '+(selected.has(r.id)?'checked':'')+'><span class="cal-available">'+t('可勾選','Có thể chọn')+'</span><span class="cal-picked">'+t('已選取','Đã chọn')+'</span></span>'+heading+'</label>':
    '<div class="cal-pick-line"><span class="cal-pick-lock"><b><span aria-hidden="true">🔒</span> '+t('不可勾選','Không thể chọn')+'</b><small>'+h(reason)+'</small></span>'+heading+'</div>';
- return '<article class="rf-calendar-card cal-item"><div class="cal-top">'+picker+'<span class="rf-period-chip cal-status" data-tone="'+h(r.status)+'">'+h(n(r.status))+'</span></div><dl class="cal-properties">'+values.join('')+'</dl>'+
+ return '<article class="rf-calendar-card cal-item"><div class="cal-top"><div class="cal-item-identity">'+thumb(r.equipmentReference?.photoId)+picker+'</div><span class="rf-period-chip cal-status" data-tone="'+h(r.status)+'">'+h(n(r.status))+'</span></div><dl class="cal-properties">'+values.join('')+'</dl>'+
  (r.missing.length?'<p class="cal-warning">'+t('請在設備主檔補齊並核准。','Bổ sung và phê duyệt trong danh mục thiết bị.')+'</p>':'')+
  '<div class="cal-row-actions"><button type="button" class="rf-btn" data-piece-record="'+h(r.id)+'">'+t('紀錄','Hồ sơ')+'</button><details data-expand="'+h(r.id)+'" '+(expanded.has(r.id)?'open':'')+'><summary>'+t('設備明細與操作','Chi tiết và thao tác')+'</summary>'+(expanded.has(r.id)?expandedDetail(r):'')+'</details></div></article>';
 }
@@ -160,7 +169,7 @@ function eventMarkup(e,repeat=0){
  const photos=(result?.photos||[]).filter(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id));
  const window=e.window||result?.retestTiming;
  const facts=[result?.date&&t('實際日 ','Ngày thực tế ')+result.date,result?.outcome&&n(result.outcome),result?.expiresAt&&t('有效至 ','Hạn đến ')+result.expiresAt,e.scheduled&&t('預定（越南） ','Dự kiến (Việt Nam) ')+windowText({start:e.scheduled,end:e.scheduledEnd||e.scheduled}),window&&t('核准預定（越南） ','Dự kiến đã duyệt (Việt Nam) ')+windowText(window),lateText(result?.date,window),e.retiredOn&&t('報廢日 ','Ngày thanh lý ')+e.retiredOn,e.reason,e.submitter?.at&&t('送審 ','Đã gửi ')+eventDay({review:e.submitter})+' '+(e.submitter.name||''),eventDay(e)?t('核准 ','Đã duyệt ')+eventDay(e)+' '+(e.review?.name||''):t('核准日期未記錄','Chưa ghi ngày duyệt')].filter(Boolean);
- return '<li data-step="'+h(e.kind)+'"><strong>'+h(n(e.kind))+(repeat?' · '+repeat:'')+'</strong><p>'+facts.map(h).join(' · ')+'</p>'+photos.map((id,i)=>'<a class="cal-evidence" href="'+photoRead+encodeURIComponent(id)+'" target="_blank" rel="noopener">'+t('照片 ','Ảnh ')+(i+1)+'</a>').join(' ')+'</li>';
+ return '<li data-step="'+h(e.kind)+'"><strong>'+h(n(e.kind))+(repeat?' · '+repeat:'')+'</strong><p>'+facts.map(h).join(' · ')+'</p>'+(isReport(e)?thumb(result?.equipmentReference?.photoId):'')+photos.map((id,i)=>'<a class="cal-evidence" href="'+photoRead+encodeURIComponent(id)+'" target="_blank" rel="noopener">'+t('照片 ','Ảnh ')+(i+1)+'</a>').join(' ')+'</li>';
 }
 function roundTimeline(c){
  let repeat=0;
@@ -338,7 +347,7 @@ function renderDocs(){
  const audit=events?'<details class="cal-audit"><summary>'+t('文件歷程','Lịch sử hồ sơ')+'</summary><ol>'+events+'</ol></details>':'';
  const plan=state.docs.find(x=>x.kind==='plan'&&x.plan===d.plan);
  const facts=(d.status!=='draft'&&submittedInfo(d)?'<p><b>'+t('送審人／時間','Người gửi / thời điểm')+'</b> '+submittedInfo(d)+'</p>':'')+(plan?.start&&!(d.kind==='plan'&&d.status==='draft')?'<p><b>'+(d.kind==='retest'||d.kind==='retestRequest'?t('原校準計畫期間','Thời gian kế hoạch hiệu chuẩn ban đầu'):t('計畫期間','Thời gian kế hoạch'))+'</b> '+h(plan.start)+' ～ '+h(plan.end)+'</p>':'')+(d.kind==='retest'?'<p><b>'+t('本次核准的預定復測時間（越南）','Thời gian kiểm tra lại dự kiến đã duyệt (Việt Nam)')+'</b> '+(retestWindow?h(windowText(retestWindow)):t('未記錄','Chưa ghi nhận'))+'</p>':'')+(d.scheduled?'<p>'+sched+' '+h(windowText({start:d.scheduled,end:d.scheduledEnd||d.scheduled}))+'</p>':'')+(d.reason&&d.status!=='draft'?'<p><b>'+t('原因','Lý do')+'</b> '+h(d.reason)+'</p>':'');
- return '<section data-doc="'+h(d.id)+'"><button class="rf-btn" data-back>'+t('返回清單','Về danh sách')+'</button><h3>'+h(n(d.kind))+' · '+h(n(d.status))+'</h3><div class="cal-pieces">'+d.ids.map(pieceSummary).join('')+'</div>'+(last?.action==='return'?'<p>'+t('退回原因','Lý do trả về')+' '+h(last.reason)+'</p>':'')+facts+(d.status==='draft'?'':evidence)+'<div class="rf-actions">'+
+ return '<section data-doc="'+h(d.id)+'"><button class="rf-btn" data-back>'+t('返回清單','Về danh sách')+'</button><h3>'+h(n(d.kind))+' · '+h(n(d.status))+'</h3><div class="cal-pieces">'+d.ids.map(id=>pieceSummary(id,d)).join('')+'</div>'+(last?.action==='return'?'<p>'+t('退回原因','Lý do trả về')+' '+h(last.reason)+'</p>':'')+facts+(d.status==='draft'?'':evidence)+'<div class="rf-actions">'+
  (d.status==='draft'?edit+'<div class="cal-draft-actions">'+button('save',t('儲存草稿','Lưu nháp'))+'<div class="cal-submit"><button class="rf-btn primary" type="button" data-act="submit" disabled>'+t('送審','Gửi duyệt')+'</button><small data-submit-hint></small></div>'+(d.flow===2?button('discard',t('放棄草稿','Bỏ bản nháp')):'')+'</div>':d.status==='pending'?(context.review?button('approve',t('核准','Phê duyệt'))+(d.flow===2?button('return',t('退回','Trả về')):''):(d.flow===2?button('withdraw',t('撤回','Thu hồi')):'')):d.kind==='handling'&&!state.docs.some(x=>x.plan===d.plan&&x.kind==='scrap'&&x.ids.includes(d.ids[0]))?button('scrap',n('scrap')):'')+'</div><p role="status" class="cal-draft-notice" data-draft-notice></p>'+confirmPanel(d)+audit+'</section>';}).join(''):empty(t('選擇一筆工作開始','Chọn một hồ sơ'));
  updateDraftControls();
 }
@@ -630,7 +639,7 @@ photoDialog.addEventListener('close',()=>{if(!photoDialog.open)releasePhoto();})
 async function viewPhoto(link){
  releasePhoto();
  const request=new AbortController();photoRequest=request;
- const label=link.textContent.trim(),status=photoDialog.querySelector('[role=status]');
+ const label=link.getAttribute('aria-label')||link.textContent.trim(),status=photoDialog.querySelector('[role=status]');
  photoDialog.querySelector('h3').textContent=label;
  photoDialog.querySelector('[data-close-photo]').textContent=t('關閉','Đóng');
  status.textContent=t('正在載入照片…','Đang tải ảnh…');
@@ -691,8 +700,14 @@ function mayDiscard(){
  if(dirty&&!confirm(t('要離開並放棄尚未儲存的內容嗎？','Rời trang và bỏ thay đổi chưa lưu?')))return false;
  dirty=false;return true;
 }
+pane.addEventListener('error',e=>{
+ const link=e.target.closest?.('a[data-cal-ref]');
+ if(!link)return;
+ const missing=t('參考圖無法讀取','Không thể tải ảnh tham khảo');
+ link.title=missing;link.setAttribute('aria-label',missing);e.target.hidden=true;
+},true);
 pane.onclick=async e=>{
- const photo=e.target.closest('a.cal-evidence, [data-doc] a.rf-photo');
+ const photo=e.target.closest('a[data-cal-ref], a.cal-evidence, [data-doc] a.rf-photo');
  if(photo&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&context.current()){
    e.preventDefault();viewPhoto(photo);return;
  }
