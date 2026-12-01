@@ -228,7 +228,7 @@ for(const kind of ['approve','return','lostAck','forbidden']){
     await app.locator('[data-confirm-approve]').click();
     if(kind==='lostAck'){
      await app.locator('[data-review-feedback]').getByText(/核准結果待確認/).waitFor();
-     await app.locator('[data-reread]').click();
+     await app.locator('[data-review-feedback] [data-reread]').click();
      await app.locator('[data-review-feedback]').getByText(/未收到核准回覆/).waitFor();
      assert.doesNotMatch(await app.locator('[data-review-feedback]').innerText(),/已核准/);
     }else if(kind==='forbidden'){
