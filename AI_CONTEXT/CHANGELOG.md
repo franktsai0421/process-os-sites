@@ -4,6 +4,8 @@
 
 TEST 單件取證與清理會核對現行匯入。若原匯入曾由擁有者中止，則須由已完成的退役紀錄直接指定這次生效匯入，並核對封存資料。[匯入承接驗收](../docs/acceptance/equipment-test-pin-discovery.md#test-import-lineage)
 
+TEST 設備單件資格查詢與核准會逐一驗證標準歷史物件，重複版本共用同一筆內容時沿用該次校驗結果。詳見[歷史引用驗收](../docs/acceptance/equipment-test-fixture-removal.md#bounded-standard-history-verification)。
+
 ## 例行 FQC 每項每期排程
 
 每個已核准定期項目每期建立一筆工作，無關聯產品也排程。新計畫鎖定候選產品；新報告單選樣品，複測沿用原樣品。舊產品工作與文件保留。詳見[排程規格](../docs/specs/current/ROUTINE_FQC.md)。

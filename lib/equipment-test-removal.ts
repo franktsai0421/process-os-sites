@@ -1,4 +1,8 @@
 import {
+  fixtureStandardEvidence,
+  type FixtureStandardEvidence,
+} from './equipment-fixture-standards';
+import {
   equipmentTestLineage,
   type EquipmentLineage,
 } from './equipment-test-lineage';
@@ -50,7 +54,46 @@ export function testRemovalGrant(request: Request): Grant | null {
     PROCESS_EQUIPMENT_TEST_REMOVAL?: string;
     PROCESS_PROGRAM_COMMIT?: string;
   };
-  const raw = config.PROCESS_EQUIPMENT_TEST_REMOVAL;
+  return parseSelection(
+    request,
+    config.PROCESS_EQUIPMENT_TEST_REMOVAL,
+    config.PROCESS_PROGRAM_COMMIT,
+    false,
+  );
+}
+
+// An owner acceptance selection can only be consumed by the dedicated GET.
+// Its distinct purpose is invalid in the removal binding, even if copied there.
+export function fixtureDiagnosticSelection(request: Request): Grant | null {
+  const flags = env as typeof env & {
+    PROCESS_EQUIPMENT_TEST_DIAGNOSTIC?: string;
+    PROCESS_PROGRAM_COMMIT?: string;
+  };
+  const url = new URL(request.url);
+  if (
+    request.method !== 'GET' ||
+    url.searchParams.size !== 1 ||
+    !url.searchParams.has('fixtureDiagnostic') ||
+    request.headers.has('Authorization') ||
+    request.headers.get('Sec-Fetch-Site') === 'cross-site' ||
+    (request.headers.has('Origin') &&
+      request.headers.get('Origin') !== RESET_ORIGIN)
+  )
+    return null;
+  return parseSelection(
+    request,
+    flags.PROCESS_EQUIPMENT_TEST_DIAGNOSTIC,
+    flags.PROCESS_PROGRAM_COMMIT,
+    true,
+  );
+}
+
+function parseSelection(
+  request: Request,
+  raw: string | undefined,
+  programCommit: string | undefined,
+  diagnostic: boolean,
+): Grant | null {
   if (
     !raw ||
     raw.length > 4096 ||
@@ -59,22 +102,35 @@ export function testRemovalGrant(request: Request): Grant | null {
   )
     return null;
   try {
-    const g = JSON.parse(raw) as Grant;
+    const g = JSON.parse(raw) as Grant & { issuedAt?: string };
+    const now = Date.now();
+    if (diagnostic) {
+      const from = Date.parse(g.issuedAt ?? ''),
+        to = Date.parse(g.expiresAt);
+      if (
+        !(from <= now && now < to && to - from <= 15 * 60_000) ||
+        g.pieceId !== new URL(request.url).searchParams.get('fixtureDiagnostic')
+      )
+        return null;
+    }
     if (
-      !(g.purpose === 'remove-verified-test-fixture-v1'
-        ? !Object.hasOwn(g, 'resetCheckpoints')
-        : g.purpose === resetPurpose &&
-          Array.isArray(g.resetCheckpoints) &&
-          g.resetCheckpoints.length > 0 &&
-          g.resetCheckpoints.every(
-            (h) => typeof h === 'string' && sha.test(h),
-          ) &&
-          new Set(g.resetCheckpoints).size === g.resetCheckpoints.length) ||
+      !(diagnostic
+        ? g.purpose === 'inspect-unused-test-fixture-eligibility-v1' &&
+          !Object.hasOwn(g, 'resetCheckpoints')
+        : g.purpose === 'remove-verified-test-fixture-v1'
+          ? !Object.hasOwn(g, 'resetCheckpoints')
+          : g.purpose === resetPurpose &&
+            Array.isArray(g.resetCheckpoints) &&
+            g.resetCheckpoints.length > 0 &&
+            g.resetCheckpoints.every(
+              (h) => typeof h === 'string' && sha.test(h),
+            ) &&
+            new Set(g.resetCheckpoints).size === g.resetCheckpoints.length) ||
       g.projectId !== RESET_PROJECT ||
       g.origin !== RESET_ORIGIN ||
       !/^[a-f0-9]{40}$/.test(g.programCommit) ||
       /^0+$/.test(g.programCommit) ||
-      g.programCommit !== config.PROCESS_PROGRAM_COMMIT ||
+      g.programCommit !== programCommit ||
       !Number.isFinite(Date.parse(g.expiresAt)) ||
       Date.now() >= Date.parse(g.expiresAt) ||
       ![g.pieceId, g.creationCaseId, g.creationSaveOperationId].every(
@@ -202,6 +258,7 @@ export async function verifyFixtureRemoval(
   state: State,
   control: EquipmentSharedControl,
   g: Grant,
+  standardEvidence?: FixtureStandardEvidence,
 ) {
   const lineage = await fixtureRemovalActor(request, state, g);
   if (!lineage) return false;
@@ -279,33 +336,40 @@ export async function verifyFixtureRemoval(
     ].some((v) => JSON.stringify(v ?? null).includes(id))
   )
     return false;
-  if (
-    standardKeys.some((key) => !state.values[key]) ||
-    blockingEquipmentStandards(state.values, id).length
-  )
-    return false;
-  for (const key of standardKeys) {
-    const value = JSON.parse(state.values[key]);
+  if (state.recordStorage) {
+    const evidence =
+      standardEvidence ?? (await fixtureStandardEvidence(state, id));
+    if (evidence.state !== state || evidence.piece !== id || evidence.mentioned)
+      return false;
+  } else {
     if (
-      key === 'qualityMasterControl' &&
-      !Array.isArray(value.libraries?.fqc?.versions)
+      standardKeys.some((key) => !state.values[key]) ||
+      blockingEquipmentStandards(state.values, id).length
     )
       return false;
-    if (
-      key === 'ipqcABMasterControl' &&
-      (!value.scopes ||
-        typeof value.scopes !== 'object' ||
-        Array.isArray(value.scopes))
-    )
-      return false;
-    if (
-      key !== 'ipqcABMasterControl' &&
-      key !== 'qualityMasterControl' &&
-      !Array.isArray(value.versions)
-    )
-      return false;
-    const text = state.values[key];
-    if (text.includes('__immutableBody') || text.includes(id)) return false;
+    for (const key of standardKeys) {
+      const value = JSON.parse(state.values[key]);
+      if (
+        key === 'qualityMasterControl' &&
+        !Array.isArray(value.libraries?.fqc?.versions)
+      )
+        return false;
+      if (
+        key === 'ipqcABMasterControl' &&
+        (!value.scopes ||
+          typeof value.scopes !== 'object' ||
+          Array.isArray(value.scopes))
+      )
+        return false;
+      if (
+        key !== 'ipqcABMasterControl' &&
+        key !== 'qualityMasterControl' &&
+        !Array.isArray(value.versions)
+      )
+        return false;
+      const text = state.values[key];
+      if (text.includes('__immutableBody') || text.includes(id)) return false;
+    }
   }
   if (!state.values.pieceCalibrationLedger) return false;
   const ledger = readLedger(state.values.pieceCalibrationLedger);

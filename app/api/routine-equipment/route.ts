@@ -1,3 +1,4 @@
+import {fixtureDiagnosticGET} from '@/lib/equipment-fixture-diagnostic';
 import {testRemovalGrant,fixtureRemovalActor,verifyFixtureRemoval} from '@/lib/equipment-test-removal';
 import {calibrationFacts,lockedDateChanges} from '@/lib/piece-calibration-master';
 import {restoreEffects} from '@/lib/draft-restore-access';
@@ -59,13 +60,14 @@ async function effectiveCatalog(request: Request) {
 
 export async function GET(request: Request) {
   try {
+    if(new URL(request.url).searchParams.has('fixtureDiagnostic'))return fixtureDiagnosticGET(request);
     if (new URL(request.url).searchParams.get('catalog') === 'effective') return await effectiveCatalog(request);
     const query=new URL(request.url).searchParams;
     if(query.has('fixtureRemoval')){
       const auth=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode']});
       const grant=testRemovalGrant(request);
       if(!grant||grant.pieceId!==query.get('fixtureRemoval')||!await fixtureRemovalActor(request,auth,grant))return reply({error:'FORBIDDEN'},403);
-      const state=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode',KEY,'pieceCalibrationLedger','qualityMasterControl','iqcMasterControl','ipqcABMasterControl','ipqcCMasterControl'],modelKey:KEY});
+      const state=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode',KEY,'pieceCalibrationLedger'],modelKey:KEY});
       const model=parseEquipmentWorkflow(state.values[KEY],state.recordStorage?.models.get(KEY));
       return reply({pieceId:grant.pieceId,eligible:!!await verifyFixtureRemoval(request,state,model,grant)});
     }
@@ -86,6 +88,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  if(new URL(request.url).searchParams.has('fixtureDiagnostic'))return reply({error:'METHOD_NOT_ALLOWED'},405);
   if (!sameOrigin(request)) return reply({ error: '來源不允許' }, 403);
   if (Number(request.headers.get('content-length') || 0) > 2_000_000)
     return reply({ error: '單次送出資料過大' }, 413);

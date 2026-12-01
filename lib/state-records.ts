@@ -481,13 +481,13 @@ export async function prepareCatalogReview(bucket:Bucket,row:{revision:number;va
 // removing equipment. Submit/approval validate active references, and Restore
 // and equipment removal retain the existing full reference-history checks.
 export async function prepareEquipmentWrite(bucket:Bucket,row:{revision:number;values:string},
-  options:{referenceHistory:boolean;validateReferences:boolean;allocate:boolean;caseId?:string;saveId?:string}){
+  options:{referenceHistory:boolean;validateReferences:boolean;allocate:boolean;caseId?:string;saveId?:string;separateFixtureStandards?:boolean}){
  const original=await canonicalOverlayEnvelope(row.values);
  if(!original)return null;
  const key='routineEquipmentControl',manifest=original.__processRecords;
  const keys=['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',key,'pieceCalibrationLedger'];
  const standards=['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl'];
- if(options.referenceHistory)keys.push(...standards);
+ if(options.referenceHistory&&!options.separateFixtureStandards)keys.push(...standards);
  const selected=await decodeRecordValues(bucket,original,{keys,modelKey:key,
    deferHistory:!options.referenceHistory,deferDependencyHistory:!options.referenceHistory,
    allocationKey:options.allocate?key:undefined,caseId:options.caseId,saveId:options.saveId});
