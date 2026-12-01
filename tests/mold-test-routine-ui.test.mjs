@@ -17,9 +17,9 @@ const doc=(id,plan,kind,ids,status='draft',extra={})=>({id,plan,kind,ids,status,
 const planStart={start:'2026-11-01',end:'2026-11-25'};
 const items=[piece('A1','100','2026-12-01'),piece('A2','100','2026-12-15'),piece('A3','100','','missing'),piece('B1','200','2026-11-29','failed')];
 const shelf=[doc('old','old','plan',['A1','B1'],'approved',planStart),doc('old-r','old','initial',['A1','B1'],'approved',{rows:[{id:'A1',date:'2026-11-21',outcome:'pass',photos:[photo]},{id:'B1',date:'2026-11-22',outcome:'fail',photos:[]}]}),doc('recent','recent','plan',['B1'],'approved',planStart),doc('legacy','recent','retestRequest',['B1'],'draft',{scheduled:'2026-12-02T13:07',scheduledEnd:'2026-12-02T18:08'}),doc('fail','recent','failure',['B1'])];
-async function setup(browser,{lang='zh-TW',width=1280}={}){
+async function setup(browser,{lang='zh-TW',width=1280,extraItems=[]}={}){
  const page=await browser.newPage({viewport:{width,height:850},hasTouch:width<500,isMobile:width<500,serviceWorkers:'block'});
- let revision=7,docs=structuredClone(shelf),catalog=structuredClone(items),denyPiece=false,skew=false;
+ let revision=7,docs=structuredClone(shelf),catalog=structuredClone([...items,...extraItems]),denyPiece=false,skew=false;
  const calls=[],writes=[],errors=[];
  page.on('pageerror',e=>errors.push(String(e)));
  await page.route('**/*',async route=>{
@@ -202,3 +202,37 @@ test('feature and review gate, date-only old draft, scoped denial, and round vs 
   assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
+
+for(const [lang,width] of [['zh-TW',1280],['vi',320]]){
+ test('hidden mold selection is explained and safely restored across groups '+lang+' '+width,opts,async()=>{
+  const browser=await chromium.launch({executablePath:executable});
+  try{
+   const extraItems=['B2','B3','B4'].map(id=>piece(id,'200','2026-12-15'));
+   const {page,open,writes,errors}=await setup(browser,{lang,width,extraItems});await open();
+   const app=page.locator('.mold-inspection'),filter=app.locator('[data-filters]'),search=filter.locator('[name=search]');
+   const hint=app.locator('[data-mold-selection-hint]'),create=app.locator('[data-create]'),clear=filter.locator('[type=reset]');
+   const guidance=count=>lang==='vi'?new RegExp('ẩn '+count+' khuôn đã chọn.*Xóa tất cả bộ lọc.*vẫn được giữ'):new RegExp('藏了 '+count+' 件已選模具.*清除所有篩選.*會保留');
+   const group=app.locator('.mold-master');
+   if(!await filter.evaluate(e=>e.open))await filter.locator('summary').click();
+   await search.fill('SYN-100');await group.locator('summary').first().click();await group.locator('[data-id=A1]').check();
+   assert.equal(await create.isEnabled(),true);assert.equal(await hint.isVisible(),false);
+   await search.fill('SYN-200');
+   assert.equal(await search.evaluate(e=>e===document.activeElement),true);
+   assert.equal(await create.isDisabled(),true);assert.match(await hint.innerText(),guidance(1));
+   await group.locator('summary').first().click();
+   for(const id of ['B2','B3','B4'])await group.locator('[data-id='+id+']').check();
+   assert.equal(await app.locator('[data-selected-list] article').count(),4);
+   assert.equal(await create.isDisabled(),true);assert.equal(await create.getAttribute('aria-describedby'),await hint.getAttribute('id'));
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+   await search.fill('SYN-100');
+   assert.match(await hint.innerText(),guidance(3));
+   assert.equal(await clear.count(),1);assert.deepEqual(writes,[]);
+   await clear.click();
+   assert.equal(await search.inputValue(),'');assert.equal(await hint.isVisible(),false);
+   assert.equal(await app.locator('input[data-id]:checked').count(),4);
+   assert.equal(await create.isEnabled(),true);
+   await create.click();await app.locator('[data-doc=new]').waitFor();
+   assert.deepEqual(writes,[{action:'newPlan',ids:['A1','B2','B3','B4'],revision:7}]);assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+ });
+}
