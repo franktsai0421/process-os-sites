@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
@@ -9,12 +9,21 @@ import {combineProcessStyles} from '../lib/process-styles-build.mjs';
 
 const read = name => readFileSync(new URL('../public/process/' + name, import.meta.url), 'utf8');
 const shell = read('index.html');
+const moldExistingAssetBaselines = [
+  ['shared-state.js','20261127-calibration'],
+  ['tooling.js','20261118-standard-frequency1'],
+  ['tooling.css','20261007-2'],
+  ['delivery-navigation.js','20261127-canvas-recovery'],
+  ['routine-iqc.js','20261130-start-lock']
+];
+let noMoldShell=shell.replace(/^    .*mold-inspection\.(?:css|js)\?v=20261201-test-mold.*\n/gm,'');
+for(const [asset,prior] of moldExistingAssetBaselines)noMoldShell=noMoldShell.replace(asset+'?v=20261201-test-mold',asset+'?v='+prior);
 const dependencies = ['routine-reset.js', 'routine-fqc-page.js', 'routine-iqc.js', 'routine-fqc.js'];
 
 void test('the routine reset control loads once before all three renderers on a cold boot', () => {
   const urls = Array.from(shell.matchAll(/<script data-process-src="([^"]+)"><\/script>/g), match => match[1]);
   const selected = urls.filter(url => dependencies.includes(url.split('?')[0]));
-  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reset-status', 'routine-fqc-page.js?v=20261130-item-period', 'routine-iqc.js?v=20261130-start-lock', 'routine-fqc.js?v=20261130-item-period']);
+  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reset-status', 'routine-fqc-page.js?v=20261130-item-period', 'routine-iqc.js?v=20261201-test-mold', 'routine-fqc.js?v=20261130-item-period']);
   assert.deepEqual(Array.from(shell.matchAll(/href="(routine-fqc\.css\?v=[^"]+)"/g), m => m[1]),
     ['routine-fqc.css?v=20261124-vi-layout1']);
 });
@@ -23,8 +32,8 @@ void test('the routine reset control loads once before all three renderers on a 
 void test('both distributed bundles have exactly the proposed sources, bytes and completion receipts', () => {
   const {assets, html} = combineProcessScripts(combineProcessStyles(shell, read).html, read);
   const expected = historicalProcessBundleGroups.map(group => group.flatMap(name =>
-    name === 'routine-fqc-page.js' ? ['routine-reset.js', name] : name === 'routine-iqc.js' ? ['piece-calibration.js', name] : [name]));
-  assert.equal(expected.flat().length, 61);
+    name === 'routine-fqc-page.js' ? ['routine-reset.js', name] : name === 'routine-iqc.js' ? ['piece-calibration.js','mold-inspection.js', name] : [name]));
+  assert.equal(expected.flat().length, 62);
   assert.deepEqual(expected, expectedProcessBundleGroups);
   const verify = bundles => {
     assert.deepEqual(bundles.map(asset => asset.sources), expected);
@@ -55,11 +64,21 @@ void test('both distributed bundles have exactly the proposed sources, bytes and
 });
 
 // Compare the exact Git bytes; checkout line-ending conversion is irrelevant.
-void test('the proposed shell delta is confined to the four routine asset tags', () => {
+void test('the mold shell touches only its two new and five reviewed existing asset tags', () => {
   const path = 'public/process/index.html';
   const base = '0149cf21fd2e46e83f8eab99a8426bc8c9df6b47';
   const show = rev => execFileSync('git',['show',rev+':'+path]);
   const script = url => '    <script data-process-src="'+url+'"></script>';
+  const moldBaseline='5e61948f1592eb1472c0a324d384550c18e3e1c5';
+  if(spawnSync('git',['cat-file','-e',moldBaseline+':'+path]).status===0){
+    assert.equal(noMoldShell.replace(/\r\n/g,'\n'),show(moldBaseline).toString('utf8').replace(/\r\n/g,'\n'),
+      'no other script, style, AB, FQC, IQC or normal equipment asset is retagged');
+    for(const asset of ['mold-inspection.js','mold-inspection.css',...moldExistingAssetBaselines.map(([name])=>name)]){
+      assert.equal(shell.split(asset+'?v=20261201-test-mold').length,2,asset);
+    }
+    assert.ok(shell.includes(script('mold-inspection.js?v=20261201-test-mold')+'\n'+script('routine-iqc.js?v=20261201-test-mold')));
+    return;
+  }
   let expected = show(base).toString('utf8');
   for (const [from,to] of [
     ['routine-fqc.css?v=20261120-fqc-period-history1','routine-fqc.css?v=20261121-readiness1'],
@@ -150,7 +169,7 @@ void test('the proposed shell delta is confined to the four routine asset tags',
   expected=expected.replace(script('ipqc-ab.js?v=20261127-ipqc-ab-group-route1'),script('ipqc-ab.js?v=20261201-ab-module-validation'));
   expected=expected.replace(script('ipqc-ab.js?v=20261201-ab-module-validation'),script('ipqc-ab.js?v=20261201-ab-save-frequency'));
   expected=expected.replace(script('shared-draft-client.js?v=20261201-equipment-review'),script('shared-draft-client.js?v=20261201-ab-module-validation'));
-  assert.equal(shell.replace(/\r\n/g,'\n'),expected.replace(/\r\n/g,'\n'));
+  assert.equal(noMoldShell.replace(/\r\n/g,'\n'),expected.replace(/\r\n/g,'\n'));
 });
 
 void test('both account cache tags retain their main versions and order', () => {

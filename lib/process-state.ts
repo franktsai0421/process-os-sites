@@ -319,6 +319,10 @@ export async function createInventoryPermissionPhase(request:Request,state:State
   if(!['/api/routine-equipment/workflow','/api/tooling/workflow'].includes(url.pathname)||url.searchParams.has('scope'))throw Error('INVALID_PERMISSION_PHASE');
   return createWorkflowPermissionPhase(request,state);
 }
+export async function createMoldInspectionPermissionPhase(request:Request,state:State){
+  if(!['/api/mold-inspection','/api/mold-inspection/photo'].includes(new URL(request.url).pathname))throw Error('INVALID_PERMISSION_PHASE');
+  return createWorkflowPermissionPhase(request,state);
+}
 async function createWorkflowPermissionPhase(request:Request,state:State){
   const keys=['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode'];
   const auth=keys.map(key=>state.values[key]),revision=state.revision;
@@ -335,6 +339,7 @@ async function createWorkflowPermissionPhase(request:Request,state:State){
 }
 export function publicState(state: State,actorId?:string) {
   const values = { ...state.values };
+  delete values.moldInspectionLedger;
   delete values.pieceCalibrationLedger;
   delete values.routineFqcControl;
   delete values.routineResetEnrollments;

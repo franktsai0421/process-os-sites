@@ -1,3 +1,5 @@
+import {toolingPieceGuards} from './tooling-piece-guards';
+import {moldInspectionAvailable} from './mold-inspection-access';
 import {checkToolingTime} from './time-frequency-policy';
 import {env} from 'cloudflare:workers';
 import {parse,readSharedStateRow} from './process-state';
@@ -7,7 +9,7 @@ import {effectiveVersion,type VersionedControl,type WorkflowAdapter} from './ver
 import {emptyTooling,checkTooling,toolingIssues,toolingLocation,same,type ToolingSnapshot} from './tooling';
 export type ToolingControl=VersionedControl<ToolingSnapshot>&{schemaVersion:1;reservedCodes:Record<string,string[]>;importSource?:string;transferApprovals?:Record<string,{caseId:string;approvedAt:string;approvedBy:string;versionNumber:number}>};
 export function parseTooling(raw?:string,prepared?:unknown):ToolingControl{const c=(prepared||(raw?JSON.parse(raw):{schemaVersion:1,activeVersionId:null,versions:[],reservedCodes:{}})) as ToolingControl;if(c.schemaVersion!==1||!Array.isArray(c.versions)||!c.reservedCodes)throw new DraftConflict('TOOLING_EXISTING_DATA_INVALID',422);return c;}
-const fields:Record<keyof ToolingSnapshot,string[]>={tools:['nameVi','nameZh','categoryId','assetCode','specification','quantity','unit','manufacturerId','location','inboundDate','inboundDateLost','enabled','inactiveReason','archived','archiveReason','notes','frequencyMonths','inspectionFrequency','photos','iqcIds'],categories:['nameVi','nameZh'],custodians:['nameVi','nameZh'],suppliers:['nameVi','nameZh','erp','addresses','phones','contacts'],manufacturers:['nameVi','nameZh','erp','addresses','phones','contacts'],transfers:['from','to','reason','correctionOf']};
+const fields:Record<keyof ToolingSnapshot,string[]>={tools:['nameVi','nameZh','categoryId','assetCode','specification','quantity','pieces','unit','manufacturerId','location','inboundDate','inboundDateLost','enabled','inactiveReason','archived','archiveReason','notes','frequencyMonths','inspectionFrequency','photos','iqcIds'],categories:['nameVi','nameZh'],custodians:['nameVi','nameZh'],suppliers:['nameVi','nameZh','erp','addresses','phones','contacts'],manufacturers:['nameVi','nameZh','erp','addresses','phones','contacts'],transfers:['from','to','reason','correctionOf']};
 function serialized(control:ToolingControl){
  for(const c of control.workflow?.cases||[])if(c.status==='approved'&&c.result&&Array.isArray(c.content.transfers))for(const tr of c.content.transfers){control.transferApprovals||={};control.transferApprovals[tr.id]||={caseId:c.id,approvedAt:c.result.at,approvedBy:c.result.actor.name,versionNumber:control.versions.find(v=>v.id===c.id)!.number};}
  return control;
@@ -25,8 +27,10 @@ export const toolingWorkflowAdapter:WorkflowAdapter<ToolingSnapshot,ToolingContr
   const active=effectiveVersion(control)?.snapshot||emptyTooling();
   const iqc=parse(state.values.iqcMasterControl,{activeVersionId:null,versions:[]}) as {activeVersionId:string|null;versions:{id:string;status:string;snapshot:{parts:{id:string;isDeleted?:boolean;isEnabled?:boolean}[]}}[]};
   const iqcParts=iqc.versions.find(v=>v.id===iqc.activeVersionId&&v.status==='approved')?.snapshot.parts||[],iqcIds=new Set(iqcParts.filter(p=>!p.isDeleted&&p.isEnabled!==false).map(p=>p.id));
-  return {...base,activeId:control.activeVersionId,advisoryPolicy:'tooling-completeness-v1',semantic:s=>s,validate:s=>[...toolingIssues(s),...s.tools.flatMap(t=>t.iqcIds.filter(id=>!iqcIds.has(id)).map(id=>({kind:'missing' as const,code:'TOOLING_IQC_SOURCE_UNAVAILABLE',path:['tools',{id:t.id},'iqcIds'],message:(iqcParts.some(p=>p.id===id&&!p.isDeleted)?'IQC đã ngưng / IQC 已停用':'IQC đã bị gỡ; cần đối chiếu lại / IQC 來源已移除／待重新對應')+' · '+id})))],
-   structure(content,previous){checkTooling(content);for(const row of content.tools)checkToolingTime(row,previous.tools.find(old=>old.id===row.id));
+  const guard=toolingPieceGuards(state.values.moldInspectionLedger,moldInspectionAvailable());
+  const validatePieces=(s:ToolingSnapshot)=>guard(active,s);
+  return {...base,checkSave:validatePieces,checkApproval:(_before,s)=>validatePieces(s),activeId:control.activeVersionId,advisoryPolicy:'tooling-completeness-v1',semantic:s=>s,validate:s=>(validatePieces(s),[...toolingIssues(s),...s.tools.flatMap(t=>t.iqcIds.filter(id=>!iqcIds.has(id)).map(id=>({kind:'missing' as const,code:'TOOLING_IQC_SOURCE_UNAVAILABLE',path:['tools',{id:t.id},'iqcIds'],message:(iqcParts.some(p=>p.id===id&&!p.isDeleted)?'IQC đã ngưng / IQC 已停用':'IQC đã bị gỡ; cần đối chiếu lại / IQC 來源已移除／待重新對應')+' · '+id})))]),
+   structure(content,previous){checkTooling(content,previous);validatePieces(content);for(const row of content.tools)checkToolingTime(row,previous.tools.find(old=>old.id===row.id));
     for(const key of Object.keys(fields) as (keyof ToolingSnapshot)[])for(const old of previous[key]){const next=content[key].find(r=>r.id===old.id);if(!next){if(active[key].some(r=>r.id===old.id)||key==='tools'&&previous.transfers.some(t=>t.toolId===old.id))throw new DraftConflict('TOOLING_HISTORY_DELETE_FORBIDDEN',422);continue;}
      if('code'in old&&!same(old.code,'code'in next?next.code:undefined))throw new DraftConflict('TOOLING_CODE_IMMUTABLE',422);
      if('source'in old&&!same(old.source,'source'in next?next.source:undefined))throw new DraftConflict('TOOLING_SOURCE_IMMUTABLE',422);
@@ -83,7 +87,12 @@ export const toolingWorkflowAdapter:WorkflowAdapter<ToolingSnapshot,ToolingContr
      if(['tools','categories','suppliers','manufacturers'].includes(key)){
       const category=collection==='tools'?flow.working.categories.find(c=>c.id===p.value.categoryId)||patches.filter((candidate):candidate is Extract<DraftPatch,{op:'insert'}>=>candidate.op==='insert').find(candidate=>candidate.path[0]==='categories'&&candidate.value.id===p.value.categoryId)?.value:null;if(collection==='tools'&&p.value.categoryId&&(!category||!category.code))throw new DraftConflict('TOOLING_CATEGORY_INVALID',422);
       const prefix=collection==='tools'?(typeof category?.code==='string'?category.code:'DC00')+'-':({categories:'DC',suppliers:'SUP',manufacturers:'MFR'} as Record<string,string>)[collection];
-      const reserved=new Set([...(control.reservedCodes[key]||[]),...flow.working[collection].map(r=>'code'in r?String(r.code):'')]);const max=Math.max(0,...[...reserved].filter(c=>c.startsWith(prefix)).map(c=>Number(c.slice(prefix.length))||0));const code=prefix+String(max+1).padStart(collection==='tools'?4:collection==='categories'?2:3,'0');p.value.code=code;control.reservedCodes[key]=[...reserved,code];
+      const reserved=new Set([...(control.reservedCodes[key]||[]),...flow.working[collection].map(r=>'code'in r?String(r.code):'')]);const max=Math.max(0,...[...reserved].filter(c=>c.startsWith(prefix)).map(c=>Number(c.slice(prefix.length))||0));const code=prefix+String(max+1).padStart(collection==='tools'?4:collection==='categories'?2:3,'0');p.value.code=code;
+      if(collection==='tools'&&Array.isArray(p.value.pieces)){
+       const used=new Set(p.value.pieces.map(p=>String(p?.pieceCode||'').trim().toLowerCase()).filter(Boolean));
+       p.value.pieces.forEach((p,i)=>{if(p&&p.pieceCode===''){let n=i+1,k;do{k=code+'-'+String(n++).padStart(2,'0');}while(used.has(k.toLowerCase()));p.pieceCode=k;used.add(k.toLowerCase());}});
+      }
+      control.reservedCodes[key]=[...reserved,code];
      }
     }else{if(!entity||typeof entity==='string'||!flow.working[collection].some(r=>r.id===entity.id))throw new DraftConflict('ENTITY_REMOVED_OR_AMBIGUOUS');
      if(p.op==='remove'){if(p.path.length!==2)throw new DraftConflict('TOOLING_INVALID_PATCH',422);}

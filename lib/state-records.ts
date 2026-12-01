@@ -349,6 +349,26 @@ async function canonicalOverlayEnvelope(raw:string){
  return original;
 }
 
+// A narrow, single-use writer owning only the mold ledger reference at the pinned
+// application revision. In particular, it cannot sync a master or change an auth
+// record. Reject unproven inline/chunk/snapshot formats, never migrate them here.
+export async function prepareMoldInspectionRecords(bucket:Bucket,row:{revision:number;values:string}){
+ const original=await canonicalOverlayEnvelope(row.values);
+ if(!original)return null;
+ const manifest=original.__processRecords,ledgerKey='moldInspectionLedger';
+ const selected=await decodeRecordValuesCore(bucket,original,{keys:[ledgerKey],aggregateReadAhead:true});
+ let consumed=false;
+ return {
+  ledger:selected.values[ledgerKey],
+  async encode(ledger:string){
+   if(consumed)throw Error('Mold inspection write already consumed');
+   consumed=true;
+   const encoded:Envelope=JSON.parse(await encodeRecordValuesCore(bucket,{[ledgerKey]:ledger},selected.recordStorage));
+   return JSON.stringify({...original,__processRecords:{...manifest,values:{...manifest.values,[ledgerKey]:encoded.__processRecords.values[ledgerKey]}}});
+  },
+ };
+}
+
 // Calibration changes its ledger and two derived top-level equipment fields.
 // Its owned writer cannot replace an equipment version, another module, or an allocation index.
 export async function preparePieceCalibrationRecords(bucket:Bucket,row:{revision:number;values:string},documentMaster?:(raw:string)=>string){
@@ -512,8 +532,18 @@ export async function prepareToolingWrite(bucket:Bucket,row:{revision:number;val
  const original=await canonicalOverlayEnvelope(row.values);
  if(!original)return null;
  const key='toolingMasterControl',manifest=original.__processRecords;
- const selected=await decodeRecordValues(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],
-   modelKey:key,deferHistory:true,deferDependencyHistory:true});
+ const selected=await decodeRecordValues(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key,'moldInspectionLedger'],
+   modelKey:key,deferHistory:true,deferDependencyHistory:true,
+   projectValue:(name,raw)=>{
+    if(name!=='moldInspectionLedger')return raw;
+    const ledger=JSON.parse(raw);
+    if(ledger?.schema!==1||!Array.isArray(ledger.docs)||!Array.isArray(ledger.plans)||!Array.isArray(ledger.retired)||
+     ledger.plans.some((p:unknown)=>!object(p)||!Array.isArray(p.pieces)))return raw;
+    // This independent master writer needs only identities protected by a round
+    // or scrap, not mold evidence, dates, approvers, events or report bodies.
+    return JSON.stringify({schema:1,docs:[],plans:ledger.plans.map((p:{pieces:{id?:unknown}[]})=>({pieces:p.pieces.map(r=>({id:r?.id}))})),
+     retired:ledger.retired.map((r:{id?:unknown})=>({id:r?.id}))});
+   }});
  const iqc=await decodeRecordValues(bucket,original,{keys:['iqcMasterControl'],effectiveOnly:true});
  let consumed=false;
  return {state:{revision:row.revision,...selected,values:{...selected.values,...iqc.values}},async encode(model:unknown){
