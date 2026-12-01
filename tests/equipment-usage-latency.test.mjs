@@ -120,7 +120,7 @@ void test('all equipment removal stages verify distinct historical records under
         assert.equal(gets, 64, name);
         assert.equal(inFlight, 0);
         assert(
-          baseline ? peak === 1 : peak > 1 && peak <= 4,
+          baseline ? peak === 1 : peak === 6,
           name + ' concurrency ' + peak,
         );
         return out;
@@ -195,7 +195,16 @@ void test('concurrent history reads honor the byte budget and release remaining 
   const MiB = 1024 * 1024,
     objects = new Map(),
     entries = [];
-  for (const [i, size] of [5 * MiB, 3 * MiB, 5 * MiB, 3 * MiB].entries()) {
+  for (const [i, size] of [
+    5 * MiB,
+    3 * MiB,
+    5 * MiB,
+    3 * MiB,
+    2 * MiB,
+    6 * MiB,
+    8 * MiB,
+    8 * MiB + 1,
+  ].entries()) {
     const raw = Buffer.from(
       JSON.stringify({ x: String(i) + 'x'.repeat(size - 9) }),
     );
@@ -248,21 +257,45 @@ void test('concurrent history reads honor the byte budget and release remaining 
     },
   })('lib/equipment-record-reader.ts');
   const verified = [];
-  await reader.visitEquipmentRecords(entries, async (entry) => {
-    verified.push(entry.ref.sha256);
-  });
-  assert.equal(reads, 4);
-  assert.equal(peak, 4);
-  assert(peakBytes > 5 * MiB && peakBytes <= 8 * MiB);
+  await reader.visitEquipmentRecords(
+    entries.slice(0, 6),
+    async (entry) => {
+      verified.push(entry.ref.sha256);
+    },
+    undefined,
+    6,
+  );
+  assert.equal(reads, 6);
+  assert.equal(peak, 6);
+  assert.equal(peakBytes, 8 * MiB);
   assert.equal(opened, 0);
-  assert.equal(verified.length, 4);
+  assert.equal(verified.length, 6);
   corrupt = true;
   await assert.rejects(
-    reader.visitEquipmentRecords(entries, async () =>
-      assert.fail('invalid batch visited'),
+    reader.visitEquipmentRecords(
+      entries.slice(0, 6),
+      async () => assert.fail('invalid batch visited'),
+      undefined,
+      6,
     ),
     /MISSING/,
   );
   assert.equal(opened, 0);
-  assert.equal(cancelled, 3);
+  assert.equal(cancelled, 5);
+  corrupt = false;
+  peak = 0;
+  await reader.visitEquipmentRecords(entries.slice(0, 7), async () => {});
+  assert.equal(peak, 4);
+  assert.equal(opened, 0);
+  await assert.rejects(
+    reader.visitEquipmentRecords(
+      entries.slice(7),
+      async () => assert.fail('oversize object visited'),
+      undefined,
+      6,
+    ),
+    /SIZE/,
+  );
+  assert.equal(cancelled, 6);
+  assert.equal(opened, 0);
 });

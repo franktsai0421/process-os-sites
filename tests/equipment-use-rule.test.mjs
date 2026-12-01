@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { setup } from './piece-calibration-native-fixture.mjs';
 
+import { installDispatchHistory } from './equipment-dispatch-history.mjs';
+
 const api = '/api/routine-equipment/workflow?caseMetadata=1';
 void test('ordinary approved equipment removal checks structured standards, records and competing approvals', async () => {
   const f = await setup('1', '1', { sparePiece: true });
@@ -280,6 +282,8 @@ void test('ordinary approved equipment removal checks structured standards, reco
     const post = (body, who = 'frank') =>
       f.request(api, who, 'POST', body, { 'X-Process-Expected-Actor': who });
     assert.equal((await post({ action: 'begin' })).status, 200);
+    const heavy = await installDispatchHistory(f);
+    await expectProbe(null);
     async function cmd(action, extra = {}) {
       const flow = (await read()).workflow;
       return {
@@ -295,9 +299,17 @@ void test('ordinary approved equipment removal checks structured standards, reco
       };
     }
     async function send(body, status = 200) {
+      const start = performance.now();
       const r = await post(body),
         out = await r.json();
       assert.equal(r.status, status, JSON.stringify(out));
+      if (r.status === 200)
+        console.info(
+          '[equipment-dispatch-workflow]',
+          body.command.action,
+          Math.round(performance.now() - start),
+          'ms',
+        );
       return out;
     }
     const path = ['equipment', { id }],
@@ -319,16 +331,49 @@ void test('ordinary approved equipment removal checks structured standards, reco
       (await send(await cmd('save'), 422)).error,
       'EQUIPMENT_USED_ROUTINE_FQC',
     );
-    await install({ routineFqcControl: null });
+    await install({ routineFqcControl: heavy.records.routineFqcControl });
     const save = await cmd('save'),
       saved = (await send(save)).receipt;
     assert.equal((await send(save)).receipt.savedId, saved.savedId);
     const submit = { reason: 'Remove unused piece', savedId: saved.savedId };
     await install({ qualityMasterControl: used });
     await send(await cmd('submit', submit), 422);
-    await install({ qualityMasterControl: harmless });
+    await install({ qualityMasterControl: heavy.records.qualityMasterControl });
     const review = (await send(await cmd('submit', submit))).receipt;
     const approve = { caseId: review.caseId, selfReviewConfirmed: true };
+    const users = await get(manifest.platformUsers);
+    const reviewer = users.find((u) => u.id === 'reviewer');
+    reviewer.accessOverrides['equipment.approve'] = true;
+    reviewer.accessOverrides['approval.approve'] = true;
+    await install({ platformUsers: await put(users) });
+    const access = '/api/routine-equipment/workflow?permissions=1';
+    assert.equal((await f.json(access, 'reviewer')).permissions.approve, true);
+    reviewer.accessOverrides['approval.approve'] = false;
+    reviewer.accessOverrides['equipment.approve'] = false;
+    await install({ platformUsers: await put(users) });
+    assert.equal((await f.json(access, 'reviewer')).permissions.approve, false);
+    assert.equal(
+      (await post(await cmd('approve', approve), 'reviewer')).status,
+      403,
+    );
+    await install({ platformUsers: manifest.platformUsers });
+
+    for (const [ref, module, missing] of [
+      [heavy.lastBody, 'ipqcABMasterControl', true],
+      [heavy.lastBody, 'ipqcABMasterControl', false],
+      [heavy.lastCheckpoint, 'pieceCalibrationLedger', true],
+      [heavy.lastCheckpoint, 'pieceCalibrationLedger', false],
+    ]) {
+      const original = await (await bucket.get(ref.key)).text();
+      const metadata = { httpMetadata: { contentType: 'application/json' } };
+      if (missing) await bucket.delete(ref.key);
+      else await bucket.put(ref.key, original.replace('{', '['), metadata);
+      const failed = await send(await cmd('approve', approve), 503);
+      assert.equal(failed.error, 'EQUIPMENT_REFERENCES_UNVERIFIED');
+      assert.equal(failed.details.module, module);
+      assert.equal((await read()).workflow.pendingId, review.caseId);
+      await bucket.put(ref.key, original, metadata);
+    }
     const competitor = JSON.parse((await state()).values);
     competitor.__processRecords.values.routineFqcControl = routineUsed;
     await f.db
@@ -350,7 +395,7 @@ void test('ordinary approved equipment removal checks structured standards, reco
       (await send(await cmd('approve', approve), 422)).error,
       'EQUIPMENT_USED_ROUTINE_FQC',
     );
-    await install({ routineFqcControl: null });
+    await install({ routineFqcControl: heavy.records.routineFqcControl });
     await send(await cmd('approve', approve));
     const fresh = await read();
     assert(!fresh.workflow.active.content.equipment.some((e) => e.id === id));
@@ -465,6 +510,7 @@ void test('catalog operator removes a disabled approved piece and a separate rev
         reason: 'Disable unused gauge',
       });
     await run('approve', { caseId: pending.caseId, selfReviewConfirmed: true });
+    await installDispatchHistory(f);
     assert.equal((await post({ action: 'begin' }, 'operator')).status, 200);
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_PATH || chromium.executablePath(),

@@ -131,6 +131,7 @@ async function equipmentUsage(
         (count) => {
           trace.bodies += count;
         },
+        6,
       );
     }
   }
@@ -340,8 +341,11 @@ async function equipmentUsage(
         await visit(v.snapshot, !whole && v.id === lib.activeVersionId, ids);
       }
       if (lib.workflow) await flowValues(lib.workflow, (v) => visit(v));
-      await flush();
+      // IPQC-AB scopes share an inspection policy. Avoid a partial last group
+      // per small scope; keep queued work bounded independently of network I/O.
+      if (key !== 'ipqcABMasterControl' || pending.size >= 48) await flush();
     }
+    await flush();
   }
   for (const [key, ids] of legacy)
     if (ids.size) {

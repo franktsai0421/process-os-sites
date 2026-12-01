@@ -44,7 +44,7 @@ function decode(data: Uint8Array): unknown {
 export async function checkedEquipmentRecord(ref: EquipmentRecordRef) {
   return decode(await bytes(await open(ref), ref));
 }
-// Up to four required object headers can be in flight. Declared byte counts
+// Callers select four or six in-flight headers. Declared byte counts
 // limit each concurrent stream group to 8 MiB total. Decode one object at a time.
 export async function visitEquipmentRecords<
   T extends { ref: EquipmentRecordRef },
@@ -52,9 +52,10 @@ export async function visitEquipmentRecords<
   records: T[],
   visit: (record: T, body: unknown) => Promise<void>,
   onRequest?: (count: number) => void,
+  width: 4 | 6 = 4,
 ) {
-  for (let offset = 0; offset < records.length; offset += 4) {
-    const chunk = records.slice(offset, offset + 4);
+  for (let offset = 0; offset < records.length; offset += width) {
+    const chunk = records.slice(offset, offset + width);
     onRequest?.(chunk.length);
     const opened = await Promise.allSettled(
       chunk.map((entry) => open(entry.ref)),
