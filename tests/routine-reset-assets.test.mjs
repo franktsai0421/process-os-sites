@@ -147,6 +147,8 @@ void test('the proposed shell delta is confined to the four routine asset tags',
     assert.equal(expected.split(from).length, 2, from);
     expected = expected.replace(from, script(name + '?v=20261201-equipment-review'));
   }
+  expected=expected.replace(script('ipqc-ab.js?v=20261127-ipqc-ab-group-route1'),script('ipqc-ab.js?v=20261201-ab-module-validation'));
+  expected=expected.replace(script('shared-draft-client.js?v=20261201-equipment-review'),script('shared-draft-client.js?v=20261201-ab-module-validation'));
   assert.equal(shell.replace(/\r\n/g,'\n'),expected.replace(/\r\n/g,'\n'));
 });
 

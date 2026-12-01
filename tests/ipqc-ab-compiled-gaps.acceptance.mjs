@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { createABCFixture } from './ab-c-native-fixture.mjs';
 import { accessKeys } from '../public/process/access-policy.mjs';
 const programCommit = process.env.PROCESS_PROGRAM_COMMIT;
-async function setup(t) {
+async function setup(t, itemFields = {}, large = false) {
   const roles = {
     viewer: ['view'],
     editor: ['view', 'edit'],
@@ -15,7 +15,75 @@ async function setup(t) {
   const f = await createABCFixture({
     programCommit,
     products: 4,
-    decorate(values) {
+    decorate(values, load) {
+      if (large) {
+        const master = JSON.parse(values.masterDataControl);
+        const ab = load('lib/ipqc-ab.ts').emptyAbControl();
+        for (let g = 0; g < 8; g++) {
+          const group = 'Synthetic-' + g,
+            id = 'approved-' + g;
+          master.active.AB.categoryGroups.push({
+            line: 'A',
+            name: group,
+            defaultStages: ['A-A'],
+          });
+          const error = {
+            line: 'A',
+            group,
+            id: 'error-' + g,
+            code: 'E' + g,
+            name: group,
+            stageCode: 'A-A',
+            sourceRows: [],
+            deleted: false,
+          };
+          const versions = Array.from({ length: 3 }, (_, v) => ({
+            id: v === 2 ? id : 'past-' + g + '-' + v,
+            number: v + 1,
+            status: v === 2 ? 'approved' : 'superseded',
+            revision: 1,
+            baseVersionId: null,
+            creatorId: 'frank',
+            creatorName: 'Synthetic owner',
+            createdAt: '2025-01-01',
+            updatedAt: '2025-01-01',
+            history: [],
+            snapshot: {
+              errors: [error],
+              items: Array.from({ length: 24 }, (_, n) => ({
+                id: 'old-item-' + g + '-' + n,
+                code: 'E' + g + '-' + n,
+                errorId: error.id,
+                standard:
+                  'Synthetic inspection ' + v + ' ' + n + ' ' + 'x'.repeat(320),
+                methodText: 'Visual',
+                rules: [],
+                productCodes: [],
+                sourceRows: [],
+                sourceTool: '',
+                sourceMethod: '',
+                sourceFrequency: '',
+                reason: '',
+                inspectionMode: 'visual',
+                equipmentId: '',
+                equipmentSnapshot: null,
+                standardPhotos: [],
+                methodPhotos: [],
+                isEnabled: true,
+                deleted: false,
+              })),
+            },
+          }));
+          ab.scopes['A:' + group] = {
+            line: 'A',
+            group,
+            activeVersionId: id,
+            versions,
+          };
+        }
+        values.masterDataControl = JSON.stringify(master);
+        values.ipqcABMasterControl = JSON.stringify(ab);
+      }
       const users = JSON.parse(values.platformUsers);
       for (const [id, rights] of Object.entries(roles))
         users.push({
@@ -38,8 +106,8 @@ async function setup(t) {
   });
   const b = await chromium.launch({
     ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
-        ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE }
-        : {}),
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE }
+      : {}),
     headless: true,
   });
   t.after(async () => {
@@ -70,7 +138,7 @@ async function setup(t) {
     return {
       page,
       c,
-      actorId:who,
+      actorId: who,
       errors,
       go: async () => {
         await page.goto(
@@ -100,7 +168,10 @@ async function setup(t) {
       f.url.origin + '/api/ipqc-ab/workflow?caseMetadata=1&' + query,
       {
         method,
-        headers: { Origin: f.url.origin, 'X-Process-Expected-Actor':actor.actorId },
+        headers: {
+          Origin: f.url.origin,
+          'X-Process-Expected-Actor': actor.actorId,
+        },
         ...(body ? { data: body } : {}),
       },
     );
@@ -119,7 +190,7 @@ async function setup(t) {
         sequence: seq,
         action,
         generation: flow.generation,
-        expectedRevision:flow.revision,
+        expectedRevision: flow.revision,
         ...detail,
         input: { stateRevision: read.body.revision, ...detail.input },
       },
@@ -137,7 +208,11 @@ async function setup(t) {
         'apply',
         {
           moduleAction: 'create-error',
-          input: { stageCode: 'A-A', name: 'Synthetic restricted error' },
+          input: {
+            stageCode: 'A-A',
+            code: 'SYN',
+            name: 'Synthetic restricted error',
+          },
         },
         'scope=A%3AGROUP-1',
       )
@@ -158,6 +233,7 @@ async function setup(t) {
               standard: 'Synthetic restricted standard',
               methodText: 'Visual',
               productCodes: ['A001'],
+              ...itemFields,
             },
           },
         },
@@ -524,3 +600,361 @@ for(const inFlight of [false,true])for(const reloadBeforeRecovery of [false,true
     );
   },
 );
+
+void test('whole-module Submit identifies the invalid item in another group without writing', async (t) => {
+  const s = await setup(t, {
+    rules: [
+      { id: 'synthetic-rule', cadence: 'batch', kind: 'fixed', value: '0' },
+    ],
+  });
+  for (const [who, width, lang] of [
+    ['frank', 1280, 'zh'],
+    ['compiled-submitter', 390, 'vi'],
+  ]) {
+    const { page, go } = await s.open(who, width, lang);
+    await go();
+    await page.locator('#ipqcab-group').selectOption('GROUP-2');
+    const before = await s.state();
+    const posts = [];
+    page.on('request', (r) => {
+      if (
+        r.method() === 'POST' &&
+        new URL(r.url()).pathname.startsWith('/api/ipqc-ab')
+      )
+        posts.push(r);
+    });
+    await page.locator('#ipqcab-submit').click();
+    const dialog = page.locator('dialog[open]');
+    await dialog.locator('textarea').fill('Synthetic module submission');
+    const response = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().includes('module=1'),
+    );
+    await dialog.locator('button[type=submit]').click();
+    const failed = await response;
+    assert.equal(failed.status(), 422);
+    const body = await failed.json(),
+      issue = body.details.issues.find((i) => i.code === 'FREQUENCY_INVALID');
+    assert.equal(body.error, 'VALIDATION_FAILED');
+    const saved = before.root.moduleDraft.workflow.saved;
+    const item = saved.content.scopes['A:GROUP-1'].items[0];
+    assert.deepEqual(issue.path, [
+      'scopes',
+      'A:GROUP-1',
+      'items',
+      { id: item.id },
+      'rules',
+    ]);
+    const panel = page
+      .locator('.vd-errors [data-shared-issue-kind=error] article')
+      .filter({ hasText: item.code });
+    await panel.waitFor({ state: 'attached', timeout: 4000 });
+    assert((await panel.textContent()).includes('A:GROUP-1'));
+    assert(
+      (await panel.textContent()).includes(
+        lang === 'zh' ? '阻擋送審' : 'Chặn gửi duyệt',
+      ),
+    );
+    const missing = page
+      .locator('.vd-missing [data-shared-issue-kind=missing] article')
+      .first();
+    assert(
+      (await missing.textContent()).includes(
+        lang === 'zh' ? '不阻擋送審' : 'Không chặn gửi duyệt',
+      ),
+    );
+    if (who === 'frank') {
+      const details = page.locator('.vd-errors [data-shared-issue-kind=error]');
+      if ((await details.getAttribute('open')) === null)
+        await details.locator(':scope > summary').click();
+      await panel.locator('[data-shared-issue-locate]').click();
+      await page.locator('#ab-standard').waitFor();
+      assert.equal(
+        await page.locator('#ab-standard').inputValue(),
+        item.standard,
+      );
+      assert.equal(await page.locator('#ipqcab-group').inputValue(), 'GROUP-1');
+      await page.locator('[data-ab-close]').first().click();
+    } else assert.equal(await panel.locator('button').count(), 0);
+    const after = await s.state();
+    assert.equal(after.row.revision, before.row.revision);
+    assert.deepEqual(after.root, before.root);
+    assert.equal(after.root.moduleDraft.workflow.pendingId, null);
+    assert.equal(posts.length, 1);
+  }
+});
+
+void test('whole-module review reports a product link invalidated after submission without changing the pending case', async (t) => {
+  const s = await setup(t);
+  const saved = (await s.state()).root.moduleDraft.workflow.saved;
+  const submit = await s.cmd(s.admin, 'submit', {
+    savedId: saved.id,
+    reason: 'Isolated approval validation',
+  });
+  assert.equal(submit.status, 200, JSON.stringify(submit.body));
+  const pending = await s.state();
+  const bucket = await s.f.mf.getR2Bucket('STATE_ARCHIVE');
+  const storage = s.f.load('lib/state-records.ts');
+  const decoded = await storage.decodeRecordValues(
+    bucket,
+    JSON.parse(pending.row.values),
+  );
+  const master = JSON.parse(decoded.values.masterDataControl);
+  master.active.AB.products.find((p) => p.code === 'A001').stages = ['A-C'];
+  const envelope = await storage.encodeRecordValues(bucket, {
+    ...decoded.values,
+    masterDataControl: JSON.stringify(master),
+  });
+  const updated = await s.f.db
+    .prepare(
+      'UPDATE shared_state SET revision=revision+1,"values"=? WHERE id=1 AND revision=?',
+    )
+    .bind(envelope, pending.row.revision)
+    .run();
+  assert.equal(updated.meta.changes, 1);
+  const before = await s.state();
+  const { page } = s.admin;
+  await s.admin.go();
+  await page.locator('#ipqcab-line').waitFor();
+  await page.evaluate(() => {
+    void ProcessDeliveryNavigation.approval('quality');
+  });
+  const approve = page.locator('[data-ab-module-action=approve]').first();
+  await approve.waitFor({ state: 'attached' });
+  const closed = page.locator('details:not([open])').filter({ has: approve });
+  while (await closed.count())
+    await closed.first().locator(':scope > summary').click();
+  await approve.click();
+  const dialog = page.locator('dialog[open]');
+  await dialog.locator('input[type=checkbox]').check();
+  const response = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && r.url().includes('module=1'),
+  );
+  await dialog.locator('button[type=submit]').click();
+  const denied = await response;
+  assert.equal(denied.status(), 422, await denied.text());
+  const item = saved.content.scopes['A:GROUP-1'].items[0];
+  const reported = page
+    .locator('.ipqcab-review [data-shared-issue-kind=error] article')
+    .filter({ hasText: item.code });
+  await reported.waitFor({ state: 'attached' });
+  assert((await reported.innerText()).includes('A:GROUP-1'));
+  assert((await reported.innerText()).includes('A001'));
+  assert.equal(await reported.locator('button').count(), 0);
+  const after = await s.state();
+  assert.equal(after.row.revision, before.row.revision);
+  assert.deepEqual(after.root, before.root);
+});
+
+void test('two signed-in editors save and reopen the whole-module snapshot; unchanged Save preserves the previous author', async (t) => {
+  const s = await setup(t, {}, true),
+    first = s.admin,
+    second = await s.open('compiled-editor', 390, 'vi');
+  const waitLoaded = async (actor) => {
+    await actor.go();
+    await actor.page.locator('#ipqcab-save:not([disabled])').waitFor();
+  };
+  async function measure(page, label, run) {
+    const reads = [],
+      sizes = [],
+      classify = (r) => {
+        const url = new URL(r.url());
+        return (
+          r.request().method() +
+          ' ' +
+          (url.pathname === '/api/ipqc-ab'
+            ? 'main'
+            : url.searchParams.has('permissions')
+              ? 'permission'
+              : url.searchParams.has('actionBasis')
+                ? 'basis'
+                : 'workflow')
+        );
+      };
+    const observed = (r) => {
+      if (new URL(r.url()).pathname.startsWith('/api/ipqc-ab')) {
+        reads.push(classify(r));
+        sizes.push(r.body().then((b) => b.length));
+      }
+    };
+    page.on('response', observed);
+    const start = performance.now();
+    try {
+      await run();
+    } finally {
+      page.off('response', observed);
+    }
+    console.info(
+      '[ab-action]',
+      JSON.stringify({
+        label,
+        ms: Math.round(performance.now() - start),
+        reads,
+        bytes: (await Promise.all(sizes)).reduce((a, b) => a + b, 0),
+      }),
+    );
+  }
+  async function save(actor, label, edit) {
+    const page = actor.page;
+    if (edit) {
+      await page.locator('[data-ab-edit-item]').first().click();
+      await page.locator('#ab-standard').fill(edit);
+      await page.locator('#ab-apply').click();
+    }
+    await measure(page, label, async () => {
+      const pending = page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          r.request().postDataJSON()?.command?.action === 'save',
+      );
+      await page.locator('#ipqcab-save').click();
+      const response = await pending;
+      assert.equal(response.status(), 200, await response.text());
+      const result = await response.json();
+      assert.equal(result.receipt.unchanged, !edit);
+      await page.waitForFunction(
+        () =>
+          !sharedDraftAccountState().queued &&
+          document.querySelector('#ipqcab-save') &&
+          !document.querySelector('#ipqcab-save').disabled &&
+          Array.from(document.querySelectorAll('.ipqcab-message')).some((n) =>
+            n.textContent.trim(),
+          ),
+      );
+    });
+    return (await s.state()).root.moduleDraft.workflow.saved;
+  }
+  await waitLoaded(first);
+  const previous = await save(first, 'editor-one', 'Valid first edit');
+  assert.equal(previous.actor.id, 'frank');
+  await waitLoaded(second);
+  const noop = await save(second, 'unchanged', null);
+  assert.deepEqual(noop, previous);
+  assert(
+    (await second.page.locator('[data-vd-saver]').innerText()).includes(
+      previous.actor.name,
+    ),
+  );
+  assert(
+    (await second.page.locator('.ipqcab-message').first().innerText()).includes(
+      'Nội dung không đổi',
+    ),
+  );
+  assert(
+    (await second.page.locator('.ipqcab-message').first().innerText()).includes(
+      'compiled-editor',
+    ),
+  );
+  const next = await save(second, 'editor-two', 'Valid second edit');
+  assert.equal(next.actor.id, 'compiled-editor');
+  assert.notEqual(next.id, previous.id);
+  assert(Date.parse(next.at) > Date.parse(previous.at));
+  assert.equal(
+    next.content.scopes['A:GROUP-1'].items[0].standard,
+    'Valid second edit',
+  );
+  assert.deepEqual(
+    Object.entries(next.content.scopes).filter(([k]) => k !== 'A:GROUP-1'),
+    Object.entries(previous.content.scopes).filter(([k]) => k !== 'A:GROUP-1'),
+  );
+  await waitLoaded(first);
+  assert(
+    (await first.page.locator('[data-vd-saver]').innerText()).includes(
+      next.actor.name,
+    ),
+  );
+  await measure(first.page, 'submit', async () => {
+    await first.page.locator('#ipqcab-submit').click();
+    await first.page
+      .locator('dialog[open] textarea')
+      .fill('Synthetic two-editor submission');
+    await first.page.locator('dialog[open] button[type=submit]').click();
+    await first.page.waitForFunction(
+      () =>
+        !sharedDraftAccountState().queued &&
+        !!document.querySelector('#ipqcab-withdraw'),
+    );
+  });
+  const fresh = (await s.state()).root.moduleDraft.workflow;
+  assert.deepEqual(fresh.saved, next);
+  assert.deepEqual(
+    fresh.cases.find((c) => c.id === fresh.pendingId).content,
+    next.content,
+  );
+});
+
+void test('action preparation rereads a newer saved revision, rejects drift after confirmation and respects lost view access', async (t) => {
+  const s = await setup(t),
+    actor = s.admin,
+    { page } = actor;
+  await actor.go();
+  await page.locator('#ipqcab-submit').waitFor();
+  const first = (await s.state()).root.moduleDraft.workflow.saved;
+  const metadata = await s.call(actor, 'GET', 'module=1&actionBasis=1');
+  assert.equal(metadata.status, 200);
+  assert.equal(metadata.body.abActionBasis, true);
+  const basisFlow = metadata.body.control.workflow;
+  assert.deepEqual(Object.keys(basisFlow).sort(), [
+    'generation',
+    'pendingId',
+    'revision',
+    'saved',
+    'scope',
+  ]);
+  assert.deepEqual(basisFlow.saved, { id: first.id });
+  const peer = s.cmd;
+  const change = async (value) => {
+    const path = [
+      'items',
+      { id: first.content.scopes['A:GROUP-1'].items[0].id },
+      'standard',
+    ];
+    const current = (await s.call(actor, 'GET', 'scope=A%3AGROUP-1')).body
+      .control.workflow.working.items[0].standard;
+    const edit = await peer(
+      actor,
+      'apply',
+      {
+        patches: [{ op: 'set', path, value }],
+        guards: [{ path, value: current }],
+      },
+      'scope=A%3AGROUP-1',
+    );
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    const save = await peer(actor, 'save');
+    assert.equal(save.status, 200, JSON.stringify(save.body));
+    return (await s.state()).root.moduleDraft.workflow.saved;
+  };
+  const second = await change(
+    'Synthetic peer changed this after the page opened',
+  );
+  const full = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'GET' &&
+      r.url().includes('module=1') &&
+      !/[?&](actionBasis|permissions)=/.test(r.url()),
+  );
+  await page.locator('#ipqcab-submit').click();
+  assert.equal((await full).status(), 200);
+  await page
+    .locator('dialog[open] textarea')
+    .fill('Confirm the current saved record');
+  const newer = await change(
+    'Synthetic peer changed the draft again during confirmation',
+  );
+  const rejected = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'POST' &&
+      r.request().postDataJSON()?.command?.action === 'submit',
+  );
+  await page.locator('dialog[open] button[type=submit]').click();
+  const response = await rejected;
+  assert.equal(response.request().postDataJSON().command.savedId, second.id);
+  assert.equal(response.status(), 409);
+  const final = (await s.state()).root.moduleDraft.workflow;
+  assert.equal(final.pendingId, null);
+  assert.deepEqual(final.saved, newer);
+  const forbidden = await s.open('compiled-no-view');
+  const basis = await s.call(forbidden, 'GET', 'module=1&actionBasis=1');
+  assert.equal(basis.status, 403);
+  assert.equal(basis.body.control, undefined);
+});
