@@ -50,7 +50,11 @@ async function handle(request:Request,write:boolean){
   const owned=write?await prepareMoldInspectionRecords(env.STATE_ARCHIVE,row):null;
   // A read can display old inline data; never use the generic writer to change it.
   if(write&&!owned&&cmd?.action!=='resetPreview')return reply({error:'SCOPED_STORAGE_UNAVAILABLE'},503);
-  const ledger=readLedger(owned?owned.ledger:(await readState({keys:[moldLedgerKey],aggregateReadAhead:true},row)).values[moldLedgerKey]);
+  // For a routine list/piece/tooling GET both records are always required. Load them through
+  // one verified selective decoder. Counts and document-not-found checks still read ledger only.
+  const listState=!write&&!count&&!document?await readState({keys:[moldLedgerKey,masterKey],aggregateReadAhead:true,
+   projectValue:(key,raw)=>key===masterKey?moldMasterProjection(raw,null,'active',undefined):raw},row):null;
+  const ledger=readLedger(owned?owned.ledger:(listState??await readState({keys:[moldLedgerKey],aggregateReadAhead:true},row)).values[moldLedgerKey]);
   const pendingCount=moldPendingCount(ledger),identityId=actor.id,today=vietnamToday();
   if(count){
    if(!await phase.current())return reply({error:'FORBIDDEN'},403);
@@ -64,7 +68,7 @@ async function handle(request:Request,write:boolean){
   }
   if(cmd&&cmd.revision!==revision)return reply({error:'REVISION'},409);
   if(document&&!moldDocSelection(ledger,document,view))return reply({error:'DOCUMENT'},404);
-  const masterState=await readState({keys:[masterKey],aggregateReadAhead:true,
+  const masterState=listState??await readState({keys:[masterKey],aggregateReadAhead:true,
    projectValue:(key,raw)=>key===masterKey?moldMasterProjection(raw,ledger,cmd?.action.startsWith('reset')?'reset':'active',cmd?.planId):raw},row);
   const raw=masterState.values[masterKey],control=JSON.parse(raw||'{"schemaVersion":1,"activeVersionId":null,"versions":[]}');
   const master=activeMolds(control);
