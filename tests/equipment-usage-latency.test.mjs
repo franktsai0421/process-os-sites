@@ -7,7 +7,12 @@ const require = createRequire(import.meta.url);
 const { fixture } = require('../scripts/equipment-atomic-fixture.cjs');
 void test('all equipment removal stages verify distinct historical records under storage latency', async () => {
   const baseline = process.env.EQUIPMENT_USAGE_SERIAL_BASELINE === '1';
-  for (let round = 0; round < 3; round++) {
+  // A serial 64-object scan at 1,330 ms per object takes about 85 seconds.
+  // This is a synthetic latency scenario, independent of hosted timing attribution.
+  const slow = process.env.EQUIPMENT_USAGE_SLOW_ARCHIVE === '1';
+  const headerDelayMs = slow ? 1030 : 15;
+  const bodyDelayMs = slow ? 300 : 5;
+  for (let round = 0; round < (slow ? 1 : 3); round++) {
     const h = await fixture();
     try {
       const archives = new Set(),
@@ -54,7 +59,7 @@ void test('all equipment removal stages verify distinct historical records under
         gets++;
         inFlight++;
         peak = Math.max(peak, inFlight);
-        await delay(15);
+        await delay(headerDelayMs);
         const object = await original(key),
           data = new Uint8Array(await object.arrayBuffer());
         return {
@@ -62,7 +67,7 @@ void test('all equipment removal stages verify distinct historical records under
           body: new ReadableStream(
             {
               async pull(controller) {
-                await delay(5);
+                await delay(bodyDelayMs);
                 controller.enqueue(data);
                 controller.close();
                 inFlight--;
@@ -75,18 +80,43 @@ void test('all equipment removal stages verify distinct historical records under
           ),
         };
       };
+      const io = { get: 0, head: 0, put: 0, d1Statements: 0 };
+      for (const method of ['get', 'head', 'put']) {
+        const original = h.env.STATE_ARCHIVE[method].bind(h.env.STATE_ARCHIVE);
+        h.env.STATE_ARCHIVE[method] = (...args) => {
+          io[method]++;
+          return original(...args);
+        };
+      }
+      const prepare = h.env.DB.prepare.bind(h.env.DB);
+      h.env.DB.prepare = (...args) => {
+        const statement = prepare(...args);
+        for (const method of ['first', 'all', 'run']) {
+          const original = statement[method].bind(statement);
+          statement[method] = (...args) => {
+            io.d1Statements++;
+            return original(...args);
+          };
+        }
+        return statement;
+      };
       const timings = [];
       async function step(name, call) {
+        for (const key of Object.keys(io)) io[key] = 0;
         gets = 0;
         peak = 0;
         const started = performance.now(),
           out = await call();
         timings.push({
+          ...io,
           name,
           ms: Math.round(performance.now() - started),
           gets,
           peak,
         });
+        if (slow && !baseline) {
+          assert(timings.at(-1).ms < 45_000, name + ' exceeded the 45s budget');
+        }
         assert.equal(gets, 64, name);
         assert.equal(inFlight, 0);
         assert(
@@ -149,8 +179,8 @@ void test('all equipment removal stages verify distinct historical records under
         JSON.stringify({
           round,
           bytes,
-          headerDelayMs: 15,
-          bodyDelayMs: 5,
+          headerDelayMs,
+          bodyDelayMs,
           timings,
         }),
       );
