@@ -310,11 +310,18 @@ function paintFeedback(focus=false){
  if(focus&&area.isConnected){area.focus({preventScroll:true});const box=area.getBoundingClientRect();if(box.bottom<0||box.top>innerHeight)area.scrollIntoView({block:'nearest'});}
 }
 function reconcile(verified){
- for(const [id,revision] of uncertain){
+ for(const [id,intent] of uncertain){
+   if(context.review&&!state.docs.some(d=>d.id===id)){
+     if(state.revision<intent.revision+(intent.ack?0:1))continue;
+     uncertain.delete(id);
+     if(intent.ack)notify(intent.label+' · '+t('已核准，待審清單已更新。','Đã duyệt. Danh sách chờ duyệt đã cập nhật.'),'success');
+     else notify(t('文件已不在待審清單；未收到核准回覆，請到模具檢查紀錄核對結果。','Hồ sơ không còn trong danh sách chờ duyệt; chưa nhận được phản hồi duyệt. Hãy kiểm tra lịch sử kiểm tra khuôn.'));
+     continue;
+   }
    const doc=verified?.id===id?verified:state.docs.find(d=>d.id===id);
    if(doc?.status==='approved'){
      uncertain.delete(id);notify(humanDoc(doc)+' · '+t('已核准，待審清單已更新。','Đã duyệt. Danh sách chờ duyệt đã cập nhật.'),'success');
-   }else if(verified?.id===id&&doc&&state.revision>revision){
+   }else if(verified?.id===id&&doc&&!intent.ack&&state.revision>intent.revision){
      uncertain.delete(id);notify(humanDoc(doc)+' · '+t('已讀回最新版本。請核對目前狀態','Đã tải phiên bản mới. Hãy kiểm tra trạng thái')+' · '+n(doc.status));
    }
  }
@@ -500,10 +507,10 @@ function revokeView(){
 }
 function readFailure(error){
  if(!context.current()||error.message==='DELIVERY_SUPERSEDED')return;
- if(error.message==='AUTHORITY_CHANGED'||[401,403,404].includes(error.http)){
+ if(error.message==='AUTHORITY_CHANGED'||[401,403].includes(error.http)||(error.http===404&&error.message!=='DOCUMENT')){
   revokeView();tell(tr('目前帳號無法讀取模具檢查。','Tài khoản hiện không thể đọc kiểm tra khuôn.'));
  }else{
-  needsRead=true;tell(error.message==='REVISION'?tr('資料已變更，請重新讀取。','Dữ liệu đã thay đổi. Hãy tải lại.'):tr('無法讀取最新資料，請重試。','Không tải được dữ liệu mới nhất. Vui lòng thử lại.'));
+  needsRead=true;tell(error.message==='DOCUMENT'?tr('文件已不在此清單，請重新讀取。','Hồ sơ không còn trong danh sách này. Hãy tải lại.'):error.message==='REVISION'?tr('資料已變更，請重新讀取。','Dữ liệu đã thay đổi. Hãy tải lại.'):tr('無法讀取最新資料，請重試。','Không tải được dữ liệu mới nhất. Vui lòng thử lại.'));
  }
 }
 function pendingCount(){
@@ -513,10 +520,15 @@ function addReadPieces(data){
  for(const row of [...(data.items||[]),...(data.archive||[])])pieceIndex.set(row.id,row);
  indexPieceLabels(pieceIndex.values());
 }
-async function sync({verify=null}={}){
+async function sync({verify=null,reviewReceipt=null}={}){
  const seq=++gen,next=assertRead(await api(null));
  if(!Array.isArray(next.items)||!Array.isArray(next.archive)||!Array.isArray(next.docs)||!Array.isArray(next.actions))throw Error('INVALID_RESPONSE');
- const id=verify||[...uncertain.keys()][0]||(next.docs.some(d=>d.id===chosen)?chosen:null);
+ // Review detail exists only while pending. Refresh the authorized queue, never
+ // fetch a now-closed document using review scope or fall back to broader access.
+ if(reviewReceipt&&(!context.review||next.revision<reviewReceipt.revision||next.docs.some(d=>d.id===reviewReceipt.doc)))throw Error('READBACK');
+ const candidate=verify||[...uncertain.keys()][0]||chosen;
+ const visible=next.docs.some(d=>d.id===candidate);
+ const id=(context.review?visible:verify||visible)?candidate:null;
  const scoped=id?await scopedRead({document:id},next.revision):null;
  if(seq!==gen||!context.current())return;
  const detail=id?checkDocument(scoped,id):null;
@@ -611,15 +623,17 @@ async function act(button){
    if(!window.ProcessDeliveryNavigation?.replaceDisplayURL?.(u))history.replaceState(history.state,'',u);
  }
  try{
-   const expected={newPlan:'draft',save:'draft',submit:'pending',withdraw:'draft',return:'draft'}[cmd.action];
-   const doc=await sync({verify:expected?(cmd.doc||response.doc):null});
+   const returned=context.review&&cmd.action==='return';
+   const expected={newPlan:'draft',save:'draft',submit:'pending',withdraw:'draft'}[cmd.action];
+   if(returned&&(response.doc!==cmd.doc||response.revision!==state.revision+1))throw Error('READBACK');
+   const doc=await sync({verify:expected?(cmd.doc||response.doc):null,reviewReceipt:returned?response:null});
    if(expected&&(!doc||doc.status!==expected||cmd.action==='save'&&!doc.saved))throw Error('READBACK');
    if(cmd.action==='save'&&doc.kind==='plan'&&(doc.start!==cmd.start||doc.end!==cmd.end))throw Error('READBACK');
    if(cmd.scheduled!==undefined&&(scheduleValue(doc.scheduled)!==cmd.scheduled||(cmd.scheduledEnd?scheduleValue(doc.scheduledEnd)!==cmd.scheduledEnd:!['',cmd.scheduled].includes(scheduleValue(doc.scheduledEnd)))))throw Error('READBACK');
    if(cmd.action==='save'&&cmd.reason!==undefined&&doc.reason!==cmd.reason.trim())throw Error('READBACK');
    if(cmd.rows&&!cmd.rows.every(row=>{const saved=doc.rows.find(r=>r.id===row.id);return saved&&saved.date===row.date&&saved.outcome===row.outcome&&row.photos.every(photo=>saved.photos.includes(photo));}))throw Error('READBACK');
  }catch(error){readFailure(error);if(state)needsRead=true;throw Error(t('站台已接受操作，請重新讀取以確認最新文件。','Hệ thống đã nhận thao tác. Hãy tải lại để xác minh hồ sơ.'));}
- const messages={newPlan:t('已建立計畫草稿，可填寫期間。','Đã tạo bản nháp. Bạn có thể điền thời gian kế hoạch.'),submit:t('已送審，等待核准。','Đã gửi, đang chờ duyệt.'),withdraw:t('已撤回，可編輯草稿。','Đã thu hồi, có thể sửa bản nháp.')};
+ const messages={return:t('已退回，待審清單已更新。','Đã trả về. Danh sách chờ duyệt đã cập nhật.'),newPlan:t('已建立計畫草稿，可填寫期間。','Đã tạo bản nháp. Bạn có thể điền thời gian kế hoạch.'),submit:t('已送審，等待核准。','Đã gửi, đang chờ duyệt.'),withdraw:t('已撤回，可編輯草稿。','Đã thu hồi, có thể sửa bản nháp.')};
  tell(messages[cmd.action]||t('已儲存','Đã lưu'));}
 async function approve(button){
  const intent=confirmation,doc=detailDoc;
@@ -631,8 +645,10 @@ async function approve(button){
  const pending=t('核准中，正在等待站台確認。','Đang duyệt, chờ hệ thống xác nhận.');
  notify(pending);let accepted=false;
  try{
-   await api({action:'approve',doc:doc.id,revision:intent.revision,selfConfirmed:true});accepted=true;
-   uncertain.set(doc.id,intent.revision);await sync();
+   const receipt=await api({action:'approve',doc:doc.id,revision:intent.revision,selfConfirmed:true});
+   accepted=receipt.doc===doc.id&&receipt.revision===intent.revision+1;
+   if(!accepted)throw Error('INVALID_RECEIPT');
+   uncertain.set(doc.id,{revision:receipt.revision,ack:true,label:humanDoc(doc)});await sync();
    if(uncertain.has(doc.id))notify(t('尚未讀回核准狀態，請重新讀取。','Chưa xác minh được trạng thái, hãy tải lại.'),'check');
  }catch(error){
    if(error.message==='AUTHORITY_CHANGED'||[401,403,404].includes(error.http)){readFailure(error);return;}
@@ -641,7 +657,7 @@ async function approve(button){
      const details={FORBIDDEN:t('目前帳號沒有核准權限','Tài khoản không có quyền duyệt'),REVIEW:t('審核人或待審狀態不符','Người duyệt hoặc trạng thái không phù hợp'),REVISION:t('文件版本已變更','Phiên bản đã thay đổi'),DATE_LOCKED:t('設備已進入校準或日期已鎖定，請退回日期變更。','Thiết bị đang hiệu chuẩn hoặc ngày đã khóa. Hãy trả lại hồ sơ sửa ngày.'),PHOTO_MISSING:t('找不到報告照片','Thiếu ảnh của báo cáo'),MASTER_CHANGED:t('設備主檔已變更','Danh mục thiết bị đã thay đổi')};
      notify(t('未核准','Chưa duyệt')+' · '+(details[error.message]||error.message),'check');
    }else{
-     uncertain.set(doc.id,intent.revision);
+     if(!accepted)uncertain.set(doc.id,{revision:intent.revision,ack:false});
      notify(accepted?t('站台已接受核准，尚未讀回最新清單。請重新讀取。','Hệ thống đã nhận phê duyệt. Hãy tải lại danh sách để xác minh.'):t('核准結果待確認，請重新讀取。','Chưa xác nhận được kết quả duyệt. Hãy tải lại.'),'check');
    }
  }finally{busy=false;if(context.current()&&state){renderDocs();paintFeedback(true);selection();}}
