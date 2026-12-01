@@ -481,7 +481,7 @@ export async function prepareCatalogReview(bucket:Bucket,row:{revision:number;va
 // removing equipment. Submit/approval validate active references, and Restore
 // and equipment removal retain the existing full reference-history checks.
 export async function prepareEquipmentWrite(bucket:Bucket,row:{revision:number;values:string},
-  options:{referenceHistory:boolean;validateReferences:boolean;allocate:boolean;caseId?:string;saveId?:string;separateFixtureStandards?:boolean}){
+  options:{referenceHistory:boolean;validateReferences:boolean;allocate:boolean;caseId?:string;saveId?:string;separateFixtureStandards?:boolean;needsEffectiveStandards?:(model:unknown)=>boolean}){
  const original=await canonicalOverlayEnvelope(row.values);
  if(!original)return null;
  const key='routineEquipmentControl',manifest=original.__processRecords;
@@ -493,7 +493,7 @@ export async function prepareEquipmentWrite(bucket:Bucket,row:{revision:number;v
    allocationKey:options.allocate?key:undefined,caseId:options.caseId,saveId:options.saveId});
  // Submit/approve consume only effective standards. Never use the read-only
  // projection as the encoding basis; deletion/restore still need full history.
- const effective=options.validateReferences&&!options.referenceHistory
+ const effective=options.validateReferences&&!options.referenceHistory&&(options.needsEffectiveStandards?.(selected.recordStorage.models.get(key))??true)
    ? await decodeRecordValues(bucket,original,{keys:standards,effectiveOnly:true}) : null;
  let consumed=false;
  return {state:{revision:row.revision,...selected,values:{...selected.values,...effective?.values}},async encode(model:unknown){

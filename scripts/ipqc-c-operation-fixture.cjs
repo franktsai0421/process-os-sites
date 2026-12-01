@@ -54,6 +54,7 @@ async function fixture(projection = {}, { iqcReferenceView = false } = {}) {
       async put(key, value) { objects.set(key, Buffer.from(value)); },
       async head(key) { return objects.has(key) ? {} : null; },
       async get(key) { const bytes = objects.get(key); return bytes ? {
+        size: bytes.length,
         text: async () => bytes.toString(),
         arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
         body: new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } }),

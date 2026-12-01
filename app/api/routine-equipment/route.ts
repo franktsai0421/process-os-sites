@@ -1,3 +1,5 @@
+import {DraftConflict} from '@/lib/shared-draft';
+import {verifiedEquipmentUsage} from '@/lib/equipment-usage';
 import {fixtureDiagnosticGET} from '@/lib/equipment-fixture-diagnostic';
 import {testRemovalGrant,fixtureRemovalActor,verifyFixtureRemoval} from '@/lib/equipment-test-removal';
 import {calibrationFacts,lockedDateChanges} from '@/lib/piece-calibration-master';
@@ -58,11 +60,45 @@ async function effectiveCatalog(request: Request) {
   return reply({revision:auth.revision,control});
 }
 
+async function deletionCheck(request:Request,id:string){
+  const authKeys=[...identityKeys,'processAccessControl','maintenanceMode'];
+  const auth=await readState({keys:authKeys});
+  const authorized=async(state:typeof auth)=>!!await identity(request,state)
+    &&await can(request,state,'equipment.view')&&await can(request,state,'equipment.edit')&&await can(request,state,'equipment.delete');
+  if(!await authorized(auth))return reply({error:'FORBIDDEN'},403);
+  if(!id||id.length>200)return reply({error:'INVALID_EQUIPMENT'},422);
+  const requestId=crypto.randomUUID();
+  const unavailable=(module:string,stage:string)=> {
+    const details={operation:'eligibility',requestId,module,stage,reason:'read-failed'};
+    console.info('[equipment-reference-incomplete]',JSON.stringify(details));
+    return reply({error:'EQUIPMENT_REFERENCES_UNVERIFIED',details},503);
+  };
+  let result:Response;
+  try{
+    console.info('[equipment-reference-read]',JSON.stringify({operation:'eligibility',requestId,module:KEY,stage:'catalog-baseline'}));
+    const state=await readState({keys:[...authKeys,KEY,'pieceCalibrationLedger'],modelKey:KEY,deferHistory:true,deferDependencyHistory:true});
+    if(auth.revision!==state.revision)return reply({error:'DATA_CHANGED'},409);
+    const control=parseEquipmentWorkflow(state.values[KEY],state.recordStorage?.models.get(KEY));
+    const rows=control.workflow?.working.equipment??control.versions.find(v=>v.id===control.activeVersionId)?.equipment??[];
+    if(!rows.some(r=>r.id===id))return reply({error:'ENTITY_REMOVED_OR_AMBIGUOUS'},409);
+    const {blocked}=await verifiedEquipmentUsage(state,new Set([id]),'eligibility',requestId);
+    result=reply({eligible:!blocked.has(id),reason:blocked.get(id)??null});
+  }catch(error){
+    result=error instanceof DraftConflict&&error.details?reply({error:'EQUIPMENT_REFERENCES_UNVERIFIED',details:error.details},503):unavailable(KEY,'catalog-baseline');
+  }
+  try{
+    const after=await readState({keys:authKeys});
+    if(!await authorized(after))return reply({error:'FORBIDDEN'},403);
+    return after.revision===auth.revision?result:reply({error:'DATA_CHANGED'},409);
+  }catch{return unavailable('authorization','recheck');}
+}
+
 export async function GET(request: Request) {
   try {
     if(new URL(request.url).searchParams.has('fixtureDiagnostic'))return fixtureDiagnosticGET(request);
     if (new URL(request.url).searchParams.get('catalog') === 'effective') return await effectiveCatalog(request);
     const query=new URL(request.url).searchParams;
+    if(query.has('deletionCheck'))return await deletionCheck(request,query.get('deletionCheck')||'');
     if(query.has('fixtureRemoval')){
       const auth=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode']});
       const grant=testRemovalGrant(request);
@@ -267,6 +303,8 @@ export async function POST(request: Request) {
       if (body.versionRevision !== version.revision) return reply({ error: '審核畫面已過期' }, 409);
       const comment = String(body.comment || '').trim();
       if (action === 'approve') {
+        // A legacy pending case has no shared Save/submit receipt proving the proposed removal.
+        if(active?.equipment.some(e=>!version!.equipment.some(row=>row.id===e.id)))return reply({error:'WORKFLOW_V3_REQUIRED'},409);
         if(lockedDateChanges(active?.equipment||[],version.equipment,state.values.pieceCalibrationLedger).length)return reply({error:'CALIBRATION_DATES_LOCKED'},422);
         if (active) active.status = 'superseded';
         version.status = 'approved';

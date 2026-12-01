@@ -1,5 +1,7 @@
 ## 2026-11-30 · TEST 檢具主檔單件清理
 
+一般檢具刪除依標準、例行檢驗與校準實際引用判定，核准後保留原設備 ID 與歷史。見[設備規格](../docs/specs/current/QUALITY_EQUIPMENT.md)。
+
 新增預設關閉的逐件 TEST 授權。原始建立與核准證據、停用狀態、標準及校準歷史通過後，可循設備版本流程移出現行清單。曾校準的測試分件可使用獨立授權逐件列舉已完成 Reset 的檢查點，核對匯入世代及帳本前後校驗值。核准保留歷史及 ID，最終寫入核對資料修訂與 TEST D1。詳見 [規則](../docs/specs/current/QUALITY_EQUIPMENT.md) 與 [驗收](../docs/acceptance/equipment-test-fixture-removal.md)。
 
 TEST 單件取證與清理會核對現行匯入。若原匯入曾由擁有者中止，則須由已完成的退役紀錄直接指定這次生效匯入，並核對封存資料。[匯入承接驗收](../docs/acceptance/equipment-test-pin-discovery.md#test-import-lineage)

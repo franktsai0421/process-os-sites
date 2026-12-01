@@ -7,6 +7,8 @@
   const displayDraftError = error => {
     const message=typeof error==='string'?error:error?.message||String(error??'');
     if(message==='RESULT_UNKNOWN_CHECK_BEFORE_RETRY'||message==='PREVIOUS_OPERATION_UNKNOWN')return t('操作結果尚未確認。請查詢原操作收據，暫勿重送。','Chưa xác nhận kết quả. Hãy kiểm tra biên nhận gốc trước khi gửi lại.');
+    const usage=message.match(/EQUIPMENT_USED_([A-Z_]+)/);if(usage)return usageMessage(usage[1]);
+    if(message.includes('EQUIPMENT_REFERENCES_UNVERIFIED'))return t('無法核實引用，已保留草稿。','Không thể xác minh tham chiếu. Đã giữ bản nháp.');
     const code=Object.keys(identityErrors).find(key=>message.includes(key));
     return code?t(...identityErrors[code]):window.sharedDraftErrorMessage?.(error)??message;
   };
@@ -68,7 +70,7 @@
   function inputTargetCurrent(){return !!inputOwner&&inputOwner.page===host&&inputOwner.tab===host?.dataset?.activeTab&&inputOwner.connected===host?.isConnected&&inputOwner.versionId===selectedVersionId&&inputOwner.generation===control?.workflow?.generation;}
   function inputOwnerCurrent(){return inputPrincipalCurrent()&&inputTargetCurrent()&&!window.ProcessSync?.requiresReload&&!!inputOwner.delivery&&window.ProcessSync?.isCurrentDelivery?.(inputOwner.delivery)===true;}
   function rememberInputOwner(delivery=window.ProcessSync?.captureDelivery?.()){inputOwner={actor:identity(),id:identity()?.id,epoch:window.ProcessSync?.identityGeneration?.(),delivery,page:host,tab:host?.dataset?.activeTab,connected:host?.isConnected,versionId:selectedVersionId,generation:control?.workflow?.generation};}
-  function sharedTransport(){const id=identity()?.id;if(!id)throw Error('LOGIN_REQUIRED');if(!inputOwnerCurrent()&&hasLocalDraftInput())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');if(!inputOwner)rememberInputOwner();if(sharedActor!==id||sharedClient?.isBeginRuntimeCurrent?.()===false){sharedActor=id;sharedClient=window.createSharedDraftClient({endpoint:api+'/workflow?caseMetadata=1',durableBegin:true,equipmentLocalSave:true,allowUnknownDeparture:true,guardAccessResults:true,legacyArchive:true,conditionalState:true,actorId:id,headers,permissionGates:{create:'#routine-add,#routine-add-submit,[data-node-add]',edit:'#routine-add,#routine-begin,#routine-form-apply,#routine-add-submit,[data-equipment-edit],[data-node-add],[data-node-edit],#routine-dialog-confirm,[data-issue-result],[data-issue-resolve]',save:'#routine-save',submit:'#routine-submit',withdraw:'#routine-withdraw,[data-routine-review="withdraw"]',approve:'[data-routine-review="approve"]',return:'[data-routine-review="reject"]',history:'#routine-case-history',delete:'#routine-delete,[data-equipment-delete],[data-node-delete]'}});sharedClient.watchOperationOutcome?.(()=>updateEquipmentLocalStatus());}return sharedClient;}
+  function sharedTransport(){const id=identity()?.id;if(!id)throw Error('LOGIN_REQUIRED');if(!inputOwnerCurrent()&&hasLocalDraftInput())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');if(!inputOwner)rememberInputOwner();if(sharedActor!==id||sharedClient?.isBeginRuntimeCurrent?.()===false){sharedActor=id;sharedClient=window.createSharedDraftClient({endpoint:api+'/workflow?caseMetadata=1',durableBegin:true,equipmentLocalSave:true,equipmentRemovalReview:caseId=>!!caseId&&control?.workflow?.pendingId===caseId&&pendingEquipmentRemovals(control.versions.find(v=>v.id===caseId&&v.status==='pending')).length>0,allowUnknownDeparture:true,guardAccessResults:true,legacyArchive:true,conditionalState:true,actorId:id,headers,permissionGates:{create:'#routine-add,#routine-add-submit,[data-node-add]',edit:'#routine-add,#routine-begin,#routine-form-apply,#routine-add-submit,[data-equipment-edit],[data-node-add],[data-node-edit],#routine-dialog-confirm,[data-issue-result],[data-issue-resolve]',save:'#routine-save',submit:'#routine-submit',withdraw:'#routine-withdraw,[data-routine-review="withdraw"]',approve:'[data-routine-review="approve"]',return:'[data-routine-review="reject"]',history:'#routine-case-history',delete:'#routine-delete,[data-equipment-delete],[data-node-delete]'}});sharedClient.watchOperationOutcome?.(()=>updateEquipmentLocalStatus());}return sharedClient;}
   const identityFields = ['assetCode','pieceMark'];
   const identityLabel = value => String(value ?? '').trim().toUpperCase();
   function snapshotChanges(base,next){const patches=[],guards=[],fields={equipment:['assetCode','pieceMark','name','unit','spec','owner','enabled','calibrationMethod','calibrationCycle','customCycle','calibratedAt','expiresAt','notes','intakeDate','confirmed','photoId','photoHidden','groupId'],groups:['name','nameZh','nameVi','photoId','spec','notes','categoryId','subcategoryId'],categories:['name','photoId'],subcategories:['name','categoryId','photoId'],issues:['status','resolution']};
@@ -488,6 +490,7 @@
       try { if(readBeginRecovery())readUnavailable=true; } catch { readUnavailable=true; }
       if(action==='save'&&!client?.hasUnknown())pendingSaveBatch=null;
       message=error.message==='SYNC_CONFIRMATION_REQUIRED'?t('同步回應尚未核對；輸入與原值保留，請先重新載入核對，不會自動重送。','Chưa đối chiếu phản hồi đồng bộ; giữ dữ liệu nhập và giá trị gốc, hãy tải lại đối chiếu; không tự gửi lại.'):error.message;
+      if(error.details?.requestId&&error.details?.reason)message=evidenceMessage(error.details);
       if(Array.isArray(error.details?.issues)){
         const flow=control.workflow;
         problemSnapshot={kind:action==='submit'?'saved':'case',id:action==='submit'?flow.saved?.id:more.versionId||flow.pendingId,generation:flow.generation};
@@ -943,7 +946,18 @@
     });
   }
 
+  function evidenceMessage(details){
+    return t('引用查核未完成，已保留草稿。','Chưa xác minh xong tham chiếu. Đã giữ bản nháp.')+' '+[details.module,details.stage,details.reason,details.requestId].join(' / ');
+  }
+  function usageMessage(reason){
+    const labels={FQC:['FQC','FQC'],IQC:['IQC','IQC'],IPQC_AB:['IPQC-AB','IPQC-AB'],IPQC_C:['IPQC-C','IPQC-C'],
+      ROUTINE_FQC:['例行 FQC','FQC định kỳ'],ROUTINE_IQC:['例行 IQC','IQC định kỳ'],CALIBRATION:['校準紀錄','hồ sơ hiệu chuẩn'],
+      CALIBRATION_RESET:['校準 Reset 保存的歷史紀錄','hồ sơ hiệu chuẩn được lưu khi đặt lại']};
+    const label=labels[reason];return label?t('無法刪除，'+label[0]+' 有此檢具的引用。','Không thể xóa vì '+label[1]+' có tham chiếu đến thiết bị này.'):t('無法核實引用。','Không thể xác minh tham chiếu.');
+  }
+
   function problemMessage(problem) {
+    if(problem.message?.startsWith("EQUIPMENT_USED_"))return usageMessage(problem.message.slice(15));
     const translations={
       EQUIPMENT_STILL_REFERENCED:['仍有正式標準引用此檢具，不能停用或刪除。','Thiết bị vẫn được tiêu chuẩn chính thức sử dụng; không thể ngừng dùng hoặc xóa.'],
       '編號、名稱與群組必填':['編號、名稱與群組必填','Mã, tên và nhóm thiết bị là bắt buộc'],
@@ -1717,74 +1731,28 @@
       working.equipment.find(record => record.id === id) === item;
     const effectiveRow=(active()?.equipment || []).find(record=>record.id===id);
     const fixtureCandidate=id===testFixtureRemoval&&effectiveRow?.enabled===false&&item.enabled===false;
-    const cannotDelete = !!item.sourceRow || !!item.effectiveAt || (effectiveRow&&!fixtureCandidate);
     const owner=captureTransferOwner(),before=JSON.stringify(item),action={id,owner,controller:new AbortController()};
     referenceAction=action;
     const timer=setTimeout(()=>action.controller.abort(),45000);
-    message=t('正在檢查四個品質模組的引用；檢查完成前不會刪除。','Đang kiểm tra tham chiếu bốn mô-đun; chưa xóa trước khi kiểm tra xong.');
+    message=t('正在檢查標準、例行檢驗與校準紀錄。','Đang kiểm tra tiêu chuẩn, hồ sơ kiểm tra định kỳ và hiệu chuẩn.');
     render();
-    let refs;
     try {
-      // A display cache may be stale or partial; destructive actions require a
-      // complete fresh check and retain their original actor/draft context.
-      refs = await queryAllQualityReferences(id, { strict: true, signal:action.controller.signal });
-      if(fixtureCandidate){
-        const response=await fetch(api+'?fixtureRemoval='+encodeURIComponent(id),{cache:'no-store',headers:headers(),signal:action.controller.signal});
-        const proof=response.ok?await response.json():null;
+      const persisted=effectiveRow||control?.workflow?.working?.equipment?.some(row=>row.id===id);
+      if(persisted){
+        const query=fixtureCandidate?'fixtureRemoval':'deletionCheck';
+        const response=await fetch(api+'?'+query+'='+encodeURIComponent(id),{cache:'no-store',headers:headers(),signal:action.controller.signal});
+        const proof=await response.json();
         if(!sameContext()||!transferOwnerCurrent(owner)||referenceAction!==action)return;
-        if(proof?.pieceId!==id||proof.eligible!==true){
-          message=t('無法核實這件測試檢具的刪除資格，已保留草稿。','Không xác minh được điều kiện xóa thiết bị thử nghiệm; đã giữ bản nháp.');return;
+        if(!response.ok||proof?.eligible!==true||(fixtureCandidate&&proof.pieceId!==id)){
+          message=proof?.details?.requestId?evidenceMessage(proof.details):proof?.reason?usageMessage(proof.reason):t('無法核實刪除資格，已保留草稿。','Không thể xác minh điều kiện xóa. Đã giữ bản nháp.');
+          return;
         }
       }
-      if(referenceAction===action)message=t('引用檢查已完成；尚未刪除。','Đã kiểm tra tham chiếu; chưa xóa.');
     } catch {
-      if (sameContext()&&referenceAction===action&&transferOwnerCurrent(owner)) {
-        message = t('無法確認品質標準引用；保留草稿，請重新載入核對後再操作。', 'Không thể xác minh tham chiếu tiêu chuẩn; giữ bản nháp, hãy tải lại và đối chiếu trước khi tiếp tục.');
-      }
+      if(sameContext()&&referenceAction===action)message=action.controller.signal.aborted?t('頁面等候 45 秒後仍未收到查核結果，已保留草稿。','Trang chưa nhận được kết quả sau 45 giây. Đã giữ bản nháp.'):t('引用檢查未完成，已保留草稿。','Chưa xác minh được tham chiếu. Đã giữ bản nháp.');
       return;
     } finally {clearTimeout(timer);if(referenceAction===action){referenceAction=null;if(sameContext()&&transferOwnerCurrent(owner))render();}}
-    if (!sameContext()||action.controller.signal.aborted||!transferOwnerCurrent(owner)||JSON.stringify(item)!==before) return;
-    equipmentRefCache.set(id, refs);
-    const hasActiveRefs = (refs.fqc.active.length + refs.iqc.active.length + refs.ipqcC.active.length + refs.ipqcAB.active.length) > 0;
-    const hasPendingRefs = (refs.fqc.pending.length + refs.iqc.pending.length + refs.ipqcC.pending.length + refs.ipqcAB.pending.length) > 0;
-    const hasDraftRefs = (refs.fqc.draft.length + refs.iqc.draft.length + refs.ipqcC.draft.length + refs.ipqcAB.draft.length) > 0;
-
-    if (hasActiveRefs || hasPendingRefs || hasDraftRefs) {
-      message=t('品質標準仍有引用；未刪除。','Tiêu chuẩn vẫn tham chiếu; chưa xóa.');render();
-      const refList = [];
-      if (refs.fqc.active.length || refs.fqc.pending.length || refs.fqc.draft.length) {
-        const fItems = [...refs.fqc.active, ...refs.fqc.pending, ...refs.fqc.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`FQC：${fItems}`);
-      }
-      if (refs.iqc.active.length || refs.iqc.pending.length || refs.iqc.draft.length) {
-        const iItems = [...refs.iqc.active, ...refs.iqc.pending, ...refs.iqc.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`IQC：${iItems}`);
-      }
-      if (refs.ipqcC.active.length || refs.ipqcC.pending.length || refs.ipqcC.draft.length) {
-        const cItems = [...refs.ipqcC.active, ...refs.ipqcC.pending, ...refs.ipqcC.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`IPQC-C：${cItems}`);
-      }
-      if (refs.ipqcAB.active.length || refs.ipqcAB.pending.length || refs.ipqcAB.draft.length) {
-        const abItems = [...refs.ipqcAB.active, ...refs.ipqcAB.pending, ...refs.ipqcAB.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`IPQC-AB：${abItems}`);
-      }
-      alert(t(
-        `該設備目前仍被下列品質標準引用（生效／待審／草稿），禁止刪除！\n\n${refList.join('\n')}\n\n請先使用「替換設備」將標準移轉至其他設備後再進行操作。`,
-        `Thiết bị này đang được tham chiếu bởi các tiêu chuẩn sau, không thể xóa!\n\n${refList.join('\n')}\nVui lòng chuyển tiêu chuẩn trước.`
-      ));
-      return;
-    }
-
-    if (cannotDelete) {
-      message = t(
-        '這件已生效或有來源紀錄的檢具受保護；停用後仍保留在主檔。',
-        'Thiết bị đã có hiệu lực hoặc có hồ sơ nguồn được bảo vệ và vẫn được lưu trong danh mục sau khi ngừng sử dụng.'
-      );
-      render();
-      return;
-    }
-
-
+    if(!sameContext()||action.controller.signal.aborted||!transferOwnerCurrent(owner)||JSON.stringify(item)!==before)return;
     const title = `${item.assetCode} · ${displayName(item) || item.pieceMark}`;
     if (!confirm(t(`確定刪除【${title}】？`, `Bạn có chắc muốn xóa 【${title}】?`))) return;
     if (!confirm(t(`再次確認：將從目前草稿刪除【${title}】，是否繼續？`, `Xác nhận lần nữa: sẽ xóa 【${title}】 khỏi bản nháp hiện tại, tiếp tục?`))) return;
@@ -4302,6 +4270,12 @@
     try { await read();if(owns())reviewRender(); } catch (error) {if(owns()){navigationError=error; target.querySelector('.routine-review-body').textContent = displayDraftError(error);}}
   }
 
+  function pendingEquipmentRemovals(proposal) {
+    const previous=active()?.equipment;
+    if(!Array.isArray(previous)||!Array.isArray(proposal?.equipment))return [];
+    const retained=new Set(proposal.equipment.map(row=>row.id));
+    return previous.filter(row=>!retained.has(row.id));
+  }
   function reviewRender() {
     if (!reviewHost?.isConnected) return;
     reviewHost.querySelector('h3').textContent = t('檢具與測試設備 · 待確認', 'Dưỡng kiểm và thiết bị đo · Chờ duyệt');
@@ -4311,6 +4285,7 @@
     body.innerHTML = pending.length ? pending.map(version => {
       // Compute diff vs baseline
       const baseMap = new Map((base?.equipment || []).map(e => [e.id, e]));
+      const removed = pendingEquipmentRemovals(version);
       const added = version.equipment.filter(e => !baseMap.has(e.id));
       const disabled = version.equipment.filter(e => baseMap.has(e.id) && baseMap.get(e.id).enabled && !e.enabled);
       const modified = version.equipment.filter(e => {
@@ -4351,6 +4326,7 @@
             <span class="routine-diff-badge routine-diff-disable">${t('停用設備', 'Vô hiệu hóa')} ${disabled.length} ${t('筆', 'mục')}</span>
           `}
         </div>
+        ${removed.length ? `<div data-equipment-removals><b>${t('提議刪除的設備','Thiết bị đề nghị xóa')} (${removed.length})</b>${removed.map(row=>`<p data-i18n-skip="true">${h(row.assetCode)}／${h(row.pieceMark)} · ${h(displayName(row))}</p>`).join('')}</div>` : ''}
         ${snapshotDiff(t('類別', 'Nhóm'), base?.categories, version.categories)}
         ${snapshotDiff(t('子類別', 'Phân nhóm'), base?.subcategories, version.subcategories)}
         ${snapshotDiff(t('規格群組', 'Nhóm quy cách'), base?.groups, version.groups)}
