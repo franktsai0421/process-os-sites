@@ -1,0 +1,30 @@
+name: Private mold preview source gate review
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - '.githooks/pre-push'
+      - 'scripts/collaboration-setup.mjs'
+      - 'scripts/main-push-guard.mjs'
+      - 'scripts/mold-preview-main-push-guard.mjs'
+      - 'tests/mold-preview-main-guard.test.mjs'
+      - 'tests/sites-main-guard.test.mjs'
+      - '.github/workflows/mold-preview-source-gate-review.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-source-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Validate opt-in preview gate and unchanged TEST protections
+        run: |
+          mkdir -p .sites-runtime
+          node --test tests/mold-preview-main-guard.test.mjs tests/sites-main-guard.test.mjs
+          npm run test:collaboration
