@@ -19,7 +19,7 @@ const items=[piece('A1','100','2026-12-01'),piece('A2','100','2026-12-15'),piece
 const shelf=[doc('old','old','plan',['A1','B1'],'approved',planStart),doc('old-r','old','initial',['A1','B1'],'approved',{rows:[{id:'A1',date:'2026-11-21',outcome:'pass',photos:[photo]},{id:'B1',date:'2026-11-22',outcome:'fail',photos:[]}]}),doc('recent','recent','plan',['B1'],'approved',planStart),doc('legacy','recent','retestRequest',['B1'],'draft',{scheduled:'2026-12-02T13:07',scheduledEnd:'2026-12-02T18:08'}),doc('fail','recent','failure',['B1'])];
 async function setup(browser,{lang='zh-TW',width=1280}={}){
  const page=await browser.newPage({viewport:{width,height:850},hasTouch:width<500,isMobile:width<500,serviceWorkers:'block'});
- let revision=7,docs=structuredClone(shelf),catalog=structuredClone(items),denyPiece=false,skew=false;
+ let lostApproval=false,denyNextQueue=false,revision=7,docs=structuredClone(shelf),catalog=structuredClone(items),denyPiece=false,skew=false;
  const calls=[],writes=[],errors=[];
  page.on('pageerror',e=>errors.push(String(e)));
  await page.route('**/*',async route=>{
@@ -51,6 +51,7 @@ async function setup(browser,{lang='zh-TW',width=1280}={}){
      assert.equal(op.selfConfirmed,true);target.status='approved';
      if(target.kind==='plan')docs.push(doc('new-report',target.plan,'initial',target.ids));
      break;
+    case 'return':target.status='draft';break;
     case 'resetPreview':
      return route.fulfill({json:{revision,scope:op.planId?'round':'all',planId:op.planId,token:'synthetic',counts:{plans:1,documents:1,submitted:0,pending:0,approved:1,reports:1,photos:0},pieces:[{id:'B1',assetCode:'SYN-200',mark:'SYN-200-B1',restore:{calibratedAt:'2026-11-05',expiresAt:'2026-11-29'},status:'available'}]}});
     case 'reset':
@@ -59,13 +60,17 @@ async function setup(browser,{lang='zh-TW',width=1280}={}){
      return route.fulfill({json:{revision:++revision,resetAppliedAtRevision:revision}});
     default:assert.fail(op.action);
    }
-   return route.fulfill({json:{revision:++revision}});
+   ++revision;
+   if(op.action==='approve'&&lostApproval)return route.abort('connectionreset');
+   return route.fulfill({json:{revision,doc:op.doc}});
   }
   const review=q.get('view')==='review';
+  if(review&&!q.has('document')&&denyNextQueue)return route.fulfill({status:403,json:{error:'FORBIDDEN'}});
   const base={today,identityId:actor,revision:revision+Number(skew&&q.has('document')),items:catalog,archive:[],pendingCount,photoUploadAllowed:!review,actions:review?['approve','return']:['newPlan','save','submit','withdraw','discard','branch','reset']};
   const compact=d=>{const {rows,...rest}=d;return {...rest,photoCount:rows.flatMap(row=>row.photos).length};};
   if(q.has('document')){
    const selected=docs.find(d=>d.id===q.get('document'));assert.ok(selected);
+   if(review&&selected.status!=='pending')return route.fulfill({status:404,json:{error:'DOCUMENT'}});
    return route.fulfill({json:{...base,document:selected,items:catalog.filter(p=>selected.ids.includes(p.id)),docs:[...docs.filter(d=>d.kind==='plan'&&d.plan===selected.plan&&d.id!==selected.id).map(compact),selected]}});
   }
   if(q.has('piece')){
@@ -94,7 +99,7 @@ async function setup(browser,{lang='zh-TW',width=1280}={}){
    host.innerHTML=review?app.reviewHTML():app.html();await (review?app.bindReview(host):app.mount(host));
   },review);
  }
- return {page,open,calls,writes,errors,deny:()=>{denyPiece=true;},skew:value=>{skew=value;}};
+ return {page,open,calls,writes,errors,seedPending:()=>docs.push(doc('to-review','to-review','plan',['A1'],'pending',planStart)),loseAck:()=>{lostApproval=true;},denyQueue:()=>{denyNextQueue=true;},deny:()=>{denyPiece=true;},skew:value=>{skew=value;}};
 }
 for(const lang of ['zh-TW','vi'])for(const width of [320,390,1280]){
  test('mold routine uses existing module tab; grouped items, dates, typing, language and layout '+lang+' '+width,opts,async()=>{
@@ -202,3 +207,38 @@ test('feature and review gate, date-only old draft, scoped denial, and round vs 
   assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
+
+for(const kind of ['approve','return','lostAck','forbidden']){
+ test('pending-only review correctly reconciles '+kind,opts,async()=>{
+  const browser=await chromium.launch({executablePath:executable});
+  try{
+   const {page,open,calls,writes,errors,seedPending,loseAck,denyQueue}=await setup(browser);
+   seedPending();await open({review:true});
+   const app=page.locator('.mold-inspection');
+   await app.locator('[data-open=to-review]').click();
+   const baseline=calls.length;
+   if(kind==='return'){
+    page.once('dialog',d=>d.accept('fixture return'));
+    await app.locator('[data-act=return]').click();
+    await app.getByText(/已退回，待審清單已更新/).first().waitFor();
+   }else{
+    await app.locator('[data-act=approve]').click();
+    if(kind==='lostAck')loseAck();
+    if(kind==='forbidden')denyQueue();
+    await app.locator('[data-confirm-approve]').click();
+    if(kind==='lostAck'){
+     await app.locator('[data-review-feedback]').getByText(/核准結果待確認/).waitFor();
+     await app.locator('[data-reread]').click();
+     await app.locator('[data-review-feedback]').getByText(/未收到核准回覆/).waitFor();
+     assert.doesNotMatch(await app.locator('[data-review-feedback]').innerText(),/已核准/);
+    }else if(kind==='forbidden'){
+     await app.getByText(/目前帳號無法讀取模具檢查/).first().waitFor();
+    }else await app.locator('[data-review-feedback]').getByText(/已核准，待審清單已更新/).waitFor();
+   }
+   assert.equal(await app.locator('[data-open=to-review]').count(),0);
+   assert.equal(writes.length,1);
+   assert.equal(calls.slice(baseline).filter(c=>c.includes('document=to-review')).length,0);
+   assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+ });
+}
