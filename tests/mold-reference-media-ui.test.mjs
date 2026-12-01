@@ -65,15 +65,7 @@ for(const [lang,width] of [['zh-TW',1280],['vi',320]])test('reference media and 
    await page.locator('[data-open="'+id+'"]').click();
    const details=page.locator('[data-doc="'+id+'"]'),link=details.locator('a[data-mold-reference]');
    await link.waitFor();
-   assert.equal(await link.count(),1);assert.match(await link.getAttribute('href'),new RegExp(photo+'
-  }
-  await page.locator('button[data-stage="failure"]').first().click();
-  const stopped=page.locator('[data-docs] [data-tone="maintenance"]');
-  await stopped.waitFor();assert.match(await stopped.textContent(),lang==='vi'?/Tạm ngưng đã duyệt/:/已核准停用/);
-  assert.deepEqual(errors,[]);
- }finally{await browser.close();}
-});
-));
+   assert.equal(await link.count(),1);assert.match(await link.getAttribute('href'),new RegExp(photo+'$'));
    // Narrow layouts intentionally hide the work list while a document is open.
    await details.locator('[data-back]').click();
   }
