@@ -167,7 +167,7 @@ const mutableFields = [
   'calibrationCycle', 'calibratedAt', 'expiresAt', 'notes', 'customCycle',
   'intakeDate', 'confirmed', 'photoId', 'photoHidden',
 ];
-export function checkedSnapshot(version: EquipmentVersion, incoming: unknown, guardedHierarchy = false, editableIdentity = false) {
+export function checkedSnapshot(version: EquipmentVersion, incoming: unknown, guardedHierarchy = false, editableIdentity = false, verifiedRemovals:ReadonlySet<string> = new Set()) {
   const payload = incoming as { equipment?: Equipment[]; groups?: EquipmentGroup[]; categories?: EquipmentCategory[]; subcategories?: EquipmentSubcategory[]; issues?: EquipmentIssue[] } | null;
   if (!payload || !Array.isArray(payload.equipment) || !Array.isArray(payload.groups))
     throw Error('草稿格式錯誤');
@@ -252,7 +252,7 @@ export function checkedSnapshot(version: EquipmentVersion, incoming: unknown, gu
     equipment.push(item);
   }
   for (const item of version.equipment) {
-    if (!seen.has(item.id) && (item.sourceRow || item.effectiveAt)) throw Error(`已匯入或已生效設備不能刪除，請停用: 【${item.assetCode}／${item.pieceMark}】`);
+    if (!seen.has(item.id) && !verifiedRemovals.has(item.id) && (item.sourceRow || item.effectiveAt)) throw Error(`已匯入或已生效設備不能刪除，請停用: 【${item.assetCode}／${item.pieceMark}】`);
   }
   const groupIds = new Set<string>();
   const groups: EquipmentGroup[] = payload.groups.map(raw => {

@@ -23,7 +23,7 @@ const equipmentFields = new Set([
   'activeEquipmentId',
 ]);
 
-async function checkedRecord(ref: Ref) {
+export async function checkedEquipmentRecord(ref: Ref) {
   if (!isImmutableRecordBody({ __immutableBody: ref })) return fail();
   const obj = await env.STATE_ARCHIVE.get(ref.key);
   if (!obj) throw Error('FIXTURE_STANDARD_RECORD_MISSING');
@@ -84,7 +84,7 @@ export async function fixtureStandardEvidence(
     }
   }
   for (const key of standardKeys) {
-    const root = await checkedRecord(manifest.values[key]);
+    const root = await checkedEquipmentRecord(manifest.values[key]);
     if (!object(root)) return fail();
     if (
       key === 'qualityMasterControl' &&
@@ -164,7 +164,7 @@ export async function fixtureStandardEvidence(
       const prior = verified.get(sha);
       if (prior && [...roles].every((role) => prior.has(role))) continue;
       if (!prior && verified.size >= 8192) return fail();
-      const body = await checkedRecord(ref);
+      const body = await checkedEquipmentRecord(ref);
       if (!prior) visit(body, false);
       validate(body, roles);
       verified.set(sha, new Set([...(prior ?? []), ...roles]));

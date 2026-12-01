@@ -9,6 +9,13 @@ const change=(field,before,value)=>({patches:[{op:'set',path:path(field),value}]
 const atomic=(h,detail,who='editor',expected=200)=>h.command('routine-equipment','save',{moduleAction:'save-local-v1',...detail},who,expected);
 const source=c=>c.workflow.working.equipment.find(r=>r.id==='source');
 
+async function installInspectionEvidence(h, items){
+ const empty={activeVersionId:null,versions:[]};
+ const fqc={activeVersionId:'inspection',versions:[{id:'inspection',status:'approved',snapshot:{items}}]};
+ await h.mutate(values=>Object.assign(values,{qualityMasterControl:JSON.stringify({libraries:{fqc}}),
+   iqcMasterControl:JSON.stringify(empty),ipqcCMasterControl:JSON.stringify(empty),ipqcABMasterControl:JSON.stringify({scopes:{}})}));
+}
+
 void test('one atomic Save includes hierarchy, server allocation, calibration and photos; exact replay never allocates twice',async()=>{
  const h=await fixture();try{
  const before=await h.state(),png=require('./photo-fixtures.mjs').pngFixture({width:8,height:8});
@@ -34,6 +41,7 @@ void test('different fields merge, same field rejects against original guard and
 void test('edit permits Save, distinct create/delete/submit grants and photo backend remain enforced',async()=>{const h=await fixture();try{
  const before=await h.state();await atomic(h,change('name',source(before).name,'Edit only'),'edit-only');
  await atomic(h,{patches:[{op:'insert',path:['categories'],value:{id:'no-create',name:'Denied'}}],guards:[]},'edit-only',403);
+ await installInspectionEvidence(h,[{id:'inspection-item',equipmentId:'source'}]);
  await atomic(h,{patches:[{op:'remove',path:['equipment',{id:'source'}]}],guards:[{path:['equipment',{id:'source'}],value:source(await h.state())}]},'edit-only',403);
  await h.command('routine-equipment','submit',{savedId:(await h.state()).workflow.saved.id,reason:'Denied'},'edit-only',403);
  await atomic(h,change('name','Edit only','save-only cannot edit'),'save-only',403);
@@ -41,13 +49,14 @@ void test('edit permits Save, distinct create/delete/submit grants and photo bac
  await h.rights('revocable',['view']);await atomic(h,change('name','Edit only','revoked'),'revocable',403);
  }finally{h.close();}});
 
-void test('pending lock; withdraw, resubmit, independent approval, no-change and source delete protections',async()=>{const h=await fixture();try{
+void test('pending lock; withdraw, resubmit, independent approval, no-change and referenced equipment delete protections',async()=>{const h=await fixture();try{
  await atomic(h,change('name',source(await h.state()).name,'Lifecycle'));
  let c=await h.state(),submitted=await h.command('routine-equipment','submit',{savedId:c.workflow.saved.id,reason:'Synthetic submit'});const pending=await h.state();
  await atomic(h,change('name','Lifecycle','Denied pending'),'editor',409);assert.deepEqual(await h.state(),pending);
  await h.command('routine-equipment','withdraw',{caseId:submitted.receipt.caseId,reason:'Synthetic withdraw'});c=await h.state();assert.equal(c.workflow.saved.content.equipment[0].name,'Lifecycle');
  submitted=await h.command('routine-equipment','submit',{savedId:c.workflow.saved.id,reason:'Synthetic resubmit'});await h.command('routine-equipment','approve',{caseId:submitted.receipt.caseId},'reviewer');
  await h.begin('routine-equipment');await atomic(h,{patches:[],guards:[]});c=await h.state();await h.command('routine-equipment','submit',{savedId:c.workflow.saved.id,reason:'No change'},'editor',422);
+ await installInspectionEvidence(h,[{id:'inspection-item',equipmentId:'source'}]);
  await atomic(h,{patches:[{op:'remove',path:['equipment',{id:'source'}]}],guards:[{path:['equipment',{id:'source'}],value:source(c)}]},'editor',422);
  }finally{h.close();}});
 
@@ -115,6 +124,7 @@ void test('session revoked during immutable storage cannot commit equipment Save
  await atomic(h,change('name',before.workflow.working.equipment[0].name,'revoked during storage'),'editor',401);assert(revoked);assert.equal(h.db.prepare('SELECT revision FROM shared_state').get().revision,revision);assert.deepEqual(await h.persisted(),before);
  }finally{h.close();}});
 void test('existing restore keeps permission/revision guards, removes only unapproved unreferenced rows, and stays unsaved',async()=>{const h=await fixture();try{
+ await installInspectionEvidence(h,[]);
  await atomic(h,{patches:[],guards:[]});const savedA=(await h.persisted()).workflow.saved;
  await h.command('routine-equipment','apply',{patches:[{op:'insert',path:['equipment'],value:{id:'restorable-new',assetCode:'SYN-RESTORE',name:'Unapproved disposable tool',groupId:'group',unit:'支',enabled:true,confirmed:false,calibrationMethod:'none',calibratedAt:'',expiresAt:''}}]});await atomic(h,{patches:[],guards:[]});const before=await h.persisted(),savedB=before.workflow.saved;
  await h.command('routine-equipment','restore',{restoreSaveId:savedA.id});const after=await h.persisted();assert(!after.workflow.working.equipment.some(row=>row.id==='restorable-new'));assert.equal(after.workflow.working.equipment.length,2);assert.deepEqual(after.workflow.saved,savedB);assert.deepEqual(after.workflow.saves,before.workflow.saves);assert.deepEqual(after.workflow.active,before.workflow.active);

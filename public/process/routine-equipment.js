@@ -7,6 +7,8 @@
   const displayDraftError = error => {
     const message=typeof error==='string'?error:error?.message||String(error??'');
     if(message==='RESULT_UNKNOWN_CHECK_BEFORE_RETRY'||message==='PREVIOUS_OPERATION_UNKNOWN')return t('操作結果尚未確認。請查詢原操作收據，暫勿重送。','Chưa xác nhận kết quả. Hãy kiểm tra biên nhận gốc trước khi gửi lại.');
+    const usage=message.match(/EQUIPMENT_USED_([A-Z_]+)/);if(usage)return usageMessage(usage[1]);
+    if(message.includes('EQUIPMENT_REFERENCES_UNVERIFIED'))return t('無法核實引用，已保留草稿。','Không thể xác minh tham chiếu. Đã giữ bản nháp.');
     const code=Object.keys(identityErrors).find(key=>message.includes(key));
     return code?t(...identityErrors[code]):window.sharedDraftErrorMessage?.(error)??message;
   };
@@ -943,7 +945,15 @@
     });
   }
 
+  function usageMessage(reason){
+    const labels={FQC:['FQC','FQC'],IQC:['IQC','IQC'],IPQC_AB:['IPQC-AB','IPQC-AB'],IPQC_C:['IPQC-C','IPQC-C'],
+      ROUTINE_FQC:['例行 FQC','FQC định kỳ'],ROUTINE_IQC:['例行 IQC','IQC định kỳ'],CALIBRATION:['校準紀錄','hồ sơ hiệu chuẩn'],
+      CALIBRATION_RESET:['校準 Reset 保存的歷史紀錄','hồ sơ hiệu chuẩn được lưu khi đặt lại']};
+    const label=labels[reason];return label?t('無法刪除，'+label[0]+' 有此檢具的引用。','Không thể xóa vì '+label[1]+' có tham chiếu đến thiết bị này.'):t('無法核實引用。','Không thể xác minh tham chiếu.');
+  }
+
   function problemMessage(problem) {
+    if(problem.message?.startsWith("EQUIPMENT_USED_"))return usageMessage(problem.message.slice(15));
     const translations={
       EQUIPMENT_STILL_REFERENCED:['仍有正式標準引用此檢具，不能停用或刪除。','Thiết bị vẫn được tiêu chuẩn chính thức sử dụng; không thể ngừng dùng hoặc xóa.'],
       '編號、名稱與群組必填':['編號、名稱與群組必填','Mã, tên và nhóm thiết bị là bắt buộc'],
@@ -1717,74 +1727,28 @@
       working.equipment.find(record => record.id === id) === item;
     const effectiveRow=(active()?.equipment || []).find(record=>record.id===id);
     const fixtureCandidate=id===testFixtureRemoval&&effectiveRow?.enabled===false&&item.enabled===false;
-    const cannotDelete = !!item.sourceRow || !!item.effectiveAt || (effectiveRow&&!fixtureCandidate);
     const owner=captureTransferOwner(),before=JSON.stringify(item),action={id,owner,controller:new AbortController()};
     referenceAction=action;
     const timer=setTimeout(()=>action.controller.abort(),45000);
-    message=t('正在檢查四個品質模組的引用；檢查完成前不會刪除。','Đang kiểm tra tham chiếu bốn mô-đun; chưa xóa trước khi kiểm tra xong.');
+    message=t('正在檢查標準、例行檢驗與校準紀錄。','Đang kiểm tra tiêu chuẩn, hồ sơ kiểm tra định kỳ và hiệu chuẩn.');
     render();
-    let refs;
     try {
-      // A display cache may be stale or partial; destructive actions require a
-      // complete fresh check and retain their original actor/draft context.
-      refs = await queryAllQualityReferences(id, { strict: true, signal:action.controller.signal });
-      if(fixtureCandidate){
-        const response=await fetch(api+'?fixtureRemoval='+encodeURIComponent(id),{cache:'no-store',headers:headers(),signal:action.controller.signal});
+      const persisted=effectiveRow||control?.workflow?.working?.equipment?.some(row=>row.id===id);
+      if(persisted){
+        const query=fixtureCandidate?'fixtureRemoval':'deletionCheck';
+        const response=await fetch(api+'?'+query+'='+encodeURIComponent(id),{cache:'no-store',headers:headers(),signal:action.controller.signal});
         const proof=response.ok?await response.json():null;
         if(!sameContext()||!transferOwnerCurrent(owner)||referenceAction!==action)return;
-        if(proof?.pieceId!==id||proof.eligible!==true){
-          message=t('無法核實這件測試檢具的刪除資格，已保留草稿。','Không xác minh được điều kiện xóa thiết bị thử nghiệm; đã giữ bản nháp.');return;
+        if(proof?.eligible!==true||(fixtureCandidate&&proof.pieceId!==id)){
+          message=proof?.reason?usageMessage(proof.reason):t('無法核實刪除資格，已保留草稿。','Không thể xác minh điều kiện xóa. Đã giữ bản nháp.');
+          return;
         }
       }
-      if(referenceAction===action)message=t('引用檢查已完成；尚未刪除。','Đã kiểm tra tham chiếu; chưa xóa.');
     } catch {
-      if (sameContext()&&referenceAction===action&&transferOwnerCurrent(owner)) {
-        message = t('無法確認品質標準引用；保留草稿，請重新載入核對後再操作。', 'Không thể xác minh tham chiếu tiêu chuẩn; giữ bản nháp, hãy tải lại và đối chiếu trước khi tiếp tục.');
-      }
+      if(sameContext()&&referenceAction===action)message=t('引用檢查未完成，已保留草稿。','Chưa xác minh được tham chiếu. Đã giữ bản nháp.');
       return;
     } finally {clearTimeout(timer);if(referenceAction===action){referenceAction=null;if(sameContext()&&transferOwnerCurrent(owner))render();}}
-    if (!sameContext()||action.controller.signal.aborted||!transferOwnerCurrent(owner)||JSON.stringify(item)!==before) return;
-    equipmentRefCache.set(id, refs);
-    const hasActiveRefs = (refs.fqc.active.length + refs.iqc.active.length + refs.ipqcC.active.length + refs.ipqcAB.active.length) > 0;
-    const hasPendingRefs = (refs.fqc.pending.length + refs.iqc.pending.length + refs.ipqcC.pending.length + refs.ipqcAB.pending.length) > 0;
-    const hasDraftRefs = (refs.fqc.draft.length + refs.iqc.draft.length + refs.ipqcC.draft.length + refs.ipqcAB.draft.length) > 0;
-
-    if (hasActiveRefs || hasPendingRefs || hasDraftRefs) {
-      message=t('品質標準仍有引用；未刪除。','Tiêu chuẩn vẫn tham chiếu; chưa xóa.');render();
-      const refList = [];
-      if (refs.fqc.active.length || refs.fqc.pending.length || refs.fqc.draft.length) {
-        const fItems = [...refs.fqc.active, ...refs.fqc.pending, ...refs.fqc.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`FQC：${fItems}`);
-      }
-      if (refs.iqc.active.length || refs.iqc.pending.length || refs.iqc.draft.length) {
-        const iItems = [...refs.iqc.active, ...refs.iqc.pending, ...refs.iqc.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`IQC：${iItems}`);
-      }
-      if (refs.ipqcC.active.length || refs.ipqcC.pending.length || refs.ipqcC.draft.length) {
-        const cItems = [...refs.ipqcC.active, ...refs.ipqcC.pending, ...refs.ipqcC.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`IPQC-C：${cItems}`);
-      }
-      if (refs.ipqcAB.active.length || refs.ipqcAB.pending.length || refs.ipqcAB.draft.length) {
-        const abItems = [...refs.ipqcAB.active, ...refs.ipqcAB.pending, ...refs.ipqcAB.draft].map(it => `${it.checkNo} (${status(it.status)})`).join('、');
-        refList.push(`IPQC-AB：${abItems}`);
-      }
-      alert(t(
-        `該設備目前仍被下列品質標準引用（生效／待審／草稿），禁止刪除！\n\n${refList.join('\n')}\n\n請先使用「替換設備」將標準移轉至其他設備後再進行操作。`,
-        `Thiết bị này đang được tham chiếu bởi các tiêu chuẩn sau, không thể xóa!\n\n${refList.join('\n')}\nVui lòng chuyển tiêu chuẩn trước.`
-      ));
-      return;
-    }
-
-    if (cannotDelete) {
-      message = t(
-        '這件已生效或有來源紀錄的檢具受保護；停用後仍保留在主檔。',
-        'Thiết bị đã có hiệu lực hoặc có hồ sơ nguồn được bảo vệ và vẫn được lưu trong danh mục sau khi ngừng sử dụng.'
-      );
-      render();
-      return;
-    }
-
-
+    if(!sameContext()||action.controller.signal.aborted||!transferOwnerCurrent(owner)||JSON.stringify(item)!==before)return;
     const title = `${item.assetCode} · ${displayName(item) || item.pieceMark}`;
     if (!confirm(t(`確定刪除【${title}】？`, `Bạn có chắc muốn xóa 【${title}】?`))) return;
     if (!confirm(t(`再次確認：將從目前草稿刪除【${title}】，是否繼續？`, `Xác nhận lần nữa: sẽ xóa 【${title}】 khỏi bản nháp hiện tại, tiếp tục?`))) return;

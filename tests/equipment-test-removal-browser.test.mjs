@@ -1704,8 +1704,12 @@ test('fixture removal scans distinct and repeated FQC history through final appr
       assert.deepEqual(await r.json(), { error: 'FORBIDDEN' });
     }
     assert.deepEqual(await state(), before);
-    const initialFqc = root.__processRecords.values.qualityMasterControl;
-    await install(initialFqc);
+    // An inspection reference prevents an ordinary deletion independently of
+    // the TEST diagnostic. That binding cannot override the normal rule.
+    const original = await (await bucket.get(root.__processRecords.values.qualityMasterControl.key)).json();
+    original.libraries.fqc.versions.push({...active,id:'protected-historical-reference',status:'superseded',
+      snapshot:{__immutableBody:await ref({items:[{id:'historical-item',equipmentId:piece}]})}});
+    await install(await ref(original));
     const beforeDenied = await state();
     const working = (await read()).workflow;
     const pathForDenial = ['equipment', { id: piece }];
@@ -1730,7 +1734,8 @@ test('fixture removal scans distinct and repeated FQC history through final appr
         },
       }),
     );
-    assert.equal(denied.status, 422);
+    assert.equal(denied.status,422);
+    assert.equal((await denied.json()).error,'EQUIPMENT_USED_FQC');
     assert.deepEqual(await state(), beforeDenied);
     for (const changes of [
       {
