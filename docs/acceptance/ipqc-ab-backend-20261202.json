@@ -1,0 +1,963 @@
+{
+  "code": {
+    "base": "94a6b0d5d8281568b0990d540c5a91f2ca262ee8",
+    "candidate": "18efa76e7ab4ae4cf222e30494e09d44b14d7b5b"
+  },
+  "environment": {
+    "system": "Linux",
+    "architecture": "x86_64",
+    "node": "v24.22.3"
+  },
+  "browser": {
+    "method": "Five counterbalanced baseline/candidate pairs using independent Chromium contexts on loopback with fresh isolated Worker records-v1 fixtures per specimen. Each action elapsed time includes UI readiness and in-scope response completion; durable verification reads use a separate fixture binding. Request and response body sizes exclude headers. Outbound traffic blocked; routing disables HTTP cache, same SPA heap on return. No hosted browser or production-region storage timings.",
+    "viewport": "1280x850",
+    "language": "zh-TW",
+    "fixture": "32 synthetic AB products across two lines, four groups with eight items each and two versions; four gauges. Separate module editor and authorized reviewer.",
+    "results": {
+      "base": {
+        "commit": "94a6b0d5d8281568b0990d540c5a91f2ca262ee8",
+        "chromium": "156.0.8078.79",
+        "buildEntrySha256": "a77dde11fbed66dba9fa74dfa9cab4a5dbc1daafe237f8b7c83957bdde90aade",
+        "actions": {
+          "first-entry": {
+            "medianMs": 1150,
+            "maxMs": 1315,
+            "requests": 22,
+            "minRequests": 22,
+            "maxRequests": 22,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 1216722,
+            "failures": 0,
+            "rawMs": [
+              1264,
+              926,
+              1150,
+              1315,
+              888
+            ]
+          },
+          "return-entry": {
+            "medianMs": 222,
+            "maxMs": 385,
+            "requests": 5,
+            "minRequests": 5,
+            "maxRequests": 5,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 4538,
+            "failures": 0,
+            "rawMs": [
+              222,
+              209,
+              230,
+              385,
+              189
+            ]
+          },
+          "group-list": {
+            "medianMs": 75,
+            "maxMs": 121,
+            "requests": 2,
+            "minRequests": 2,
+            "maxRequests": 3,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 248,
+            "failures": 0,
+            "rawMs": [
+              63,
+              70,
+              83,
+              75,
+              121
+            ]
+          },
+          "open-standard": {
+            "medianMs": 119,
+            "maxMs": 147,
+            "requests": 1,
+            "minRequests": 1,
+            "maxRequests": 2,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 90,
+            "failures": 0,
+            "rawMs": [
+              135,
+              118,
+              119,
+              118,
+              147
+            ]
+          },
+          "equipment-list": {
+            "medianMs": 195,
+            "maxMs": 218,
+            "requests": 3,
+            "minRequests": 3,
+            "maxRequests": 3,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 419,
+            "failures": 0,
+            "rawMs": [
+              200,
+              195,
+              218,
+              193,
+              168
+            ]
+          },
+          "equipment-search": {
+            "medianMs": 21,
+            "maxMs": 29,
+            "requests": 0,
+            "minRequests": 0,
+            "maxRequests": 0,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 0,
+            "failures": 0,
+            "rawMs": [
+              21,
+              29,
+              25,
+              21,
+              21
+            ]
+          },
+          "changed-save": {
+            "medianMs": 885,
+            "maxMs": 982,
+            "requests": 14,
+            "minRequests": 14,
+            "maxRequests": 14,
+            "requestBodyBytes": 814,
+            "responseBodyBytes": 19211,
+            "failures": 0,
+            "rawMs": [
+              862,
+              982,
+              885,
+              886,
+              879
+            ]
+          },
+          "reopen-same-draft": {
+            "medianMs": 1130,
+            "maxMs": 1148,
+            "requests": 23,
+            "minRequests": 23,
+            "maxRequests": 23,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 1218841,
+            "failures": 0,
+            "rawMs": [
+              1148,
+              1130,
+              1140,
+              1063,
+              1080
+            ]
+          },
+          "submit": {
+            "medianMs": 520,
+            "maxMs": 653,
+            "requests": 7,
+            "minRequests": 7,
+            "maxRequests": 7,
+            "requestBodyBytes": 325,
+            "responseBodyBytes": 9753,
+            "failures": 0,
+            "rawMs": [
+              467,
+              498,
+              653,
+              523,
+              520
+            ]
+          },
+          "withdraw": {
+            "medianMs": 476,
+            "maxMs": 619,
+            "requests": 6,
+            "minRequests": 6,
+            "maxRequests": 6,
+            "requestBodyBytes": 356,
+            "responseBodyBytes": 11876,
+            "failures": 0,
+            "rawMs": [
+              434,
+              476,
+              593,
+              448,
+              619
+            ]
+          },
+          "resubmit": {
+            "medianMs": 527,
+            "maxMs": 563,
+            "requests": 7,
+            "minRequests": 7,
+            "maxRequests": 7,
+            "requestBodyBytes": 325,
+            "responseBodyBytes": 10582,
+            "failures": 0,
+            "rawMs": [
+              493,
+              455,
+              563,
+              527,
+              539
+            ]
+          },
+          "review-arrival": {
+            "medianMs": 897,
+            "maxMs": 1232,
+            "requests": 12,
+            "minRequests": 12,
+            "maxRequests": 12,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 13221,
+            "failures": 0,
+            "rawMs": [
+              1232,
+              923,
+              897,
+              872,
+              896
+            ]
+          },
+          "independent-approval": {
+            "medianMs": 390,
+            "maxMs": 662,
+            "requests": 5,
+            "minRequests": 5,
+            "maxRequests": 5,
+            "requestBodyBytes": 337,
+            "responseBodyBytes": 11892,
+            "failures": 0,
+            "rawMs": [
+              662,
+              387,
+              376,
+              390,
+              402
+            ]
+          }
+        }
+      },
+      "candidate": {
+        "commit": "18efa76e7ab4ae4cf222e30494e09d44b14d7b5b",
+        "chromium": "156.0.8078.79",
+        "buildEntrySha256": "09c6d666aa0205f757a498915ab89c76eba758fdd316b36f670b80c52de3cf70",
+        "actions": {
+          "first-entry": {
+            "medianMs": 812,
+            "maxMs": 879,
+            "requests": 22,
+            "minRequests": 22,
+            "maxRequests": 22,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 1216722,
+            "failures": 0,
+            "rawMs": [
+              879,
+              812,
+              794,
+              878,
+              800
+            ]
+          },
+          "return-entry": {
+            "medianMs": 212,
+            "maxMs": 247,
+            "requests": 5,
+            "minRequests": 5,
+            "maxRequests": 5,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 4538,
+            "failures": 0,
+            "rawMs": [
+              247,
+              210,
+              216,
+              185,
+              212
+            ]
+          },
+          "group-list": {
+            "medianMs": 100,
+            "maxMs": 140,
+            "requests": 3,
+            "minRequests": 2,
+            "maxRequests": 3,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 338,
+            "failures": 0,
+            "rawMs": [
+              79,
+              100,
+              117,
+              92,
+              140
+            ]
+          },
+          "open-standard": {
+            "medianMs": 134,
+            "maxMs": 188,
+            "requests": 1,
+            "minRequests": 1,
+            "maxRequests": 2,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 90,
+            "failures": 0,
+            "rawMs": [
+              117,
+              188,
+              131,
+              173,
+              134
+            ]
+          },
+          "equipment-list": {
+            "medianMs": 186,
+            "maxMs": 190,
+            "requests": 3,
+            "minRequests": 3,
+            "maxRequests": 3,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 419,
+            "failures": 0,
+            "rawMs": [
+              186,
+              169,
+              161,
+              190,
+              186
+            ]
+          },
+          "equipment-search": {
+            "medianMs": 22,
+            "maxMs": 24,
+            "requests": 0,
+            "minRequests": 0,
+            "maxRequests": 0,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 0,
+            "failures": 0,
+            "rawMs": [
+              22,
+              22,
+              19,
+              18,
+              24
+            ]
+          },
+          "changed-save": {
+            "medianMs": 879,
+            "maxMs": 885,
+            "requests": 14,
+            "minRequests": 14,
+            "maxRequests": 14,
+            "requestBodyBytes": 814,
+            "responseBodyBytes": 19214,
+            "failures": 0,
+            "rawMs": [
+              868,
+              868,
+              883,
+              879,
+              885
+            ]
+          },
+          "reopen-same-draft": {
+            "medianMs": 1092,
+            "maxMs": 1130,
+            "requests": 23,
+            "minRequests": 23,
+            "maxRequests": 23,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 1218842,
+            "failures": 0,
+            "rawMs": [
+              1059,
+              1130,
+              1099,
+              670,
+              1092
+            ]
+          },
+          "submit": {
+            "medianMs": 486,
+            "maxMs": 514,
+            "requests": 7,
+            "minRequests": 7,
+            "maxRequests": 7,
+            "requestBodyBytes": 325,
+            "responseBodyBytes": 9747,
+            "failures": 0,
+            "rawMs": [
+              484,
+              464,
+              499,
+              514,
+              486
+            ]
+          },
+          "withdraw": {
+            "medianMs": 443,
+            "maxMs": 457,
+            "requests": 6,
+            "minRequests": 6,
+            "maxRequests": 6,
+            "requestBodyBytes": 356,
+            "responseBodyBytes": 11872,
+            "failures": 0,
+            "rawMs": [
+              443,
+              433,
+              457,
+              437,
+              448
+            ]
+          },
+          "resubmit": {
+            "medianMs": 479,
+            "maxMs": 503,
+            "requests": 7,
+            "minRequests": 7,
+            "maxRequests": 7,
+            "requestBodyBytes": 325,
+            "responseBodyBytes": 10579,
+            "failures": 0,
+            "rawMs": [
+              479,
+              503,
+              457,
+              432,
+              493
+            ]
+          },
+          "review-arrival": {
+            "medianMs": 896,
+            "maxMs": 912,
+            "requests": 12,
+            "minRequests": 12,
+            "maxRequests": 12,
+            "requestBodyBytes": 0,
+            "responseBodyBytes": 13221,
+            "failures": 0,
+            "rawMs": [
+              881,
+              896,
+              912,
+              883,
+              912
+            ]
+          },
+          "independent-approval": {
+            "medianMs": 408,
+            "maxMs": 458,
+            "requests": 5,
+            "minRequests": 5,
+            "maxRequests": 5,
+            "requestBodyBytes": 337,
+            "responseBodyBytes": 11893,
+            "failures": 0,
+            "rawMs": [
+              382,
+              408,
+              416,
+              458,
+              397
+            ]
+          }
+        }
+      }
+    }
+  },
+  "abPageGet": {
+    "path": "/api/ipqc-ab?caseMetadata=1&equipment=deferred&localLineage=1",
+    "method": "Alternating complete actual-handler GET and JSON readback; local SQLite, Map R2, eight groups with 40 synthetic items each. Three runs of 11 measured reads per revision, one warm-up per run. No artificial latency.",
+    "results": {
+      "baseline": {
+        "runs": 33,
+        "failures": 0,
+        "responseSha256": "e672743a6d49e2bc0484f9649dd96cc5288bee6dcff70f8146c9f7c29d1c2718",
+        "lineageMs": {
+          "median": 34.744,
+          "p90": 59.551
+        },
+        "totalMs": {
+          "median": 218.956,
+          "p90": 310.197
+        },
+        "snapshotHashes": {
+          "median": 24,
+          "p90": 24
+        },
+        "responseBytes": {
+          "median": 335893,
+          "p90": 335893
+        },
+        "r2Gets": {
+          "median": 11,
+          "p90": 11
+        }
+      },
+      "candidate": {
+        "runs": 33,
+        "failures": 0,
+        "responseSha256": "e672743a6d49e2bc0484f9649dd96cc5288bee6dcff70f8146c9f7c29d1c2718",
+        "lineageMs": {
+          "median": 15.515,
+          "p90": 27.799
+        },
+        "totalMs": {
+          "median": 193.533,
+          "p90": 317.792
+        },
+        "snapshotHashes": {
+          "median": 8,
+          "p90": 8
+        },
+        "responseBytes": {
+          "median": 335893,
+          "p90": 335893
+        },
+        "r2Gets": {
+          "median": 11,
+          "p90": 11
+        }
+      }
+    }
+  },
+  "effectiveCatalog": {
+    "path": "/api/master/workflow?scope=AB&catalog=effective&compact=1",
+    "method": "Actual handler, signed synthetic writer, 80 generated products, one warm-up plus 17 full reads per layout per revision. Selected read includes projection and immutable fetch, verification and JSON parse. Timings overlap. The catalog implementation is identical on both revisions. Both revisions ran consecutively on the same CPU affinity after other tests finished. Earlier unfenced local measurements are also included to expose variation.",
+    "results": {
+      "base": {
+        "page-v1": {
+          "runs": 17,
+          "failures": 0,
+          "responseSha256": "c2be58756fb03c7dea0007e4bc21cfe6102a25c51dfa47391b48cb2676b73384",
+          "metrics": {
+            "stateSql": {
+              "median": 2,
+              "p90": 2
+            },
+            "aggregateGetMs": {
+              "median": 0.035,
+              "p90": 0.311
+            },
+            "aggregateGets": {
+              "median": 11,
+              "p90": 11
+            },
+            "aggregateTextMs": {
+              "median": 0.044,
+              "p90": 0.169
+            },
+            "aggregateBytes": {
+              "median": 20229,
+              "p90": 20229
+            },
+            "preflightReadMs": {
+              "median": 0.403,
+              "p90": 1.848
+            },
+            "revocationSql": {
+              "median": 26,
+              "p90": 26
+            },
+            "preflightAuthMs": {
+              "median": 8.849,
+              "p90": 21.01
+            },
+            "projectionMs": {
+              "median": 0.102,
+              "p90": 0.22
+            },
+            "bodyGetMs": {
+              "median": 0.004,
+              "p90": 0.019
+            },
+            "bodyGets": {
+              "median": 2,
+              "p90": 2
+            },
+            "bodyTextMs": {
+              "median": 0.006,
+              "p90": 0.046
+            },
+            "bodyBytes": {
+              "median": 8347,
+              "p90": 8347
+            },
+            "bodyVerifiedParsedMs": {
+              "median": 0.167,
+              "p90": 1.091
+            },
+            "verifiedBodies": {
+              "median": 2,
+              "p90": 2
+            },
+            "selectedReadMs": {
+              "median": 1.309,
+              "p90": 2.755
+            },
+            "selectedAuthMs": {
+              "median": 10.839,
+              "p90": 22.946
+            },
+            "composeMs": {
+              "median": 1.479,
+              "p90": 2.014
+            },
+            "totalMs": {
+              "median": 28.626,
+              "p90": 48.645
+            },
+            "payloadBytes": {
+              "median": 8632,
+              "p90": 8632
+            }
+          },
+          "refusalChecks": {
+            "unapproved AB.catalog": 409,
+            "unapproved LINES": 409,
+            "missing immutable LINES": 503,
+            "between-phase permission": 403,
+            "between-phase epoch": 403,
+            "revoked during selected read": 403
+          }
+        },
+        "adopted-legacy": {
+          "runs": 17,
+          "failures": 0,
+          "responseSha256": "ab0469a0a83a19e723d28cec47470e477c20d74825ca205014eca604a8451b87",
+          "metrics": {
+            "stateSql": {
+              "median": 2,
+              "p90": 2
+            },
+            "aggregateGetMs": {
+              "median": 0.023,
+              "p90": 0.032
+            },
+            "aggregateGets": {
+              "median": 11,
+              "p90": 11
+            },
+            "aggregateTextMs": {
+              "median": 0.021,
+              "p90": 0.03
+            },
+            "aggregateBytes": {
+              "median": 20201,
+              "p90": 20201
+            },
+            "preflightReadMs": {
+              "median": 0.422,
+              "p90": 1.08
+            },
+            "revocationSql": {
+              "median": 26,
+              "p90": 26
+            },
+            "preflightAuthMs": {
+              "median": 6.853,
+              "p90": 10.716
+            },
+            "projectionMs": {
+              "median": 0.059,
+              "p90": 0.114
+            },
+            "bodyGetMs": {
+              "median": 0.002,
+              "p90": 0.005
+            },
+            "bodyGets": {
+              "median": 1,
+              "p90": 1
+            },
+            "bodyTextMs": {
+              "median": 0.003,
+              "p90": 0.004
+            },
+            "bodyBytes": {
+              "median": 8227,
+              "p90": 8227
+            },
+            "bodyVerifiedParsedMs": {
+              "median": 0.111,
+              "p90": 0.151
+            },
+            "verifiedBodies": {
+              "median": 1,
+              "p90": 1
+            },
+            "selectedReadMs": {
+              "median": 0.631,
+              "p90": 0.826
+            },
+            "selectedAuthMs": {
+              "median": 7.398,
+              "p90": 12.852
+            },
+            "composeMs": {
+              "median": 1.287,
+              "p90": 1.898
+            },
+            "totalMs": {
+              "median": 18.288,
+              "p90": 23.643
+            },
+            "payloadBytes": {
+              "median": 8532,
+              "p90": 8532
+            }
+          },
+          "refusalChecks": {
+            "between-phase permission": 403,
+            "between-phase epoch": 403,
+            "revoked during selected read": 403
+          }
+        }
+      },
+      "candidate": {
+        "page-v1": {
+          "runs": 17,
+          "failures": 0,
+          "responseSha256": "c2be58756fb03c7dea0007e4bc21cfe6102a25c51dfa47391b48cb2676b73384",
+          "metrics": {
+            "stateSql": {
+              "median": 2,
+              "p90": 2
+            },
+            "aggregateGetMs": {
+              "median": 0.024,
+              "p90": 0.081
+            },
+            "aggregateGets": {
+              "median": 11,
+              "p90": 11
+            },
+            "aggregateTextMs": {
+              "median": 0.028,
+              "p90": 0.041
+            },
+            "aggregateBytes": {
+              "median": 20229,
+              "p90": 20229
+            },
+            "preflightReadMs": {
+              "median": 0.445,
+              "p90": 2.564
+            },
+            "revocationSql": {
+              "median": 26,
+              "p90": 26
+            },
+            "preflightAuthMs": {
+              "median": 8.66,
+              "p90": 13.654
+            },
+            "projectionMs": {
+              "median": 0.064,
+              "p90": 0.164
+            },
+            "bodyGetMs": {
+              "median": 0.004,
+              "p90": 0.006
+            },
+            "bodyGets": {
+              "median": 2,
+              "p90": 2
+            },
+            "bodyTextMs": {
+              "median": 0.005,
+              "p90": 0.01
+            },
+            "bodyBytes": {
+              "median": 8347,
+              "p90": 8347
+            },
+            "bodyVerifiedParsedMs": {
+              "median": 0.159,
+              "p90": 0.33
+            },
+            "verifiedBodies": {
+              "median": 2,
+              "p90": 2
+            },
+            "selectedReadMs": {
+              "median": 0.924,
+              "p90": 1.783
+            },
+            "selectedAuthMs": {
+              "median": 10.047,
+              "p90": 20.176
+            },
+            "composeMs": {
+              "median": 1.098,
+              "p90": 1.949
+            },
+            "totalMs": {
+              "median": 20.812,
+              "p90": 35.488
+            },
+            "payloadBytes": {
+              "median": 8632,
+              "p90": 8632
+            }
+          },
+          "refusalChecks": {
+            "unapproved AB.catalog": 409,
+            "unapproved LINES": 409,
+            "missing immutable LINES": 503,
+            "between-phase permission": 403,
+            "between-phase epoch": 403,
+            "revoked during selected read": 403
+          }
+        },
+        "adopted-legacy": {
+          "runs": 17,
+          "failures": 0,
+          "responseSha256": "ab0469a0a83a19e723d28cec47470e477c20d74825ca205014eca604a8451b87",
+          "metrics": {
+            "stateSql": {
+              "median": 2,
+              "p90": 2
+            },
+            "aggregateGetMs": {
+              "median": 0.023,
+              "p90": 0.028
+            },
+            "aggregateGets": {
+              "median": 11,
+              "p90": 11
+            },
+            "aggregateTextMs": {
+              "median": 0.022,
+              "p90": 0.029
+            },
+            "aggregateBytes": {
+              "median": 20201,
+              "p90": 20201
+            },
+            "preflightReadMs": {
+              "median": 0.352,
+              "p90": 0.587
+            },
+            "revocationSql": {
+              "median": 26,
+              "p90": 26
+            },
+            "preflightAuthMs": {
+              "median": 6.764,
+              "p90": 10.378
+            },
+            "projectionMs": {
+              "median": 0.06,
+              "p90": 0.078
+            },
+            "bodyGetMs": {
+              "median": 0.002,
+              "p90": 0.002
+            },
+            "bodyGets": {
+              "median": 1,
+              "p90": 1
+            },
+            "bodyTextMs": {
+              "median": 0.003,
+              "p90": 0.004
+            },
+            "bodyBytes": {
+              "median": 8227,
+              "p90": 8227
+            },
+            "bodyVerifiedParsedMs": {
+              "median": 0.108,
+              "p90": 0.25
+            },
+            "verifiedBodies": {
+              "median": 1,
+              "p90": 1
+            },
+            "selectedReadMs": {
+              "median": 0.658,
+              "p90": 0.863
+            },
+            "selectedAuthMs": {
+              "median": 8.45,
+              "p90": 13.021
+            },
+            "composeMs": {
+              "median": 1.22,
+              "p90": 2.19
+            },
+            "totalMs": {
+              "median": 18.291,
+              "p90": 24.003
+            },
+            "payloadBytes": {
+              "median": 8532,
+              "p90": 8532
+            }
+          },
+          "refusalChecks": {
+            "between-phase permission": 403,
+            "between-phase epoch": 403,
+            "revoked during selected read": 403
+          }
+        }
+      }
+    },
+    "earlierUnpinnedTiming": {
+      "base": {
+        "page-v1": {
+          "median": 33.511,
+          "p90": 55.732
+        },
+        "adopted-legacy": {
+          "median": 32.269,
+          "p90": 36.349
+        }
+      },
+      "candidate": {
+        "page-v1": {
+          "median": 62.009,
+          "p90": 88.706
+        },
+        "adopted-legacy": {
+          "median": 33.262,
+          "p90": 40.958
+        }
+      }
+    }
+  },
+  "pendingUiProbe": {
+    "result": "FAIL on baseline and candidate",
+    "steps": "Save a changed item, reopen, enter its editable form, cancel without modifying, submit. A stale editable version is displayed until a reload. A click on the stale Save sends one read and no POST.",
+    "base": {
+      "actionableSave": 1,
+      "withdrawButton": 0,
+      "titleBeforeReload": "V3 · 編輯中",
+      "writeResponses": [],
+      "requestsOnStaleSave": 1,
+      "confirmedPending": true,
+      "pendingSnapshotAndCaseUnchanged": true,
+      "withdrawAfterReload": 1,
+      "actionableSaveAfterReload": 0
+    },
+    "candidate": {
+      "actionableSave": 1,
+      "withdrawButton": 0,
+      "titleBeforeReload": "V3 · 編輯中",
+      "writeResponses": [],
+      "requestsOnStaleSave": 1,
+      "confirmedPending": true,
+      "pendingSnapshotAndCaseUnchanged": true,
+      "withdrawAfterReload": 1,
+      "actionableSaveAfterReload": 0
+    }
+  }
+}
