@@ -39,10 +39,12 @@
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
 
+  let assetCodeCollator;
   const naturalSort = (a, b) => {
     const codeA = String(a.assetCode || '');
     const codeB = String(b.assetCode || '');
-    const cmp = codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
+    assetCodeCollator ||= new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const cmp = assetCodeCollator.compare(codeA, codeB);
     if (cmp !== 0) return cmp;
     const markA = Number(a.pieceMark) || 0;
     const markB = Number(b.pieceMark) || 0;
@@ -1199,8 +1201,7 @@
     </div>`;
   }
 
-  function hierarchyHTML(data, rows) {
-    const tree = structure(data);
+  function hierarchyHTML(tree, rows) {
     const children = tree.subcategories.filter(item => item.categoryId === selectedCategory);
     const groups = tree.groups.filter(item => item.subcategoryId === selectedSubcategory);
 
@@ -1217,22 +1218,32 @@
     </section>`;
   }
 
-  function matchingRows(rows) {
+  function matchingRows(version, tree) {
+    const rows = version?.equipment || [];
     const needle = norm(search);
-    return rows.filter(item => {
-      if (!needle) {
-        if (selectedGroup) { if (item.groupId !== selectedGroup) return false; }
-        else if (selectedSubcategory) { if (item.subcategoryId !== selectedSubcategory && !structure(visible()).groups.some(group => group.id === item.groupId && group.subcategoryId === selectedSubcategory)) return false; }
-        else if (selectedCategory) { if (item.categoryId !== selectedCategory && !structure(visible()).groups.some(group => group.id === item.groupId && group.categoryId === selectedCategory)) return false; }
-        else return false;
+    if (needle) {
+      // Search the whole displayed version, using the first stored group for a duplicate ID.
+      const groupNames = new Map();
+      for (const group of version?.groups || []) {
+        if (!groupNames.has(group.id)) groupNames.set(group.id, group.name || group.nameVi || group.nameZh || '');
       }
-      const group = (visible()?.groups || []).find(value => value.id === item.groupId);
-      return !needle || norm(`${item.assetCode} ${item.pieceMark} ${displayName(item)} ${item.nameZh} ${item.nameVi} ${item.groupId} ${group?.name || group?.nameVi || group?.nameZh || ''} ${item.spec} ${item.owner} ${item.category} ${item.subcategory}`).includes(needle);
-    }).sort(naturalSort);
+      return rows.filter(item => norm(`${item.assetCode} ${item.pieceMark} ${displayName(item)} ${item.nameZh} ${item.nameVi} ${item.groupId} ${groupNames.get(item.groupId) || ''} ${item.spec} ${item.owner} ${item.category} ${item.subcategory}`).includes(needle)).sort(naturalSort);
+    }
+    if (selectedGroup) return rows.filter(item => item.groupId === selectedGroup).sort(naturalSort);
+    if (!selectedSubcategory && !selectedCategory) return [];
+
+    // Legacy rows can inherit their parent from any matching normalized group.
+    const parentKey = selectedSubcategory ? 'subcategoryId' : 'categoryId';
+    const parentId = selectedSubcategory || selectedCategory;
+    const scopedGroups = new Set();
+    for (const group of (tree || structure(version)).groups) {
+      if (group[parentKey] === parentId) scopedGroups.add(group.id);
+    }
+    return rows.filter(item => item[parentKey] === parentId || scopedGroups.has(item.groupId)).sort(naturalSort);
   }
 
-  function equipmentListHTML(rows, version) {
-    const filtered = matchingRows(rows);
+  function equipmentListHTML(version, tree) {
+    const filtered = matchingRows(version, tree);
     const pages = Math.max(1, Math.ceil(filtered.length / 20));
     equipmentPage = Math.min(equipmentPage, pages);
     const shown = filtered.slice((equipmentPage - 1) * 20, equipmentPage * 20);
@@ -1263,7 +1274,7 @@
   function renderEquipmentResults() {
     const target = host?.querySelector('#routine-list-card');
     if (!target) return;
-    target.outerHTML = equipmentListHTML(visible()?.equipment || [], visible());
+    target.outerHTML = equipmentListHTML(visible());
     bindList();
     sharedClient?.gatePermissions?.();
   }
@@ -2009,8 +2020,10 @@
 
   function selectEquipmentInList(item) {
     const id = item.id;
+    const version = visible();
+    const tree = structure(version);
     if (search) {
-      const matchesSearch = matchingRows(visible()?.equipment || []).some(e => e.id === id);
+      const matchesSearch = matchingRows(version, tree).some(e => e.id === id);
       if (!matchesSearch) {
         search = '';
         const searchInput = host.querySelector('#routine-search');
@@ -2018,7 +2031,7 @@
       }
     }
 
-    const group = structure(visible()).groups.find(value => value.id === item.groupId);
+    const group = tree.groups.find(value => value.id === item.groupId);
     if (group) {
       selectedCategory = group.categoryId || '';
       selectedSubcategory = group.subcategoryId || '';
@@ -2026,7 +2039,7 @@
     }
 
     selectedEquipmentId = id;
-    const index = matchingRows(visible()?.equipment || []).findIndex(row => row.id === id);
+    const index = matchingRows(version, tree).findIndex(row => row.id === id);
     if (index >= 0) equipmentPage = Math.floor(index / 20) + 1;
   }
 
@@ -3680,10 +3693,10 @@
       </div>
 
       <!-- 5. 分類層級 -->
-      ${hierarchyHTML(data, rows)}
+      ${hierarchyHTML(tree, rows)}
 
       <!-- 6. 檢具清單 -->
-      ${equipmentListHTML(rows, data)}
+      ${equipmentListHTML(data, tree)}
 
       <!-- 彈窗與抽屜 -->
       ${form(editingItem)}
