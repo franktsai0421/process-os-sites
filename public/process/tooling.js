@@ -72,6 +72,8 @@
 
  let control=null,client=null,actor='',host=null,reviewHost=null,selected='',checks=null,error='',busy=false,dialog=null,iqc=null,page=0;
  const caseVersionNumbers=new Map();
+ // Owned full server reads only. Local form snapshots and POST receipts never establish a comparison basis.
+ const saveReadBasis=new WeakMap();
  const moldEnabled=()=>window.ProcessSync?.features?.moldInspection===true&&window.hasPermission?.('tooling.view')===true;
  const moldLiveDisplay=()=>['draft','pending','pending-test'].includes(version()?.status)||version()?.id===active()?.id;
  let pieceSummary=null,summaryFlight=null,summaryState='loading',masterRevision;
@@ -161,9 +163,16 @@
      // A missing receipt leaves the write locked. The authoritative case can still be viewed.
      if(!reviewHost?.isConnected)error='UNKNOWN_OPERATION_CHECK_REQUIRED';
     }
-    assertOwned();response=recovered?.control?recovered:undefined;if(recovered?.recoveryKind==='begin-v1')selected='';if(recovered&&pendingLocalSave&&!c.hasUnknown()){localBase=null;localSnapshot=null;localGeneration=null;pendingLocalSave=false;clearPhotoFiles(true);}}const result=response||await c.read();assertOwned();control=result.control;if(beginRecovery?.acknowledged===true&&confirmedBegin(result)){sessionStorage.removeItem('tooling-begin-recovery:'+actor);beginRecovery=null;selected='';error='';}if(beginRecovery)error=beginUnconfirmed();if(!control.versions.some(v=>v.id===selected))selected=open()?.id||active()?.id||'';
+    assertOwned();response=recovered?.control?recovered:undefined;if(recovered?.recoveryKind==='begin-v1')selected='';if(recovered&&pendingLocalSave&&!c.hasUnknown()){localBase=null;localSnapshot=null;localGeneration=null;pendingLocalSave=false;clearPhotoFiles(true);}}
+  const settledBegin=response?.operationKind==='begin-v1'&&response.recoveryKind==='begin-v1'&&response.receipt?.operationId;
+  if(response&&!settledBegin)response=response.receipt?.operationId&&c.verifiedReadback?.(response,response.receipt.operationId);
+  const result=response||await c.read(undefined,{requireAcceptedAccess:true,isCurrent:current});
+  assertOwned();control=result.control;
+  if(result.permissions?.view===true&&Number.isSafeInteger(result.revision)&&result.revision>=0)
+   saveReadBasis.set(control,{client:c,identity:window.ProcessSync.identity,identityEpoch:window.ProcessSync.identityGeneration?.(),revision:result.revision});
+  if(beginRecovery?.acknowledged===true&&confirmedBegin(result)){sessionStorage.removeItem('tooling-begin-recovery:'+actor);beginRecovery=null;selected='';error='';}if(beginRecovery)error=beginUnconfirmed();if(!control.versions.some(v=>v.id===selected))selected=open()?.id||active()?.id||'';
   for(const v of control.versions)caseVersionNumbers.set(v.id,v.number);
-  if((control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id))){let cursor='';try{do{const {response:r,body:metadata}=await boundedToolingRead('/api/tooling/workflow?uiHistory=1'+(cursor?'&versionBefore='+encodeURIComponent(cursor):''),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);assertOwned();for(const v of metadata.versions.rows)caseVersionNumbers.set(v.id,v.number);cursor=metadata.versions.next||'';}while(cursor&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id)));}catch{assertOwned();error=t('Không tải được số phiên bản lịch sử; tải lại để thử lại','歷史版本編號載入失敗；重新載入重試');}}
+  if(reviewHost?.isConnected&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id))){let cursor='';try{do{const {response:r,body:metadata}=await boundedToolingRead('/api/tooling/workflow?uiHistory=1'+(cursor?'&versionBefore='+encodeURIComponent(cursor):''),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);assertOwned();for(const v of metadata.versions.rows)caseVersionNumbers.set(v.id,v.number);cursor=metadata.versions.next||'';}while(cursor&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id)));}catch{assertOwned();error=t('Không tải được số phiên bản lịch sử; tải lại để thử lại','歷史版本編號載入失敗；重新載入重試');}}
   if(!beginRecovery)scheduleChecks(result);
   masterRevision=result.revision;if(moldEnabled()&&moldLiveDisplay())updatePieceSummary(masterRevision);
  }
@@ -199,6 +208,11 @@
   const c=transport(),epoch=viewEpoch,result=await c.begin();if(c!==client||epoch!==viewEpoch||actor!==window.ProcessSync?.identity?.id)throw Error('DELIVERY_SUPERSEDED');selected='';return result;
  }
  async function enterExistingDraft(){const c=transport(),marker=beginRecovery,epoch=viewEpoch,delivery=window.ProcessSync?.captureDelivery?.();if(!marker)throw Error(beginUnconfirmed());const result=await c.read();if(marker!==beginRecovery||c!==client||epoch!==viewEpoch||delivery&&!window.ProcessSync.isCurrentDelivery(delivery))throw Error('DELIVERY_SUPERSEDED');if(!confirmedBegin(result))throw Error(beginUnconfirmed());sessionStorage.removeItem('tooling-begin-recovery:'+actor);beginRecovery=null;selected='';return result;}
+ function firstRowsById(rows){
+  const byId=new Map();
+  for(const row of rows)if(!byId.has(row.id))byId.set(row.id,row);
+  return byId;
+ }
  // This candidate is document-local. Its guards always refer to the original
  // server basis, never a later poll or a previous local form confirmation.
  function localChanges(){
@@ -206,21 +220,43 @@
   if(!localSnapshot)return {patches,guards};
   for(const key of ['categories','custodians','suppliers','manufacturers','tools','transfers']){
    const before=localBase[key],after=localSnapshot[key];
-   for(const row of after){const old=before.find(r=>r.id===row.id);
+   if(before===after)continue;
+   const originals=firstRowsById(before),remaining=new Set();
+   for(const row of after){
+    remaining.add(row.id);
+    const old=originals.get(row.id);
+    if(old===row)continue;
     if(!old){const value=clone(row);for(const field of ['code','source','iqcSource','createdAt','createdBy','createdById','updatedAt','updatedBy','updatedById','quantityAtTransfer'])delete value[field];patches.push({op:'insert',path:[key],value});}
     else for(const field of Object.keys(row)){if(['id','code','source','iqcSource','createdAt','createdBy','createdById','updatedAt','updatedBy','updatedById'].includes(field)||same(old[field],row[field]))continue;const path=[key,{id:row.id},field];patches.push({op:'set',path,value:row[field]});guards.push({path,value:old[field]});}
    }
-   for(const old of before)if(!after.some(row=>row.id===old.id)){const path=[key,{id:old.id}];patches.push({op:'remove',path});guards.push({path,value:old});}
+   for(const old of before)if(!remaining.has(old.id)){const path=[key,{id:old.id}];patches.push({op:'remove',path});guards.push({path,value:old});}
   }
   return {patches,guards};
  }
  function stageChanges({patches,guards=[]}){
   if(busy)throw Error('OPERATION_IN_PROGRESS');if(!editing())throw Error('FORBIDDEN');
   if(localSnapshot&&localGeneration!==flow().generation)throw Error('STALE_GENERATION');
-  const basis=content(),next=clone(basis);
+  const basis=content();
   for(const guard of guards){const [key,entity,field]=guard.path,row=basis[key].find(r=>r.id===entity.id);if(!same(field?row?.[field]:row,guard.value))throw Error('DEPENDENCY_CHANGED_RECONFIRM');}
-  for(const p of patches){const [key,entity,field]=p.path,rows=next[key];if(p.op==='insert'){if(rows.some(r=>r.id===p.value.id))throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');rows.push(clone(p.value));}else{const i=rows.findIndex(r=>r.id===entity.id);if(i<0)throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');if(p.op==='remove')rows.splice(i,1);else rows[i][field]=clone(p.value);}}
-  if(!localBase){localBase=clone(basis);localGeneration=flow().generation;}localSnapshot=next;
+  // Keep the original guards independent of server refreshes. Only the touched
+  // arrays and rows belong to this apply; publish them after the entire batch succeeds.
+  const original=localBase||clone(basis),source=localSnapshot||original,next={...source};
+  for(const p of patches){
+   const [key,entity,field]=p.path;
+   if(next[key]===source[key])next[key]=source[key].slice();
+   const rows=next[key];
+   if(p.op==='insert'){
+    if(rows.some(row=>row.id===p.value.id))throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');
+    rows.push(clone(p.value));
+   }else{
+    const index=rows.findIndex(row=>row.id===entity.id);
+    if(index<0)throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');
+    if(p.op==='remove')rows.splice(index,1);
+    else rows[index]={...rows[index],[field]:clone(p.value)};
+   }
+  }
+  if(!localBase){localBase=original;localGeneration=flow().generation;}
+  localSnapshot=next;
   if(!localChanges().patches.length){localBase=null;localSnapshot=null;localGeneration=null;}
  }
  async function command(action,details={}){assertCurrentDisplay();if(beginRecovery)throw Error(beginUnconfirmed());if(action==='apply'){stageChanges(details);return;}return transport().command(flow().generation,action,details);}
@@ -270,7 +306,18 @@
  async function prepareLocalSave(){
   const c=client,owner=actor,identity=window.ProcessSync?.identity,identityEpoch=window.ProcessSync?.identityGeneration?.(),epoch=viewEpoch,selectedId=selected,basis=localBase,snapshot=localSnapshot,generation=localGeneration||flow()?.generation,delivery=window.ProcessSync?.captureDelivery?.();
   const owns=()=>c===client&&owner===actor&&owner===window.ProcessSync?.identity?.id&&epoch===viewEpoch&&selectedId===selected&&basis===localBase&&snapshot===localSnapshot&&!window.ProcessSync?.requiresReload&&(typeof identityEpoch==='number'?identityEpoch===window.ProcessSync?.identityGeneration?.():identity===window.ProcessSync?.identity)&&(!delivery||window.ProcessSync.isCurrentDelivery?.(delivery)!==false);
-  const original=localChanges();let fresh=await c.read(undefined,{requireAcceptedAccess:true}),f=fresh.control?.workflow;
+  const original=localChanges(),serverControl=control,pin=saveReadBasis.get(serverControl);
+  const readOptions={requireAcceptedAccess:true,isCurrent:owns};
+  const canCompare=pin&&pin.client===c&&pin.identity===identity&&pin.identityEpoch===identityEpoch;
+  let fresh=await c.read(canCompare?'state:'+pin.revision:undefined,readOptions);
+  if(!owns())throw Error('DELIVERY_SUPERSEDED');
+  if(fresh.unchanged===true&&!fresh.control){
+   if(fresh.permissions?.view!==true||fresh.permissions?.edit!==true||fresh.permissions?.save!==true)throw Error('PENDING_OR_PERMISSION_LOCKED');
+   // The endpoint reauthorizes before answering an exact global revision. Drift returns the full model.
+   if(canCompare&&fresh.revision===pin.revision&&control===serverControl)fresh={...fresh,control:serverControl};
+   else fresh=await c.read(undefined,readOptions);
+  }
+  let f=fresh.control?.workflow;
   const check=()=>{if(!owns())throw Error('DELIVERY_SUPERSEDED');if(f?.generation!==generation||flow()?.generation!==generation)throw Error('STALE_GENERATION');if(fresh.permissions?.view!==true||fresh.permissions?.edit!==true||fresh.permissions?.save!==true||f.pendingId||!fresh.control.versions.some(v=>v.status==='draft'))throw Error('PENDING_OR_PERMISSION_LOCKED');};
   for(;;){check();
   const value=path=>{let v=f.working;for(const part of path)v=typeof part==='string'?v?.[part]:Array.isArray(v)?v.find(row=>row.id===part.id):undefined;return v;};
@@ -311,7 +358,24 @@
   if(flow()?.generation!==generation||flow()?.revision!==snapshot.expectedRevision||flow()?.saved?.id!==snapshot.savedId)throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
   return c.command(generation,'submit',{...snapshot,reason});
  }
- function currentLocation(s,id){const effective=new Map(),roots=new Map();for(let i=0,n=s.transfers.length;i<n;i++){if(!(i in s.transfers))continue;const tr=s.transfers[i];if(tr.toolId!==id)continue;const key=tr.correctionOf?roots.get(tr.correctionOf):tr.id;if(!key)continue;roots.set(tr.id,key);effective.set(key,tr);}let location=s.tools.find(r=>r.id===id)?.location;for(const tr of effective.values())if(tr.to.holderId&&(tr.to.kind==='internal'?s.custodians:s.suppliers).some(h=>h.id===tr.to.holderId))location=tr.to;return location;}
+ function currentLocation(s,id,transfers=s.transfers,tool=s.tools.find(r=>r.id===id)){
+  const effective=new Map(),roots=new Map();
+  for(let i=0;i<transfers.length;i++){
+   if(!(i in transfers))continue;
+   const tr=transfers[i];
+   if(tr.toolId!==id)continue;
+   const key=tr.correctionOf?roots.get(tr.correctionOf):tr.id;
+   if(!key)continue;
+   roots.set(tr.id,key);
+   effective.set(key,tr);
+  }
+  let location=tool?.location;
+  for(const tr of effective.values()){
+   const holders=tr.to.kind==='internal'?s.custodians:s.suppliers;
+   if(tr.to.holderId&&holders.some(h=>h.id===tr.to.holderId))location=tr.to;
+  }
+  return location;
+ }
  function locationName(s,l){return !l?'—':`${l.kind==='internal'?t('Nội bộ','內部'):t('Bên ngoài','外部')} · ${(l.kind==='internal'?s.custodians:s.suppliers).find(r=>r.id===l.holderId)?.nameVi||t('Chưa chọn','未選擇')}`;}
  const issueText=i=>{const labels={nameVi:['Tên tiếng Việt','越文名稱'],nameZh:['Tên tiếng Hoa','中文翻譯'],categoryId:['Loại dụng cụ','器具類別'],assetCode:['Mã tài sản','資產編號'],specification:['Quy cách','規格'],unit:['Đơn vị','單位'],manufacturerId:['Nhà chế tạo','製造商']},label=labels[i.path?.at(-1)];if(label&&String(i.message).startsWith('Cần bổ sung / 待補:'))return t('Cần bổ sung: '+label[0],label[1]+'待補');const parts=String(i.message).split(' / ');return t(parts[0],parts.at(-1));};
  function issueHTML(list,source){if(!list)return`<p class="vd-unchecked">${h(checksStatus==='failed'?t('Không kiểm tra được; tải lại để thử lại','檢查失敗；重新整理重試'):t('Chưa kiểm tra; đang tải kiểm tra bổ sung','尚未檢查；待補檢查載入中'))}</p>`;return`<details data-vd-source="${source}" class="${list.length?'has-issues':''}"><summary data-vd-source="true">${h(source==='snapshot'?t('Bản chụp đã lưu','已儲存快照'):t('Nội dung trên máy chủ','伺服器工作內容'))} · ${list.length}</summary><ul>${list.slice(0,24).map(i=>`<li><div>${h(content()[i.path[0]]?.find(r=>r.id===i.path[1]?.id)?.code||'')} · ${h(issueText(i))}</div>${i.path[0]==='tools'?button(`data-issue-tool="${h(i.path[1].id)}"`,t('Bổ sung / xem','補填／查看')):names[i.path[0]]?button(`data-issue-catalog="${h(i.path[0])}" data-id="${h(i.path[1].id)}"`,t('Bổ sung / xem','補填／查看')):''}</li>`).join('')}</ul>${list.length>24?`<p>${h(t('Hiển thị 24 mục đầu; chọn từng dụng cụ để bổ sung.','顯示前 24 項；可逐筆進入器具補充。'))}</p>`:''}</details>`;}
@@ -347,11 +411,26 @@
   host.querySelector('#tooling-errors')?.remove();host.querySelector('#tooling-missing')?.remove();paintList();preserve();
  }
  const normalize=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
- function paintLegacyList(){const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),query=normalize(filters.search),rows=s.tools.filter(r=>(filters.archived||!r.archived)&&(!filters.category||r.categoryId===filters.category)&&(!filters.manufacturer||r.manufacturerId===filters.manufacturer)&&(!filters.supplier||currentLocation(s,r.id)?.holderId===filters.supplier)&&normalize(r.code+' '+r.nameVi+' '+r.nameZh+' '+r.assetCode).includes(query));page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
+ function filteredTools(s){
+  const query=normalize(filters.search);
+  // Each supplier match needs just this tool's transfers, in their original correction order.
+  const transfersByTool=new Map();
+  const toolsById=filters.supplier?firstRowsById(s.tools):null;
+  if(toolsById)s.transfers.forEach(tr=>{
+   if(!transfersByTool.has(tr.toolId))transfersByTool.set(tr.toolId,[]);
+   transfersByTool.get(tr.toolId).push(tr);
+  });
+  return s.tools.filter(r=>(filters.archived||!r.archived)&&
+   (!filters.category||r.categoryId===filters.category)&&
+   (!filters.manufacturer||r.manufacturerId===filters.manufacturer)&&
+   (!toolsById||currentLocation(s,r.id,transfersByTool.get(r.id)||[],toolsById.get(r.id))?.holderId===filters.supplier)&&
+   (!query||normalize(r.code+' '+r.nameVi+' '+r.nameZh+' '+r.assetCode).includes(query)));
+ }
+ function paintLegacyList(){const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),rows=filteredTools(s);page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
   area.innerHTML=`<div class="tooling-table"><table><thead><tr>${[t('Ảnh','照片'),t('Mã / tên dụng cụ','器具代碼／名稱'),t('Mã tài sản','資產編號'),t('Số lượng','數量'),t('Vị trí đã duyệt','核准位置'),t('Trạng thái','狀態'),t('Thao tác','操作')].map(x=>`<th>${h(x)}</th>`).join('')}</tr></thead><tbody>${rows.slice(page*20,page*20+20).map(r=>`<tr><td>${r.photos[0]?`<button type="button" class="button ghost" data-photo="${r.photos[0].id}"><img decoding="async" class="tooling-photo" loading="lazy" src="${h(photoUrl(r.photos[0]))}" alt="${h(r.code)}"></button>`:'—'}</td><td><strong>${h(r.code)}</strong><br>${h(r.nameVi)}<small>${h(r.nameZh)}</small></td><td>${h(r.assetCode||'—')}</td><td>${r.quantity} ${h(r.unit)}</td><td>${h(active()?.snapshot.tools.some(x=>x.id===r.id)?locationName(active().snapshot,currentLocation(active().snapshot,r.id)):t('Chưa có vị trí được duyệt','尚無核准位置'))}<small>${h(t('Bản đang xem: ','目前檢視：')+locationName(s,currentLocation(s,r.id)))}</small></td><td>${h(r.archived?t('Lưu trữ','封存'):r.enabled?t('Đang sử dụng','使用中'):t('Ngưng sử dụng','停用'))}</td><td><div class="tooling-row-actions">${button(`data-tool-view="${h(r.id)}"`,t('Xem','查看'))}${draftActionAllowed('edit')?button(`data-tool-edit="${h(r.id)}"`,t('Sửa','修改'),!!client?.hasUnknown()):''}${editing()&&client.permission('delete')?button(`data-tool-delete="${h(r.id)}"`,t('Xóa','刪除'),false,'ghost tooling-danger'):''}</div></td></tr>`).join('')}</tbody></table></div><div class="tooling-pager">${button('tooling-prev',t('Trang trước','上一頁'),page===0)}<span>${page+1} / ${Math.max(1,Math.ceil(rows.length/20))} · ${rows.length}</span>${button('tooling-next',t('Trang sau','下一頁'),(page+1)*20>=rows.length)}</div>`;
   area.querySelector('#tooling-prev').onclick=guardWorking(area.querySelector('#tooling-prev'),()=>{page--;paintList();});area.querySelector('#tooling-next').onclick=guardWorking(area.querySelector('#tooling-next'),()=>{page++;paintList();});area.querySelectorAll('[data-tool-view]').forEach(b=>b.onclick=guardWorking(b,()=>editTool(b.dataset.toolView,true)));area.querySelectorAll('[data-tool-edit]').forEach(b=>b.onclick=guardWorking(b,()=>editTool(b.dataset.toolEdit)));area.querySelectorAll('[data-tool-delete]').forEach(b=>b.onclick=guardWorking(b,()=>remove('tools',b.dataset.toolDelete)));area.querySelectorAll('[data-photo]').forEach(b=>b.onclick=guardWorking(b,()=>showPhoto(photoUrl({id:b.dataset.photo}))));
  }
- function paintList(){if(!moldEnabled()||!moldLiveDisplay()){paintLegacyList();return;}const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),query=normalize(filters.search),rows=s.tools.filter(r=>(filters.archived||!r.archived)&&(!filters.category||r.categoryId===filters.category)&&(!filters.manufacturer||r.manufacturerId===filters.manufacturer)&&(!filters.supplier||currentLocation(s,r.id)?.holderId===filters.supplier)&&normalize(r.code+' '+r.nameVi+' '+r.nameZh+' '+r.assetCode).includes(query));page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
+ function paintList(){if(!moldEnabled()||!moldLiveDisplay()){paintLegacyList();return;}const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),rows=filteredTools(s);page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
   const approved=active()?.snapshot;
   const cell=(key,label,markup)=>`<td role="cell" data-col="${key}">${label?'<span class="tooling-mobile-label" aria-hidden="true">'+h(label)+'</span>':''}${markup}</td>`;
   const body=rows.slice(page*20,page*20+20).map(r=>{
@@ -480,7 +559,10 @@
     pieceTouched=true;paintPieces();
    }
   }));
-  if(moldEditor){paintPieces();if(approvedTool&&liveDisplay)void loadStatuses();}
+  if(moldEditor){
+   if(approvedTool&&liveDisplay)void loadStatuses();
+   else paintPieces();
+  }
   const collectPieces=()=>{
    if(!moldEditor||!pieceTouched&&before)return true;
    if(!moldEnabled()){d.querySelector('[data-editor-error]').textContent=toolingErrorText('TOOLING_MOLD_DISABLED');return false;}
@@ -528,14 +610,14 @@
  }
  async function showIqcDetail(id){const d=makeDialog(t('Nguồn IQC đã duyệt','正式 IQC 來源'),`<p data-status>${h(t('Đang tải…','載入中…'))}</p><div data-iqc-detail-body></div>${button('data-close',t('Trở lại dụng cụ','返回器具'))}`);d.querySelector('[data-close]').onclick=guardWorking(d.querySelector('[data-close]'),()=>d.close());try{const {response,body:result}=await boundedToolingRead('/api/tooling/iqc?partId='+encodeURIComponent(id),{cache:'no-store'});if(!response.ok)throw Error(result.error);if(!d.isConnected)return;d.querySelector('[data-status]').textContent=(result.sourceStatus==='removed'?t('Nguồn đã bị gỡ; nội dung lưu trữ','來源已移除；保留固定歷史'):result.sourceStatus==='disabled'?t('Đã ngưng sử dụng','已停用'):t('Dữ liệu đã duyệt','正式生效資料'))+' · '+result.versionId;window.IQCMasterUI.renderApprovedDetail(d.querySelector('[data-iqc-detail-body]'),result.snapshot,id,showPhoto);}catch(e){if(d.isConnected)d.querySelector('[data-status]').textContent=e.message;}}
  function reviewHTML(){return`<section class="tooling-page" data-i18n-skip="true"><h3>${h(title())}</h3><div data-tooling-review><p>${h(t('Đang tải hồ sơ…','正在載入案件…'))}</p></div></section>`;}
- async function showReview(id){if(!id)return;try{const {reviewCase:c}=await transport().reviewCase(id);await window.openSharedDraftHistory({client,caseId:c.id,editable:()=>false,onApplied:async()=>{}});}catch(e){error=e.message;paint();}}
+ async function showReview(id){if(!id)return;try{await window.openSharedDraftHistory({client:transport(),caseId:id,editable:()=>false,onApplied:async()=>{}});}catch(e){error=e.message;paint();}}
  function paintReview(){const area=reviewHost?.querySelector('#review-tooling [data-tooling-review]')||reviewHost?.querySelector('[data-tooling-review]');if(!area)return;const cases=flow()?.cases||[],pending=cases.filter(c=>c.status==='pending'),history=cases.filter(c=>c.status!=='pending').slice().reverse(),preserve=window.VersionDraftUI.preserveView(area);
   const card=c=>`<details class="vd-review-case" data-case-id="${h(c.id)}" ${c.status==='pending'?'open':''}><summary><strong>${h(title())} · V${h(caseVersionNumbers.get(c.id)||'—')} · ${h(c.status==='approved'?t('Đã duyệt','已核准'):window.VersionDraftUI.t(c.status))}</strong><small>${h(c.actor.name)} · ${h(window.VersionDraftUI.date(c.at))}</small></summary><p>${h(t('Lý do gửi: ','送審原因：')+c.reason)}</p>${c.result?`<p>${h(t('Đã xử lý: ','確認結果：')+(c.result.actor?.name||'')+' · '+window.VersionDraftUI.date(c.result.at))}</p>`:''}${c.result?.reason?`<p>${h(t('Ý kiến xác nhận: ','確認意見：')+c.result.reason)}</p>`:''}${button(`data-tooling-compare="${h(c.id)}"`,t('Xem nội dung / trước và sau','查看內容／前後差異'))}${c.contentIssues?.issues.length?`<p class="tooling-notice">${c.contentIssues.issues.length} ${h(t('mục cần bổ sung; không chặn duyệt','項待補；不阻擋核准'))}</p>`:''}${c.status==='pending'?`<div class="vd-actions">${button(`data-tooling-action="approve" data-case="${h(c.id)}"`,t('Duyệt','核准'),!client?.permission('approve'),'signal')}${button(`data-tooling-action="return" data-case="${h(c.id)}"`,t('Trả lại','發回'),!client?.permission('return'))}${button(`data-tooling-action="withdraw" data-case="${h(c.id)}"`,t('Rút hồ sơ','撤回'),!client?.permission('withdraw'))}</div>`:''}</details>`;
   area.innerHTML=pending.map(card).join('')||`<p>${h(t('Không có hồ sơ chờ duyệt','目前沒有待審案件'))}</p>`;area.insertAdjacentHTML('beforeend',`<details class="quality-review-history"><summary>${h(t('Lịch sử duyệt và nội dung','確認歷史與內容'))} · ${history.length}</summary>${history.map(card).join('')||`<p>${h(t('Chưa có lịch sử duyệt','尚無確認歷史'))}</p>`}</details>`);area.querySelectorAll('[data-tooling-compare]').forEach(b=>b.onclick=()=>showReview(b.dataset.toolingCompare));area.querySelectorAll('[data-tooling-action]').forEach(b=>b.onclick=()=>reviewAction(b.dataset.toolingAction,b.dataset.case));if(error||client?.hasUnknown()){
    const p=document.createElement('p');p.className=error?'tooling-error':'tooling-notice';
    p.textContent=toolingErrorText(error||'UNKNOWN_OPERATION_CHECK_REQUIRED');area.append(p);
   }preserve();}
- async function reviewAction(action,id){await run(async()=>{const c=flow().cases.find(c=>c.id===id);const confirmed=await window.VersionDraftUI.confirmReview({action:action==='return'?'reject':action,scope:scope(),selfReview:action!=='withdraw'&&c.actor.id===actor});if(confirmed)await command(action,{caseId:id,...confirmed});});}
+ async function reviewAction(action,id){await run(async()=>{const c=flow().cases.find(c=>c.id===id);const confirmed=await window.VersionDraftUI.confirmReview({action:action==='return'?'reject':action,scope:scope(),selfReview:action!=='withdraw'&&c.actor.id===actor});if(confirmed)return command(action,{caseId:id,...confirmed});});}
  // Pre-v1 Begin markers lack server operation IDs. Departure may retain the
  // exact marker, but it never converts a GET into a receipt or enables a retry.
  const legacyBeginPins=new WeakMap();
