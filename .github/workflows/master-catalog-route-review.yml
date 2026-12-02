@@ -7,6 +7,15 @@ on:
       - 'lib/state-records.ts'
       - 'public/process/master-admin-ui.js'
       - 'public/process/master-data.js'
+      - 'public/process/master-review.js'
+      - 'public/process/version-workflow.js'
+      - 'public/process/process-authoring-v3.js'
+      - 'lib/destination-delivery.mjs'
+      - 'tests/version-review-entry.browser.mjs'
+      - 'tests/version-review-process.browser.mjs'
+      - 'tests/master-review-close-io.test.mjs'
+      - 'tests/version-review-list.test.mjs'
+      - 'scripts/process-review-source-contract.cjs'
       - 'tests/master-catalog-review.test.mjs'
       - 'tests/master-catalog-route-review.browser.mjs'
       - '.github/workflows/master-catalog-route-review.yml'
@@ -22,15 +31,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: node --test tests/master-catalog-review.test.mjs
+      - run: node --test tests/master-catalog-review.test.mjs tests/master-review-close-io.test.mjs tests/version-review-list.test.mjs tests/destination-delivery.test.mjs
+      - run: node scripts/test-unified-master-review.mjs
+      - run: node --test tests/process-review-recovery.test.mjs tests/authoring-review-status.test.mjs
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: node tests/master-catalog-route-review.browser.mjs
       - run: node tests/master-catalog-route-review.browser.mjs --stage-cycle
       - run: node tests/master-catalog-route-review.browser.mjs --feedback
+      - run: node tests/version-review-entry.browser.mjs
+      - run: node tests/version-review-process.browser.mjs

@@ -482,12 +482,14 @@ export async function prepareProcessMasterWrite(bucket:Bucket,row:{revision:numb
 
 // AB/C catalog review owns only this manifest entry when the saved target
 // retains every external reference identity and needs no PROCESS transition.
-// Keep full master history for resubmission and existing response projections.
-export async function prepareCatalogReview(bucket:Bucket,row:{revision:number;values:string}){
+// Submit/approval retain full master history. Withdraw/return retain the ordinary
+// writer's deferred history and hydrate the selected case for its decision.
+export async function prepareCatalogReview(bucket:Bucket,row:{revision:number;values:string},closingCaseId?:string){
  const original=await canonicalOverlayEnvelope(row.values);
  if(!original)return null;
  const key='masterDataControl',manifest=original.__processRecords;
- const selected=await decodeRecordValues(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],modelKey:key});
+ const selected=await decodeRecordValues(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],modelKey:key,
+   ...(closingCaseId?{deferHistory:true,caseId:closingCaseId}:{})});
  let consumed=false;
  return {state:{revision:row.revision,...selected},async encode(model:unknown){
    if(consumed||!object(model)||!object(model.active))throw Error('Invalid catalog review');
