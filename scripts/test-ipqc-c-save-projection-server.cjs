@@ -52,7 +52,7 @@ async function _unchanged(h, task) { const before = h.snapshot(); const result =
       confirmed: true, calibrationMethod: 'none', calibratedAt: '', expiresAt: '' })) }); await h.promote('routine-equipment');
     await upload(h, 'editor');
     await h.begin('ipqc-c');
-    await h.command('ipqc-c', 'apply', { moduleAction: 'create-error', input: { productCode: 'C100', stageCode: 'C-CUT', name: 'Synthetic error' } });
+    await h.command('ipqc-c', 'apply', { moduleAction: 'create-error', input: { productCode: 'C100', stageCode: 'C-CUT', code: 'FIXTURE-C-1', name: 'Synthetic error' } });
     const errorId = h.flow(await h.read('ipqc-c')).working.errors[0].id;
     await h.command('ipqc-c', 'apply', { moduleAction: 'create-item', input: { errorId, item: { standard: '10 mm', description: 'Keep original method',
       standardEnabled: true, equipmentId: 'source', equipmentGroupId: 'group', rule: { cadence: 'batch', batchKind: 'aql', aqlValue: '0.25' },

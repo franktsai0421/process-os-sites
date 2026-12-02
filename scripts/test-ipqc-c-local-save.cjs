@@ -12,7 +12,7 @@ const master={active:{C:{products:[{code:'C100',stages:['C-CUT']}],lines:[{stage
  const send=(command,who='editor',status=200)=>h.call('ipqc-c/workflow','POST',{command},who,status,'?caseMetadata=1');
  const malformed=[null,{},[null],[3],[{moduleAction:3}],[{input:null}],[{input:{item:[]}}],[{patches:[null]}],[{patches:[{op:'set',path:3,value:''}]}],[{guards:[null]}],[{guards:[{path:{},value:''}]}],[{guards:[{path:[null],value:''}]}]];
  for(const changes of malformed){const beforeInvalid=h.snapshot();const rejected=await send(await build(changes),'editor',422);assert.equal(rejected.error,'INVALID_LOCAL_SAVE');assert.match(rejected.requestId,/^[a-f0-9-]{36}$/i);assert.deepEqual(h.snapshot(),beforeInvalid,'malformed batch never writes DB/R2');}
- const create=[{moduleAction:'create-error',localId:'local-error-000001',input:{productCode:'C100',stageCode:'C-CUT',name:'尺寸',note:''}},{moduleAction:'create-item',localId:'local-item-000001',input:{errorId:'local-error-000001',item:{standard:'10',description:'Measure carefully',cpkEnabled:true,rule:{cadence:'batch',batchKind:'fixed_count',fixedCount:'3'}}}}];
+ const create=[{moduleAction:'create-error',localId:'local-error-000001',input:{productCode:'C100',stageCode:'C-CUT',code:'FIXTURE-C-1',name:'尺寸',note:''}},{moduleAction:'create-item',localId:'local-item-000001',input:{errorId:'local-error-000001',item:{standard:'10',description:'Measure carefully',cpkEnabled:true,rule:{cadence:'batch',batchKind:'fixed_count',fixedCount:'3'}}}}];
  const command=await build(create),before=h.snapshot();const saved=await send(command);let flow=h.flow(saved);
  assert.equal(saved.revision,before.row.revision+1,'one CAS for creation + save');
  assert.equal(flow.working.items[0].errorId,flow.working.errors[0].id);assert.deepEqual(flow.working,flow.saved.content);assert.equal(flow.working.items[0].cpkEnabled,true);
@@ -21,7 +21,7 @@ const master={active:{C:{products:[{code:'C100',stages:['C-CUT']}],lines:[{stage
  const edit=(field,value,old=item[field])=>({patches:[{op:'set',path:['items',{id:item.id},field],value}],guards:[{path:['items',{id:item.id},field],value:old}]});
  const a=await build([edit('note','A')]),b=await build([edit('description','B')],'edit-only');const savedA=h.flow(await send(a)).saved;flow=h.flow(await send(b,'edit-only'));assert.equal(savedA.actor.id,'preview-editor');assert.equal(flow.saved.actor.id,'preview-edit-only');assert.equal(savedA.content.items[0].description,item.description,'prior saved snapshot stays immutable');assert.equal(flow.saved.content.items[0].note,'A');assert.equal(flow.saved.content.items[0].description,'B');
  const clash=await build([edit('note','C')]),prior=h.snapshot();await send(clash,'editor',409);assert.deepEqual(h.snapshot(),prior,'conflicting batch leaves DB and R2 untouched');
- const mixed=await build([{...create[0],localId:'local-error-000002'},edit('note','bad')]);await send(mixed,'editor',409);assert.deepEqual(h.snapshot(),prior,'later failure rolls back allocation and all edits');
+ const mixed=await build([{...create[0],localId:'local-error-000002',input:{...create[0].input,code:'FIXTURE-C-2'}},edit('note','bad')]);await send(mixed,'editor',409);assert.deepEqual(h.snapshot(),prior,'later failure rolls back allocation and all edits');
  const editOnly=await build([edit('note','edit-only','A')],'edit-only');flow=h.flow(await send(editOnly,'edit-only'));assert.equal(flow.saved.content.items[0].note,'edit-only');
  await h.command('ipqc-c','submit',{savedId:flow.saved.id},'edit-only',403);
  await send(await build([],'save-only'),'save-only',403);await send(await build(create,'edit-only'),'edit-only',403);
@@ -30,10 +30,12 @@ const master={active:{C:{products:[{code:'C100',stages:['C-CUT']}],lines:[{stage
  const badEquipment=await build([edit('equipmentId','missing','')]);await send(badEquipment,'editor',422);
  // Real API: allocating a local item must not invalidate a later full child-set guard.
  for(const order of ['create-first','delete-first','peer-change','local-field-tamper','optional-field-tamper']){
-  flow=h.flow(await send(await build([{...create[0],localId:'local-other-'+order}])));
+  flow=h.flow(await send(await build([{...create[0],localId:'local-other-'+order,input:{...create[0].input,code:'FIXTURE-C-'+order}}])));
   const other=flow.working.errors.at(-1),parent=flow.working.errors[0],baseItems=structuredClone(flow.working.items);
   const localId='local-newitem-'+order,template={...baseItems[0],id:localId,code:'尚未存取',errorId:parent.id,notApplicableReason:order==='delete-first'?'Retained creation note':''};
-  const addition={moduleAction:'create-item',localId,input:{errorId:parent.id,item:template}};
+  // Exercise allocation: the provisional display code belongs only to the local child-set guard.
+  const itemInput={...template};delete itemInput.code;
+  const addition={moduleAction:'create-item',localId,input:{errorId:parent.id,item:itemInput}};
   const removal={moduleAction:'delete-error',input:{id:other.id,cascade:true},guards:[{path:['errors',{id:other.id}],value:structuredClone(other)},{path:['items'],value:order==='delete-first'?baseItems:[...baseItems,structuredClone(template)]}]};
   const batch=await build(order==='delete-first'?[removal,addition]:[addition,removal]);
   if(order==='local-field-tamper')removal.guards[1].value.at(-1).standard='Changed guarded user field';

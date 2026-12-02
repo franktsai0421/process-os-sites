@@ -526,6 +526,35 @@
     if (!routes.includes(stageCode)) stageCode = routes.find(code => data?.errors.some(e => !e.deleted && e.productCode === productCode && e.stageCode === code)) || routes[0] || '';
     if (!errorsFor().some(e => e.id === errorId)) errorId = errorsFor()[0]?.id || '';
   }
+  // The entry response uses the established workflow wire format. Only these C
+  // snapshot slots carry live references. Every form still gets an independent copy.
+  function expandEntry(body) {
+    if(body.wireVersion===undefined)return body;
+    const {wireVersion,liveContent,...entry}=body;
+    if(wireVersion!==1)throw Error('INVALID_WORKFLOW_RESPONSE');
+    const {control}=entry,flow=control.workflow;
+    const resolve=(value,field)=>{
+      if(!value||typeof value!=='object'||!Object.hasOwn(value,'__liveContent'))return value;
+      const ref=value.__liveContent;
+      if(typeof ref!=='string'||Object.keys(value).length!==1)throw Error('INVALID_WORKFLOW_RESPONSE');
+      const [key,member,...extra]=ref.split('#');
+      if(member!==field||extra.length||!liveContent||!Object.hasOwn(liveContent,key))throw Error('INVALID_WORKFLOW_RESPONSE');
+      const snapshot=liveContent[key];
+      if(!Array.isArray(snapshot?.errors)||!Array.isArray(snapshot?.items)||field&&!Object.hasOwn(snapshot,field))throw Error('INVALID_WORKFLOW_RESPONSE');
+      return copy(field?snapshot[field]:snapshot);
+    };
+    for(const version of control.versions){
+      version.snapshot=resolve(version.snapshot);
+      // Older versions may also mirror these fields at the version level.
+      for(const field of ['equipment','groups','categories','subcategories','issues']){
+        if(Object.hasOwn(version,field))version[field]=resolve(version[field],field);
+      }
+    }
+    flow.working=resolve(flow.working);
+    flow.active.content=resolve(flow.active.content);
+    if(flow.saved)flow.saved.content=resolve(flow.saved.content);
+    return entry;
+  }
   async function read(preserve = false, isCurrent=()=>true, parallelAccess=false,allowSaveNotice=false) {
     if(saveInputNoticePending()&&!allowSaveNotice)throw Error('IPQCC_SAVE_INPUT_RECHECK_REQUIRED');
     const sequence=++readSequence,mount=mountSequence,priorControl=control,priorRevision=revision,requestActor=identity(),requestActorId=requestActor?.id,requestEpoch=window.ProcessSync?.identityGeneration?.(),
@@ -536,11 +565,11 @@
     let body;
     try {
     const loadData=async()=>{
-      const response=await fetch(API+'?caseMetadata=1',{cache:'no-store',headers:headers()});
+      const response=await fetch(API+'?caseMetadata=1',{cache:'no-store',headers:{...headers(),'X-IPQC-C-Entry-Wire':'1'}});
       const value=await response.json().catch(()=>({}));
       if(!owns())throw Error('IPQCC_READ_SUPERSEDED');
       if(!response.ok||!value.control||!Number.isInteger(value.revision))throw Object.assign(Error(value.error||t('Không tải được IPQC-C','IPQC-C 載入失敗')),{status:response.status});
-      return value;
+      return expandEntry(value);
     };
     if(parallelAccess){
       const settled=await Promise.allSettled([loadData().catch(error=>{quarantineDenied(error);throw error;}),Promise.resolve().then(()=>sharedTransport().permissions({isCurrent:owns})).catch(error=>{quarantineDenied(error);throw error;})]);
@@ -633,20 +662,28 @@
       for(const rows of remaining.values())result.push(...rows);
       return result;
     };
+    // A child edit also matters when a peer deleted its parent. Determine that
+    // intent once, retaining the comparison's first matching base item.
+    const firstBaseItems=new Map(),changedChildParents=new Set();
+    for(const item of base.items)if(!firstBaseItems.has(item.id))firstBaseItems.set(item.id,item);
+    for(const item of local.items){
+      if(!changedChildParents.has(item.errorId)&&!equal(item,firstBaseItems.get(item.id)))changedChildParents.add(item.errorId);
+    }
     const deletedParents=new Set(),revivedParents=new Set();
     for(const kind of ['errors','items']){
       const originals=new Map(base[kind].map(row=>[row.id,row]));
       for(const mine of local[kind]){
         if(kind==='items'&&deletedParents.has(mine.errorId))continue;
-        const before=originals.get(mine.id),theirs=live[kind].find(row=>row.id===mine.id);
+        const before=originals.get(mine.id);
         if(!before){
           if(mine.deleted)continue;
           if(!mine.id.startsWith('local-'))throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');
           const input=kind==='errors'?{code:mine.code,productCode:mine.productCode,stageCode:mine.stageCode,name:mine.name,note:mine.note,reason:mine.reason}:{errorId:mine.errorId,item:Object.fromEntries(fields.items.filter(key=>mine[key]!==undefined).map(key=>[key,clone(mine[key])]))};
           changes.push({moduleAction:kind==='errors'?'create-error':'create-item',localId:mine.id,input});live[kind].push(clone(mine));continue;
         }
-        const childIntent=kind==='errors'&&local.items.some(row=>row.errorId===mine.id&&!equal(row,base.items.find(old=>old.id===row.id)));
+        const childIntent=kind==='errors'&&changedChildParents.has(mine.id);
         if(equal(before,mine)&&!childIntent&&!(kind==='items'&&revivedParents.has(mine.errorId)))continue;
+        const theirs=live[kind].find(row=>row.id===mine.id);
         if(mine.deleted&&!before.deleted){
           if(kind==='errors')deletedParents.add(mine.id);
           if(!theirs||theirs.deleted)continue;
@@ -711,13 +748,25 @@
       if(!current())throw Error('IPQCC_READ_SUPERSEDED');photoIds.set(id,photo.hash);
     }
     for(const item of local.items)for(const photo of item.mediaItems||[])if(photoIds.has(photo.id))photo.id=photoIds.get(photo.id);
+    // A conditional check can reuse only the complete snapshot already read in
+    // this Save attempt. Any global revision change returns the current body.
+    let previous=null;
     const readLatest=async()=>{
-      const latest=await sharedTransport().read();
+      const token=Number.isSafeInteger(previous?.revision)?'state:'+previous.revision:null;
+      const latest=await sharedTransport().read(token,{requireAcceptedAccess:true});
       if(!current())throw Error('IPQCC_READ_SUPERSEDED');
+      if(latest.permissions?.edit!==true||latest.permissions?.save!==true)throw Error('FORBIDDEN');
+      if(latest.unchanged===true){
+        if(!token||latest.revision!==previous.revision)throw Error('INVALID_WORKFLOW_RESPONSE');
+        return previous.workflow;
+      }
       const flow=latest.workflow;
       if(!flow||flow.generation!==generation)throw Error('STALE_GENERATION');
-      if(latest.permissions?.edit!==true||latest.permissions?.save!==true)throw Error('FORBIDDEN');
       if(flow.pendingId||flow.editable===false)throw Error('PENDING_LOCKED');
+      if(flow.scope!=='ipqc-c'||flow.editable!==true||!Number.isSafeInteger(flow.revision)||flow.revision<0||
+        !Number.isSafeInteger(latest.revision)||latest.revision<0||
+        !Array.isArray(flow.working?.errors)||!Array.isArray(flow.working?.items))throw Error('INVALID_WORKFLOW_RESPONSE');
+      previous=latest;
       return flow;
     };
     let flow=await readLatest();

@@ -1,0 +1,45 @@
+name: IPQC-C data backend review
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'app/api/ipqc-c/**'
+      - 'lib/ipqc-c*.ts'
+      - 'public/process/ipqc-c.js'
+      - 'scripts/test-ipqc-c*.cjs'
+      - 'tests/ipqc-c-*.test.*'
+      - '.github/workflows/ipqc-c-data-review.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ipqc-c-data-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Entry wire, master references, permissions and conflicts
+        run: >
+          node --test --test-concurrency=1
+          tests/ipqc-c-entry-wire.test.cjs tests/ipqc-c-approved-catalog.test.cjs
+          tests/ipqc-c-save-comparison-index.test.mjs tests/ipqc-c-operation-admission.test.cjs
+          tests/multiuser-ipqc-c-local-recovery-actual-stack.test.mjs tests/ipqc-c-case-comparison.test.mjs
+          tests/ipqc-c-equipment-display.test.mjs tests/ipqc-c-local-save-rejection.test.mjs
+      - name: Real handlers, persistence, approval and original receipts
+        run: |
+          node scripts/test-ipqc-c-operation-permissions.cjs
+          node scripts/test-ipqc-c-compare-save.cjs
+          node scripts/test-ipqc-c-local-save.cjs
+          node scripts/test-ipqc-c-save-projection-client.cjs
+          node scripts/test-ipqc-c-save-projection-server.cjs
