@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {setup,posts} from './fqc-unknown-browser-fixture.mjs';
 const collection=kind=>kind==='error'?'errors':'items';
-async function stage(s,kind,name,selector=`[data-edit-${kind}="${kind}"]`){const {page}=s;await page.locator(selector).click();const form=page.locator('.fqc-modal-form');await form.locator('[name=name]').fill(name);await form.locator('[type=submit]').click();await form.waitFor({state:'detached'});}
+async function stage(s,kind,name,selector=`[data-edit-${kind}="${kind}"]`){const {page}=s;await page.locator(selector).click();const form=page.locator('.fqc-modal-form');if(selector==='#fqc-add-error')await form.locator('[name=code]').fill('SYN-FQC-L2');await form.locator('[name=name]').fill(name);await form.locator('[type=submit]').click();await form.waitFor({state:'detached'});}
 async function lostSave(s,options){s.lose(options);await s.page.locator('#fqc-save').click();await s.page.waitForFunction(()=>window.sharedDraftAccountState().unknown&&!window.sharedDraftAccountState().queued);await s.page.locator('#fqc-check-result').waitFor();}
 async function open(s,kind,name){await s.page.locator(`[data-edit-${kind}="${kind}"]`).click();const form=s.page.locator('.fqc-modal-form');await form.locator('[name=name]').fill(name);return form;}
 async function query(s){await s.page.evaluate(()=>document.querySelector('#fqc-check-result').click());await s.page.waitForFunction(()=>!document.querySelector('#fqc-check-result')||!document.querySelector('#fqc-check-result').disabled);}
@@ -12,7 +12,7 @@ for(const width of [390,1280])for(const lang of ['zh','vi'])for(const kind of ['
  const s=await setup(width,lang),{f,page}=s;try{
   await stage(s,kind,'First committed');await lostSave(s);const committed=(await f.state()).workflow,before=posts(f).length;assert.equal(committed.saved.content[collection(kind)][0].name,'First committed');
   const form=await open(s,kind,'Second input retained');const departure=await page.evaluate(()=>window.FQCMasterUI.navigation.departure.inspect());assert.equal(departure.state,'unknown');assert.equal(departure.canSave,false);assert.equal(departure.canDiscard,false);
-  assert(await page.evaluate(async()=>{try{await window.FQCMasterUI.navigation.departure.discard();return false;}catch{return true;}}));await form.locator('[type=submit]').click();assert.equal(posts(f).length,before);assert.match(await form.locator('.fqc-modal-alert').innerText(),lang==='vi'?/chưa được xác nhận/:/尚未確認/);
+  assert(await page.evaluate(async()=>{try{await window.FQCMasterUI.navigation.departure.discard();return false;}catch{return true;}}));await form.locator('[type=submit]').click();assert.equal(posts(f).length,before);await form.locator('.fqc-modal-alert').filter({hasText:lang==='vi'?/chưa được xác nhận/:/尚未確認/}).waitFor();
   if(process.env.FQC_RECOVERY_SCREENSHOTS&&kind==='error'){fs.mkdirSync(process.env.FQC_RECOVERY_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.FQC_RECOVERY_SCREENSHOTS+`/unknown-${width}-${lang}.png`});}
   await page.locator('[data-fqc-check-result]').click();await s.settled();assert(await page.evaluate(()=>window.sharedDraftAccountState().unknown));assert.equal(posts(f).length,before);
   s.receiptsUp();await s.recover();assert.equal(await form.locator('[name=name]').inputValue(),'Second input retained');assert.equal(posts(f).length,before);await form.locator('[type=submit]').click();await form.waitFor({state:'detached'});assert.equal(posts(f).length,before,'completed form remains local');

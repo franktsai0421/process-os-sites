@@ -54,11 +54,11 @@ async function begin(f, label = 'begin') {
   return result.body.control.workflow;
 }
 function newError(seed) {
-  return {id: seed.ids.newError, code: 'CLIENT-PREVIEW-NOT-AUTHORITY', name: 'New synthetic lifecycle error', category: seed.ids.category, line: seed.ids.line, isDeleted: false};
+  return {id: seed.ids.newError, code: 'LIFE-FQC-L02', name: 'New synthetic lifecycle error', category: seed.ids.category, line: seed.ids.line, isDeleted: false};
 }
 function newItem(seed) {
   return {...structuredClone(seed.initialContent.items[0]), id: seed.ids.newItem, errorId: seed.ids.newError,
-    checkNo: 'CLIENT-PREVIEW-NOT-AUTHORITY', name: 'New synthetic lifecycle item', description: 'Inspect the second synthetic surface',
+    checkNo: undefined, name: 'New synthetic lifecycle item', description: 'Inspect the second synthetic surface',
     productCodes: [seed.ids.product2], productRefs: products(seed, [seed.ids.product2]), rule: structuredClone(batchRule)};
 }
 
@@ -90,7 +90,7 @@ for (let cycle = 1; cycle <= 5; cycle++) void test(`FQC routeVM lifecycle ${cycl
     await unchanged(f, () => f.send(f.apply(flow, 'errors', ids.error, 'name', errorRow(flow, ids.error).name, 'Reader denial', 'reader'), 'reader', {label: 'reader-denied-existing-form'}), 403, 'FORBIDDEN');
     await unchanged(f, () => f.send(f.insert(flow, 'errors', newError(seed), 'reader'), 'reader', {label: 'reader-denied-new-error'}), 403, 'FORBIDDEN');
     flow = (await ok(f, f.insert(flow, 'errors', newError(seed)), 'editor', {label: 'new-error-form-apply'})).control.workflow;
-    assert.equal(errorRow(flow, ids.newError).code, 'LIFE-FQC-L02', 'server, not client preview, allocates the error number');
+    assert.equal(errorRow(flow, ids.newError).code, 'LIFE-FQC-L02', 'the supplied manual error code survives Apply');
     const edited = {name: 'Edited lifecycle item ' + cycle, description: 'Inspect synthetic surface and measure 1 mm', tool: '01', equipmentId: ids.equipment,
       equipmentSnapshot: {id: 'client-cannot-author-equipment-snapshot'}, rule: structuredClone(batchRule), productCodes: [ids.product], productRefs: products(seed, [ids.product]), note: 'Synthetic scalar instruction and equipment edit'};
     flow = (await ok(f, f.setFields(flow, 'items', ids.item, edited), 'editor', {label: 'existing-item-form-apply'})).control.workflow;

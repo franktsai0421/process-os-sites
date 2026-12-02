@@ -4,13 +4,14 @@ import { manualUI, posted, inputs, dirty, deferred } from './fixtures/routine-fq
 
 for (const settings of [true, false]) void test('unstarted FQC uses the calendar workspace without writing; settings=' + settings, async () => {
   const f = manualUI();
+  f.remote.identity.role = 'admin';
   Object.assign(f.remote.control, { startDate: null, jobs: [], documents: [], cases: [] });
   f.remote.permissions.settings = settings;
   await f.win.RoutineFQCUI.mount(f.root);
   assert(f.root.querySelector('.rf-calendar-flow'));
   assert.match(f.root.innerHTML, /每項檢查，進度清楚/);
   assert.match(f.root.innerHTML, /FQC 排程尚未啟動/);
-  assert.equal(Boolean(f.button('settings')), settings);
+  assert.equal(!f.button('settings').disabled, settings);
   assert.equal(f.button('create-plan').disabled, true);
   f.document.documentElement.lang = 'vi';
   f.paint();
@@ -24,6 +25,7 @@ for (const settings of [true, false]) void test('unstarted FQC uses the calendar
 
 void test('explicit FQC first setup requests calendar v2 and normal generation', async () => {
   const f = manualUI();
+  f.remote.identity.role = 'admin';
   Object.assign(f.remote.control, { startDate: null, jobs: [], documents: [], cases: [] });
   f.remote.permissions.settings = true;
   await f.win.RoutineFQCUI.mount(f.root);
@@ -47,6 +49,7 @@ void test('explicit FQC first setup requests calendar v2 and normal generation',
 
 void test('FQC initial preview ignores superseded responses for earlier dates', async () => {
   const f = manualUI(), old = deferred(), latest = deferred();
+  f.remote.identity.role = 'admin';
   Object.assign(f.remote.control, {startDate:null,jobs:[],documents:[],cases:[]});
   f.remote.permissions.settings = true;
   await f.win.RoutineFQCUI.mount(f.root);
@@ -77,10 +80,10 @@ void test('FQC initial preview ignores superseded responses for earlier dates', 
   await first;
   assert.equal(confirm.disabled,true);
   assert.doesNotMatch(output.innerHTML||'',/Old date/);
-  latest.resolve(Response.json({jobs:[{source:{name:'New date'},calendar:{productCode:'SYN-P'},start:'2026-11-01',end:'2026-11-30'}],unresolved:[]}));
+  latest.resolve(Response.json({jobs:[{source:{name:'New date'},calendar:{productCode:''},start:'2026-11-01',end:'2026-11-30'}],unresolved:[]}));
   await second;
   assert.equal(confirm.disabled,false);
-  assert.match(output.innerHTML,/New date · SYN-P/);
+  assert.match(output.innerHTML,/New date<\/td><td>2026-11-01 — 2026-11-30/);
   assert.deepEqual(reads,[
     '/api/routine-fqc?preview=1&start=2026-11-19&calendar=2',
     '/api/routine-fqc?preview=1&start=2026-11-20&calendar=2',
@@ -119,12 +122,12 @@ void test('normal rendered Update button reads, generates and reads back without
 void test('normal mount and actual Vietnamese Update share explicit generation without idle requests', async () => {
   const f = manualUI();
   await f.win.RoutineFQCUI.mount(f.root);
-  assert.deepEqual(f.methods(), ['GET', 'GET', 'POST', 'GET']);
+  assert.deepEqual(f.methods(), ['GET', 'POST', 'GET']);
   assert.equal(f.button().disabled, false);
   f.document.documentElement.lang = 'vi'; f.paint();
   assert.equal(f.button().textContent, 'Cập nhật');
   await f.button().click();
-  assert.deepEqual(f.methods().slice(4), ['GET', 'POST', 'GET']);
+  assert.deepEqual(f.methods().slice(3), ['GET', 'POST', 'GET']);
 });
 
 for (const mode of ['history', 'review', 'other-module']) void test(mode + ' has no Update; ordinary refresh/preview remain GET-only', async () => {
@@ -258,10 +261,10 @@ for (const mode of ['lost', 'server500', 'other-action']) void test(mode + ' ret
   else f.setMode('lost');
   if (mode === 'other-action') await assert.rejects(f.api.postOwned(f.draft()));
   else await f.button().click();
-  const receipt = JSON.stringify([...f.store.map]), retry = JSON.stringify(f.api.s.retry);
+  const receipt = [...f.store.map], retry = JSON.stringify(f.api.s.retry);
   assert.equal(posted(f).length, 1);
   f.setMode('receipt404'); await f.button().click(); await f.api.act('retry');
-  assert.equal(posted(f).length, 1); assert.equal(JSON.stringify([...f.store.map]), receipt);
+  assert.equal(posted(f).length, 1); assert.deepEqual([...f.store.map], [...receipt, ['routine-fqc-receipt-collapsed-v1:' + receipt[0][0], 'missing']]);
   assert.equal(JSON.stringify(f.api.s.retry), retry); assert.equal(inputs(f), before);
 });
 
@@ -330,10 +333,23 @@ void test('lower global revision with equal aggregate is never adopted or used t
   assert.deepEqual(f.methods(), ['GET']); assert.equal(f.api.getData(), data);
 });
 
+void test('a lower-revision entry keeps the retained list hidden until a fresh retry', async () => {
+  const f = manualUI(), before = dirty(f);
+  f.remote.revision--;
+  await f.win.RoutineFQCUI.mount(f.root);
+  assert.equal(f.button('update-current'), null);
+  assert.equal(posted(f).length, 0);
+  assert.equal(inputs(f), before);
+  f.remote.revision++;
+  await f.button('retry-entry').click();
+  assert.equal(f.button('update-current').disabled, false);
+  assert.equal(inputs(f), before);
+});
+
 void test('first normal mount without cached data exposes working Update after generation', async () => {
   const f = manualUI(); f.api.setData(null);
   await f.win.RoutineFQCUI.mount(f.root);
-  assert.deepEqual(f.methods(), ['GET', 'GET', 'POST', 'GET']);
+  assert.deepEqual(f.methods(), ['GET', 'POST', 'GET']);
   assert.equal(f.button().disabled, false);
 });
 
@@ -349,7 +365,7 @@ void test('retired mount availability cannot generate under a replacement same-I
   let first = true;
   f.box.fetch = async (url, options) => {
     const response = await fetch(url, options);
-    if (first && url.includes('availability')) { first = false; entered.resolve(); await release.promise; }
+    if (first && url.includes('?entry=1')) { first = false; entered.resolve(); await release.promise; }
     return response;
   };
   const old = f.win.RoutineFQCUI.mount(f.root); await entered.promise;

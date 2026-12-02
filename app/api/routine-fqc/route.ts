@@ -8,6 +8,7 @@ import { env } from 'cloudflare:workers';
 import {workflowAccess} from '@/lib/versioned-shared-workflow';
 import {
   readState,
+  readSharedStateRow,
   identity,
   can,
   createRoutineEntryPermissionPhase,
@@ -95,11 +96,15 @@ export async function GET(request: Request) {
     // The normal page and its availability probe share authority and layout.
     // Only the full page consumes the approved FQC and master catalogs.
     const availability = query.size === 1 && query.get('availability') === '1';
+    const entry = new URL(request.url).pathname === '/api/routine-fqc' && query.size === 1 && query.get('entry') === '1';
+    const entryRow = entry ? await readSharedStateRow() : null;
+    if (entry && !entryRow) throw Error('Missing shared state');
     const entryKeys = [...authorityKeys, RF_KEY];
     const pendingOnly = query.size === 1 && query.get('pending-count') === '1';
     // Both consumers of this dependency use only the active, approved FQC
     // version. Keep its metadata and complete snapshot, including image refs.
     const entryCatalog = (key: string, raw: string) => {
+      if (key === 'masterDataControl') return routineFqcStartMaster(raw);
       if (key !== 'qualityMasterControl') return raw;
       const library = JSON.parse(raw)?.libraries?.fqc;
       if (!Array.isArray(library?.versions)) return raw;
@@ -109,7 +114,7 @@ export async function GET(request: Request) {
     };
     let projectedReset: ReturnType<typeof fqcResetProof> | undefined;
     const state = await readState({
-        ...(availability ? {keys: entryKeys, aggregateReadAhead: true}
+        ...(availability || entry ? {keys: entryKeys, aggregateReadAhead: true}
           : query.size === 0 ? {keys: [...entryKeys, 'qualityMasterControl', 'masterDataControl'], aggregateReadAhead: true, projectValue: entryCatalog} : {}),
         ...(pendingOnly ? {keys: entryKeys, aggregateReadAhead: true} : {}),
         ...(approved?{keys:[...authorityKeys,RF_KEY],modelKey:RF_KEY}:{}),
@@ -128,8 +133,8 @@ export async function GET(request: Request) {
           const receipt=findReceipt(root,operationId,receiptDocument);
           projectedReset = receipt ? null : fqcResetProof(root,operationId);
           return JSON.stringify({schemaVersion:root.schemaVersion,revision:root.revision,documents:[],jobs:[],cases:[],receipts:receipt?{[operationId]:receipt}:{}});}}:{}),
-      }),
-      entryPhase = availability || query.size === 0
+      }, entryRow ?? undefined),
+      entryPhase = availability || entry || query.size === 0
         ? await createRoutineEntryPermissionPhase(request, state)
         : (calendarPreview || operationId && (query.size===1||!!receiptDocument)) ? await routineStartupPermissionPhase(request,state) : null,
       actor = entryPhase ? entryPhase.actor : await identity(request, state);
@@ -174,7 +179,7 @@ export async function GET(request: Request) {
         ...((c as typeof c & {pageDraftLayout?:string}).pageDraftLayout==='page-v1'?{pageDraftLayout:'page-v1'}:{}) }));
     }
     if (!enabled(request, state))
-      return reply({ error: 'FQC_NOT_ENABLED' }, 404);
+      return entry ? await finishEntry(reply({enabled:false})) : reply({ error: 'FQC_NOT_ENABLED' }, 404);
     if ((c as typeof c & {pageDraftLayout?:string}).pageDraftLayout === 'page-v1' && !query.has('operationId') && !query.has('export') && !query.has('legacyArchive'))
       return await finishEntry(reply({enabled:true,pageDraftLayout:'page-v1',pageEndpoint:'/api/routine-fqc/page'}));
     if (pendingOnly) {
@@ -182,7 +187,14 @@ export async function GET(request: Request) {
       if ((await identity(request,state))?.id !== actor.id) return reply({error:'LOGIN_REQUIRED'},401);
       return reply({enabled:true,pendingCount:c.documents.filter(d=>!d.cancelled&&d.flow.pendingId).length,revision:state.revision});
     }
-    const sources = operationId?[]:routineSources(state);
+    // The initial document page reuses the authorized layout read. For records,
+    // fetch only the two catalogs from that exact row; inline layouts already
+    // contain them. Disabled and page-v1 mounts never open these dependencies.
+    const catalogState = entryRow && state.recordStorage
+      ? await readState({keys:['qualityMasterControl','masterDataControl'], aggregateReadAhead:true,
+          deferHistory:true, deferDependencyHistory:true, projectValue:entryCatalog},entryRow)
+      : state;
+    const sources = operationId?[]:routineSources(catalogState);
     if(query.has('legacyArchive')&&([...query.keys()].some(key=>!['legacyArchive','compact'].includes(key))||query.getAll('legacyArchive').length!==1||query.get('legacyArchive')!=='1'))return reply({error:'ROUTINE_PAGE_SELECTOR_INVALID'},422);
     // Search is a read-only projection under routine.view. It does not grant
     // schedule settings access and never persists preview jobs.
@@ -312,7 +324,7 @@ export async function GET(request: Request) {
         draftStops: undefined,
       },
       sources,
-      catalog: routineCatalog(state),
+      catalog: routineCatalog(catalogState),
       permissions: {...permissions, settings: permissions.settings && isRoutineAdmin(actor)},
       identity: actor,
       today: companyDate(),

@@ -22,6 +22,13 @@ for (const format of ['inline', 'records']) {
         users[0].accessOverrides['routine.view'] = true;
         values.platformUsers = JSON.stringify(users);
         values.routineFqcEnabled = '1';
+        const master = JSON.parse(values.masterDataControl);
+        const oldMaster = structuredClone(master.versions[0]);
+        oldMaster.id = 'old-master';
+        oldMaster.status = 'superseded';
+        oldMaster.snapshot.products[0].name = 'Archive only';
+        master.versions.unshift(oldMaster);
+        values.masterDataControl = JSON.stringify(master);
         const quality = JSON.parse(values.qualityMasterControl);
         const active = quality.libraries.fqc.versions[0];
         active.updatedAt = '2026-01-01T00:00:00Z';
@@ -56,6 +63,7 @@ for (const format of ['inline', 'records']) {
       assert.equal(page.status, 200);
       assert.deepEqual(availability, { status: 200, body: { enabled: true } });
       assert.deepEqual(await read(after), page);
+      assert.deepEqual(await read(after,'?entry=1'), page);
       assert.deepEqual(await read(after, '?availability=1'), availability);
       assert.equal((await read(after, '', 'other')).status, 403);
       if (format === 'records') {
@@ -68,12 +76,15 @@ for (const format of ['inline', 'records']) {
           .__immutableBody.key;
         const active = versions.find((row) => row.status === 'approved')
           .snapshot.__immutableBody.key;
+        const master = JSON.parse(f.objects.get(refs.masterDataControl.key));
+        const archivedMaster = master.versions.find(v => v.id === 'old-master').snapshot.__immutableBody.key;
         assert.notEqual(active, archived);
         f.hooks.get = (key) => {
-          if (key === unrelated || key === archived)
+          if (key === unrelated || key === archived || key === archivedMaster)
             throw Error('unrelated read');
         };
         assert.deepEqual(await read(after), page);
+        assert.deepEqual(await read(after, '?entry=1'), page);
         f.objects.set(quality, Buffer.from('invalid'));
         assert.deepEqual(await read(after, '?availability=1'), availability);
         assert.equal((await read(after)).status, 503);
@@ -97,7 +108,7 @@ for (const format of ['inline', 'records']) {
   );
 }
 
-for (const query of ['', '?availability=1']) {
+for (const query of ['', '?availability=1', '?entry=1']) {
   void test(
     'routine entry fences late revocation and revision drift ' +
       (query || 'full'),
@@ -194,7 +205,7 @@ void test('approval badge availability is authorized per module and reads no cou
   assert.deepEqual(await get('editor', 'https://fixture.invalid', false), { status: 200, body: { enabled: true } });
 });
 
-void test('initial v2 FQC preview matches generated per-product periods and protects existing schedules', async t => {
+void test('initial v2 FQC preview matches generated item periods and covered products and protects existing schedules', async t => {
   const f = await fixture({format:'records'});
   t.after(() => f.close());
   const {companyDate} = f.load('lib/routine-fqc.ts');
@@ -238,7 +249,8 @@ void test('initial v2 FQC preview matches generated per-product periods and prot
   const preview = await call(query);
   assert.equal(preview.status,200);
   assert.deepEqual(preview.body.unresolved.map(item=>item.id),['unknown']);
-  assert.deepEqual(preview.body.jobs.map(job=>job.calendar.productCode).sort(),['SYN-P','SYN-Q']);
+  assert.deepEqual(preview.body.jobs.map(job=>job.calendar.productCode),['']);
+  assert.deepEqual(preview.body.jobs[0].source.products.map(product=>product.code).sort(),['SYN-P','SYN-Q']);
   assert.deepEqual(store(),before);
   const configure = await call('',{action:'configure',operationId:'synthetic-start',expectedRevision:0,startDate:today,calendarVersion:2});
   assert.equal(configure.status,200);
@@ -252,4 +264,25 @@ void test('initial v2 FQC preview matches generated per-product periods and prot
   assert.equal((await call(query)).status,409);
   assert.equal((await call('',{action:'configure',operationId:'synthetic-reconfigure',expectedRevision:active.body.control.revision,startDate:today,calendarVersion:2})).status,409);
   assert.deepEqual(store(),existing);
+});
+
+void test('disabled and page-v1 entry do not open the document layout catalogs', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  for (const enabled of [false, true]) {
+    await f.mutate(values => {
+      const users = JSON.parse(values.platformUsers);
+      users[0].accessOverrides['routine.view'] = true;
+      values.platformUsers = JSON.stringify(users);
+      values.routineFqcEnabled = enabled ? '1' : '0';
+      values.routineFqcControl = JSON.stringify({schemaVersion:1,revision:1,pageDraftLayout:'page-v1',jobs:[],documents:[],cases:[]});
+    });
+    const refs=JSON.parse(f.db.prepare('SELECT "values" FROM shared_state').get().values).__processRecords.values;
+    const catalogs=[refs.masterDataControl.key,refs.qualityMasterControl.key];
+    f.events.length=0;
+    const res=await f.load(route).GET(new Request('https://fixture.invalid/api/routine-fqc?entry=1',{headers:{cookie:f.cookies.editor}}));
+    assert.equal(res.status,200);
+    assert.deepEqual(await res.json(),enabled?{enabled:true,pageDraftLayout:'page-v1',pageEndpoint:'/api/routine-fqc/page'}:{enabled:false});
+    assert.equal(f.events.some(e=>e.kind==='get'&&catalogs.includes(e.key)),false);
+  }
 });
