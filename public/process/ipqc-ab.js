@@ -892,6 +892,21 @@
 
   const moduleDrafts=()=>control?.moduleDraft?.workflow?.pendingId?[]:Object.entries(control?.scopes||{}).filter(([,s])=>s.versions.some(v=>v.status==='draft'));
   let moduleClient=null,moduleActor='';
+  function retireSubmittedDraftViews(caseId){
+    if(!caseId || caseId!==control?.moduleDraft?.workflow?.pendingId || !localScopes.size)return;
+    if(!localOwnerCurrent() || hasPrivateInput() || localPending())return;
+    if(localSent || localBeginReceipt || localBeginExpectation || localConflict || localAttempt || localSaveIntent)return;
+    // A cancelled editor can retain a clean view of the previous draft. The
+    // submitting account has now reread the fixed case. Retire only its views.
+    localScopes.clear();
+    localFilterViews.clear();
+    localModuleGeneration=null;
+    localBusinessBase=null;
+    working=null;
+    const pending=scope()?.versions.find(version=>version.id===caseId&&['pending','pending-test'].includes(version.status));
+    versionId=pending?.id||'';
+    selectDefaults();
+  }
   function moduleTransport(){const id=actor()?.id;if(!id)throw Error('LOGIN_REQUIRED');if(moduleActor!==id||moduleClient?.isRuntimeCurrent?.()===false||moduleClient?.isBeginRuntimeCurrent?.()===false){moduleActor=id;moduleClient=window.createSharedDraftClient({endpoint:API+'/workflow?module=1&caseMetadata=1',externalDurableBounded:{scope:'IPQC-AB'},durableBegin:true,allowUnknownDeparture:true,actorId:id,headers:()=>({...headers(),'X-Process-Expected-Actor':id}),guardAccessResults:true});}return moduleClient;}
   async function moduleSave(action,detail={}){
     assertCurrentDisplay();
@@ -918,7 +933,9 @@
       check();captureBatchInput(owner.modal);retainInputBase();if(['save','submit'].includes(action)&&hasPrivateInput())throw Error('UNAPPLIED_CHANGES_APPLY_REQUIRED');
       const operation=client.prepare(commandGeneration,commandAction,fields);pendingOperations.set(client,operation);result=await client.sendPrepared(operation);check();if(pendingOperations.get(client)===operation)pendingOperations.delete(client);acknowledged=true;lastCommandAcknowledgement={actor:owner.actor,epoch:owner.epoch,action,result};
       captureBatchInput(owner.modal);retainInputBase();if(await load(false,owner)===false)return null;
-      if(!mutationCurrent(owner,false))return null;owner.generation=scope()?.workflow?.generation||null;check();message=hasPrivateInput()?batchNotice():'';toast(hasPrivateInput()?batchNotice():t('IPQC-AB 整份操作已完成','Đã hoàn tất thao tác toàn bộ IPQC-AB'));return result;
+      if(!mutationCurrent(owner,false))return null;owner.generation=scope()?.workflow?.generation||null;check();
+      if(action==='submit')retireSubmittedDraftViews(result.receipt?.caseId);
+      message=hasPrivateInput()?batchNotice():'';toast(hasPrivateInput()?batchNotice():t('IPQC-AB 整份操作已完成','Đã hoàn tất thao tác toàn bộ IPQC-AB'));return result;
     }catch(error){if(mutationCurrent(owner,false)){const rejected=pendingOperations.get(client),knownConflict=action==='submit'&&error.message==='MODULE_CHANGED_RECONFIRM'&&rejected&&client.isConfirmedRejection(error,rejected)&&!client.hasUnknown();if(knownConflict){pendingOperations.delete(client);message=t('伺服器資料已變動，本次送審未寫入；已存草稿保留。請重新讀取並再次確認後送審。','Dữ liệu máy chủ đã thay đổi; lần gửi duyệt này chưa ghi. Giữ bản nháp đã lưu; đọc lại và xác nhận trước khi gửi duyệt.');}else message=acknowledged?t(action==='save'?'已儲存，但重新讀取遭拒或失敗；請重新核對權限，不要重送。':'操作已由伺服器確認，但重新讀取遭拒或失敗；請重新核對權限，不要重送。','Thao tác đã được máy chủ xác nhận nhưng đọc lại bị từ chối hoặc lỗi; kiểm tra quyền, không gửi lại.'):displayDraftError(error);}return null;}
     finally{if(activeMutation===owner&&owner.attempt===mutationSequence){activeMutation=null;busy=false;if(inputOwnerCurrent(owner)&&modal===owner.modal){draw();drawReview();restoreView();}}}
   }
@@ -989,7 +1006,7 @@
         <div class="ipqcab-actions"><label>${t('選擇版本','Chọn phiên bản')}<select id="ipqcab-version">
           ${(scope()?.versions || []).slice().reverse().map(row=>`<option value="${h(row.id)}" ${row.id===v?.id?'selected':''}>V${row.number} · ${status(row.status)} · ${h(lastEdit(row)?.actorName || row.creatorName)} · ${h(new Date(lastEdit(row)?.at || row.createdAt).toLocaleString())}</option>`).join('')}</select></label>
           ${!opened() && !localPending() && permittedAction('edit')?`<button type="button" id="ipqcab-begin">${t('開始修改','Bắt đầu sửa')}</button>`:''}
-          ${(moduleDrafts().length||localScopes.size)&&permittedAction('edit')?`<button type="button" id="ipqcab-save" ${busy?'disabled':''}>${t('存取草稿','Lưu bản nháp')}</button>`:''}
+          ${!control?.moduleDraft?.workflow?.pendingId&&(moduleDrafts().length||localScopes.size)&&permittedAction('edit')?`<button type="button" id="ipqcab-save" ${busy?'disabled':''}>${t('存取草稿','Lưu bản nháp')}</button>`:''}
           ${moduleDrafts().length&&permittedAction('submit')?`<button type="button" class="signal" id="ipqcab-submit" ${busy?'disabled':''}>${t('送出審核','Gửi duyệt')}</button>`:''}
           ${ownPending(v)?`<button type="button" id="ipqcab-withdraw">${t('撤回','Rút hồ sơ')}</button>`:''}</div>
         ${editing()?`<label class="ipqcab-reason">${t('變更理由','Lý do thay đổi')}<input id="ipqcab-reason" value="${h(reason)}"></label>`:''}</section>
