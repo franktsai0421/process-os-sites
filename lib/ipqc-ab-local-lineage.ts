@@ -28,11 +28,22 @@ export function captureAbColdOrigin(root:AbControl,key:string,scope:Scope,initia
 /** Read-only digests; global revision is intentionally not a business lineage. */
 export async function abLocalLineage(root:Root,revision:number,catalogKeys:string[],resolve:(value:unknown)=>Promise<unknown>=async value=>value):Promise<AbLocalLineageV1>{
  const keys=[...new Set([...catalogKeys,...Object.keys(root.scopes)])].sort(),groups:AbLocalLineageV1['groups']={},business:unknown[]=[];let businessValid=true;
+ // The records reader shares verified snapshot objects within this read. The
+ // same body can appear in the active version, origin and workflow baseline.
+ const digests=new WeakMap<object,string>();
+ async function snapshotDigest(value:unknown){
+  if(value===null||typeof value!=='object')return fingerprint(value);
+  const known=digests.get(value);
+  if(known!==undefined)return known;
+  const digest=await fingerprint(value);
+  digests.set(value,digest);
+  return digest;
+ }
  for(const key of keys){
   const scope=(root.scopes[key]||{line:key.slice(0,1),group:key.slice(2),activeVersionId:null,versions:[]}) as Scope,active=one(scope.versions,scope.activeVersionId),flow=scope.workflow;
   const activeContent=await resolve(active?.snapshot??empty()),validActive=active!==undefined&&content(activeContent)&&(!active||active.status==='approved');
   if(!validActive)businessValid=false;
-  const activeDigest=validActive?await fingerprint(activeContent):'INVALID_ACTIVE';business.push([key,scope.activeVersionId,activeDigest]);
+  const activeDigest=validActive?await snapshotDigest(activeContent):'INVALID_ACTIVE';business.push([key,scope.activeVersionId,activeDigest]);
   const origin=flow?scope.coldOrigin:captureAbColdOrigin(root,key,scope);let reason:string|null=null;
   if(!validActive)reason='ACTIVE_IDENTITY_UNSUPPORTED';
   else if(flow&&(!origin||!(origin.kind==='ipqc-ab-cold-origin-v1'&&Object.keys(origin).sort().join(',')==='activeVersionId,generation,kind,originBaseVersionId,originRevision,originVersionId,scope,sourceKey'||origin.kind==='ipqc-ab-cold-origin-v2'&&origin.initialActiveBasis==='legacy-origin'&&Object.keys(origin).sort().join(',')==='activeVersionId,generation,initialActiveBasis,kind,originBaseVersionId,originRevision,originVersionId,scope,sourceKey')||scope.coldOrigin?.generation!==flow.generation))reason='INITIALIZATION_WITNESS_UNAVAILABLE';
@@ -42,12 +53,12 @@ export async function abLocalLineage(root:Root,revision:number,catalogKeys:strin
   if(!reason&&(!origin||version===undefined||version&&(version.revision!==origin.originRevision||(version.baseVersionId??null)!==origin.originBaseVersionId||!content(originContent))||!version&&(origin.originRevision!==null||origin.activeVersionId!==null)))reason='ORIGIN_IDENTITY_UNAVAILABLE';
   // Only new module-local adoption records the original legacy initializer,
   // before applying its journal. Historical v1 never gains this exception.
-  if(!reason&&flow){const initial=await resolve(flow.active.content),expected=origin?.kind==='ipqc-ab-cold-origin-v2'?originContent:activeContent;if(flow.baseId!==scope.activeVersionId||flow.active.id!==scope.activeVersionId||!content(initial)||await fingerprint(initial)!==await fingerprint(expected))reason='ACTIVE_LINEAGE_CHANGED';}
-  const originDigest=reason?null:await fingerprint(originContent),anchor=reason||!origin?null:await fingerprint([key,origin.sourceKey,scope.activeVersionId,activeDigest,origin.originVersionId,origin.originBaseVersionId]);
+  if(!reason&&flow){const initial=await resolve(flow.active.content),expected=origin?.kind==='ipqc-ab-cold-origin-v2'?originContent:activeContent;if(flow.baseId!==scope.activeVersionId||flow.active.id!==scope.activeVersionId||!content(initial)||await snapshotDigest(initial)!==await snapshotDigest(expected))reason='ACTIVE_LINEAGE_CHANGED';}
+  const originDigest=reason?null:await snapshotDigest(originContent),anchor=reason||!origin?null:await fingerprint([key,origin.sourceKey,scope.activeVersionId,activeDigest,origin.originVersionId,origin.originBaseVersionId]);
   groups[key]={generation:flow?.generation??null,anchor,originRevision:reason?null:origin?.originRevision??null,originDigest,reason};
  }
  const moduleDraft=root.moduleDraft,moduleId=moduleDraft?.activeVersionId??null,moduleVersions=moduleId===null?[]:moduleDraft?.versions.filter(v=>v.id===moduleId)||[];let moduleDigest:string|null=null;
- if(moduleId!==null){if(moduleVersions.length!==1||moduleVersions[0].status!=='approved')businessValid=false;else moduleDigest=await fingerprint(await resolve(moduleVersions[0].snapshot));}
- if(moduleDraft?.workflow&&(moduleDraft.workflow.baseId!==moduleId||moduleDraft.workflow.active.id!==moduleId||moduleDigest!==null&&await fingerprint(await resolve(moduleDraft.workflow.active.content))!==moduleDigest))businessValid=false;
+ if(moduleId!==null){if(moduleVersions.length!==1||moduleVersions[0].status!=='approved')businessValid=false;else moduleDigest=await snapshotDigest(await resolve(moduleVersions[0].snapshot));}
+ if(moduleDraft?.workflow&&(moduleDraft.workflow.baseId!==moduleId||moduleDraft.workflow.active.id!==moduleId||moduleDigest!==null&&await snapshotDigest(await resolve(moduleDraft.workflow.active.content))!==moduleDigest))businessValid=false;
  return{kind:'ipqc-ab-local-lineage-v1',revision,businessBase:businessValid?await fingerprint([stableDraftJSON(root.source??null),moduleId,moduleDigest,business]):null,groups};
 }
