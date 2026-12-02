@@ -1,14 +1,14 @@
 import {activeEquipmentIndex} from '@/lib/equipment-catalog.mjs';
 import { equipmentTransferRead,equipmentTransferView,equipmentTransferMetadata,firstTransferGeneration, transferDraftState, requireTransferDraft, planCleanTransfer, type TransferProof } from '@/lib/equipment-transfer-guard';
 import {approvedVersion,approvedVersions,approvedVersionEvidence} from '@/lib/approved-history';
-import {ipqcCFinalReviewAllowed} from '@/lib/ipqc-c-access';
+import {ipqcCMasterSource} from '@/lib/ipqc-c-catalog';
 import {beginBasis,parseBeginIdentity,replayBegin,assertBeginBasis,recordBegin} from '@/lib/workflow-begin';
 import {ipqcCCreateCommand,readIpqcCCreateMutationState,encodeIpqcCCreateMutationState} from '@/lib/ipqc-c-create-record-mutation';
 import {ipqcCSaveCommand,readIpqcCSaveMutationState,encodeIpqcCSaveMutationState} from '@/lib/ipqc-c-save-record-mutation';
 import {restoreAllowed,assertRestoreAccess,restoreEffects} from '@/lib/draft-restore-access';
 import { env } from 'cloudflare:workers';
 import {prepareEquipmentTransfer} from '@/lib/state-records';
-import { readSharedStateRow, readState, identity, can, createIpqcCPermissionPhase, sameOrigin, encodeValues, stateRevisionIsCurrent, parse, responseHeaders, type State } from '@/lib/process-state';
+import { readSharedStateRow, readState, can, createIpqcCPermissionPhase, sameOrigin, encodeValues, stateRevisionIsCurrent, parse, responseHeaders, type State } from '@/lib/process-state';
 import { parseIpqcControl, activeIpqc, openIpqc, copyIpqc } from '@/lib/ipqc-c';
 import { beginIpqcWorkflow, applyIpqcWorkflow, ipqcWorkflowContext, publicIpqcWorkflow, type IpqcWorkflowControl, type IpqcWorkflowCommand } from '@/lib/ipqc-c-workflow';
 import { DraftConflict, type DraftPermission } from '@/lib/shared-draft';
@@ -18,10 +18,10 @@ import {recordJSONResponse} from '@/lib/state-records-response';
 
 const KEY='ipqcCMasterControl';
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:responseHeaders});
-async function access(request:Request,state:State,phase?:Awaited<ReturnType<typeof createIpqcCPermissionPhase>>) {
-  const check=phase?phase.allowed:(key:string)=>can(request,state,key);
+async function access(request:Request,state:State,phase:Awaited<ReturnType<typeof createIpqcCPermissionPhase>>) {
+  const check=phase.allowed;
   const rights=await workflowAccess(request,state,check);
-  return {...rights,approve:phase?phase.finalApprove():await ipqcCFinalReviewAllowed(request,state,'approve'),return:phase?await check('ipqc-c.view')&&await check('ipqc-c.return'):await ipqcCFinalReviewAllowed(request,state,'return'),save:rights.edit||rights.save,restore:rights.edit&&await restoreAllowed(request,state,check),create:rights.edit&&await check('ipqc-c.create'),delete:rights.edit&&await check('ipqc-c.delete')};
+  return {...rights,approve:phase.finalApprove(),return:check('ipqc-c.view')&&check('ipqc-c.return'),save:rights.edit||rights.save,restore:rights.edit&&await restoreAllowed(request,state,check),create:rights.edit&&await check('ipqc-c.create'),delete:rights.edit&&await check('ipqc-c.delete')};
 }
 function readControl(state:State):IpqcWorkflowControl {const prepared=state.recordStorage?.models.get(KEY);return prepared?parseIpqcControl(state.values[KEY],prepared):copyIpqc(parseIpqcControl(state.values[KEY]));}
 function projection(control:IpqcWorkflowControl, actor:{id:string;name:string},at:string,closeRound=false) {
@@ -77,11 +77,12 @@ export async function GET(request:Request) {
       // Same immutable-case proof and final authorization boundary as the
       // reviewed BOM reader. C keeps unreviewed formal baselines in current view.
       const approvedReadCurrent=async()=>{
-        const fresh=await readState({keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode']}),freshActor=await identity(request,fresh),freshPermissions=await access(request,fresh);
+        const fresh=await readState({keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode']});
+        const freshPhase=await createIpqcCPermissionPhase(request,fresh),freshActor=freshPhase.actor;
+        const freshPermissions=await access(request,fresh,freshPhase);
         if(!freshActor||freshActor.id!==actor.id||freshActor.sessionType!==actor.sessionType||!freshPermissions.view||!freshPermissions.history)return reply({error:'FORBIDDEN'},403);
         if(fresh.revision!==state.revision||!await stateRevisionIsCurrent(fresh))return reply({error:'APPROVED_HISTORY_SUPERSEDED'},409);
-        const finalActor=await identity(request,fresh);
-        return !finalActor||finalActor.id!==actor.id||finalActor.sessionType!==actor.sessionType?reply({error:'FORBIDDEN'},403):null;
+        return await freshPhase.current()?null:reply({error:'FORBIDDEN'},403);
       };
       if(query.has('uiHistory')){
         const rows=approvedVersions(control,true).filter(v=>approvedVersionEvidence(control,v,true)?.kind!=='formal-baseline').slice().reverse(),before=query.get('versionBefore'),start=before?rows.findIndex(v=>v.id===before)+1:0;
@@ -131,7 +132,7 @@ export async function GET(request:Request) {
       return reply({receipt:receipt.result,...(query.get('accessEvent')==='1'?{operationAction:action}:{}),...(action==='begin-v1'?{operationKind:'begin-v1'}:{})});
     }
     const since=new URL(request.url).searchParams.get('since');
-    if(flow&&since===`${flow.generation}:${flow.revision}`)return reply({revision:state.revision,permissions,unchanged:true});
+    if(flow&&(since===`${flow.generation}:${flow.revision}`||since===`state:${state.revision}`))return reply({revision:state.revision,permissions,unchanged:true});
     if(transferRead)return reply({revision:state.revision,permissions,beginBasis:beginBasis(control),workflow:equipmentTransferMetadata(control).workflow});
     return reply({revision:state.revision,permissions,beginBasis:beginBasis(control),workflow:flow ? {
       scope:flow.scope,generation:flow.generation,revision:flow.revision,working:flow.working,
@@ -181,10 +182,11 @@ export async function POST(request:Request) {
       const permissions=await access(request,state,phase),control=readControl(state);
       if(!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);
       const knownPhotos=new Set((control.workflow?.working||openIpqc(control)?.snapshot||activeIpqc(control)?.snapshot)?.items.flatMap(item=>item.mediaItems.map(photo=>photo.id))||[]);
-      const master=parse(state.values.masterDataControl,{}) as {active?:{C?:{products?:{code:string;stages:string[]}[]}}};
+      let products: {code:string; stages:string[]}[] | undefined;
+      const currentProducts=()=>products??=(ipqcCMasterSource(state.values.masterDataControl)?.products||[]);
       const at=new Date().toISOString();
       const context=ipqcWorkflowContext(control,{actor:{id:actor.id,name:actor.name,admin:actor.role==='admin'},at,id:()=>crypto.randomUUID(),
-        allowed:permission=>permissions[permission]},master.active?.C?.products||[]);
+        allowed:permission=>permissions[permission]},currentProducts);
       context.allocationIndex=state.recordStorage?.allocations.get(KEY);
       const existingReceipt=body.command&&control.workflow?.receipts[body.command.operationId];
       if(body.command&&(!existingReceipt||isWorkflowDigestFingerprint(existingReceipt.fingerprint)))context.commandFingerprint=await workflowCommandFingerprint(body.command);
@@ -249,11 +251,11 @@ export async function POST(request:Request) {
         if(body.command.moduleAction?.startsWith('create')&&!permissions.create)return reply({error:'FORBIDDEN'},403);
         if(body.command.action==='restore'&&!Object.hasOwn(control.workflow?.receipts||{},body.command.operationId))return reply({error:'DRAFT_RESTORE_NOT_SUPPORTED'},422);
         if(body.command.action==='restore'&&!permissions.restore)return reply({error:'RESTORE_PERMISSION_REQUIRED'},403);
-        if(body.command.moduleAction==='create-error'&&!master.active?.C?.products?.some(p=>p.code===body.command!.input?.productCode&&p.stages.includes(body.command!.input?.stageCode||'')))
+        if(!existingReceipt&&body.command.moduleAction==='create-error'&&!currentProducts().some(p=>p.code===body.command!.input?.productCode&&p.stages.includes(body.command!.input?.stageCode||'')))
           return reply({error:'PRODUCT_STAGE_INVALID'},422);
         for(const change of body.command.localChanges||[]) {
           if((change.moduleAction?.startsWith('create')||change.moduleAction?.startsWith('revive'))&&!permissions.create||change.moduleAction?.startsWith('delete')&&!permissions.delete)return reply({error:'FORBIDDEN'},403);
-          if(change.moduleAction==='create-error'&&!master.active?.C?.products?.some(p=>p.code===change.input?.productCode&&p.stages.includes(change.input?.stageCode||'')))return reply({error:'PRODUCT_STAGE_INVALID'},422);
+          if(!existingReceipt&&change.moduleAction==='create-error'&&!currentProducts().some(p=>p.code===change.input?.productCode&&p.stages.includes(change.input?.stageCode||'')))return reply({error:'PRODUCT_STAGE_INVALID'},422);
         }
         const alreadyAccepted=control.workflow?.receipts[body.command.operationId],beforeChange=copyIpqc(control.workflow?.working||openIpqc(control)?.snapshot||{errors:[],items:[]});
         receipt=applyIpqcWorkflow(control,body.command,context);

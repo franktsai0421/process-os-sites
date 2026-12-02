@@ -51,7 +51,7 @@ async function unchanged(h, task) { const before = h.snapshot(); const result = 
       confirmed: true, calibrationMethod: 'none', calibratedAt: '', expiresAt: '' })) }); await h.promote('routine-equipment');
     await upload(h, 'editor');
     await h.begin('ipqc-c');
-    await h.command('ipqc-c', 'apply', { moduleAction: 'create-error', input: { productCode: 'C100', stageCode: 'C-CUT', name: 'Synthetic error' } });
+    await h.command('ipqc-c', 'apply', { moduleAction: 'create-error', input: { productCode: 'C100', stageCode: 'C-CUT', code: 'FIXTURE-C-1', name: 'Synthetic error' } });
     const errorId = h.flow(await h.read('ipqc-c')).working.errors[0].id;
     await h.command('ipqc-c', 'apply', { moduleAction: 'create-item', input: { errorId, item: { standard: '10 mm', description: 'Keep original method',
       standardEnabled: true, equipmentId: 'source', equipmentGroupId: 'group', rule: { cadence: 'batch', batchKind: 'aql', aqlValue: '0.25' },
@@ -195,7 +195,7 @@ async function unchanged(h, task) { const before = h.snapshot(); const result = 
       await legacyCall('begin', 'edit-only');
       await legacyUnchanged(() => legacyCall('create-error', 'submit-only', 403, { productCode: 'C100', stageCode: 'C-CUT', name: 'Denied' }));
       await legacyUnchanged(()=>legacyCall('create-error','edit-only',403,{productCode:'C100',stageCode:'C-CUT',name:'Denied without create'}));
-      await legacyCall('create-error', 'editor', 200, { productCode: 'C100', stageCode: 'C-CUT', name: 'Synthetic legacy added' });
+      await legacyCall('create-error', 'editor', 200, { productCode: 'C100', stageCode: 'C-CUT', code: 'FIXTURE-C-2', name: 'Synthetic legacy added' });
       let l = await full(legacy);const draft = l.versions.find(row => row.status === 'draft'),extraError = draft.snapshot.errors.at(-1);
       for (const who of ['delete-only', 'edit-only']) await legacyUnchanged(() => legacyCall('delete-error', who, 403, { id: extraError.id }));
       await legacyCall('delete-error', 'edit-delete', 200, { id: extraError.id });

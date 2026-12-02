@@ -30,8 +30,9 @@ export function beginIpqcWorkflow(control: IpqcWorkflowControl, context: DraftCo
   control.workflow = state;
   return state;
 }
+type CProductRoutes = { code: string; stages: string[] }[];
 export function ipqcWorkflowContext(control: IpqcWorkflowControl, context: Omit<DraftContext<IpqcSnapshot>, 'structure' | 'validate' | 'semantic' | 'activeId'>,
-  products: { code: string; stages: string[] }[]): DraftContext<IpqcSnapshot> {
+  products: CProductRoutes | (() => CProductRoutes)): DraftContext<IpqcSnapshot> {
   const active = activeIpqc(control);
   return { ...context, activeId:active?.id || null,
     ...itemCodeReview(control,'code'),
@@ -54,7 +55,7 @@ export function ipqcWorkflowContext(control: IpqcWorkflowControl, context: Omit<
       const approved=approvedCodes(control);validateItemCodes(content,approved,approved,'code');
       const version = openIpqc(control) || active;
       if (!version) return [{kind:'error',path:[],message:'INITIAL_BUILD_REQUIRED'}];
-      return submitIpqcIssues({...version,snapshot:content},active,products);
+      return submitIpqcIssues({...version,snapshot:content},active,typeof products === 'function' ? products() : products);
     },
   };
 }
