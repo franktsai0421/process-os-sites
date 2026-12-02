@@ -125,20 +125,28 @@ function fixture() {
   const server = toolingIsolatedSnapshot(2);
   server.tools[0].pieces = [{pieceId: 'legacy-1', inactive: false, pieceCode: 'SYN-1',
     inboundDate: '2026-01-02', lastCalibrationDate: '2026-02-03', validUntil: '2026-08-03'}];
-  const workflow = {working: server, generation: 'draft-1'};
+  const workflow = {working: server, generation: 'draft-1', revision: 2, pendingId: null, cases: []};
+  const currentControl = {versions: [{id: 'draft', status: 'draft'}], workflow};
+  const transport = {permission: () => true, hasUnknown: () => false};
   const window = {addEventListener() {}, ProcessSync: {identity: {id: 'editor'}},
-    VersionDraftUI: {createDeparture: options => options}};
-  const context = {window, document: {addEventListener() {}}, workflow};
+    VersionDraftUI: {createDeparture: options => options, updateSync() {}, confirmReview: async () => ({reason: 'Synthetic reason'})}};
+  const document = {documentElement: {lang: 'zh'}, addEventListener() {}};
+  const context = {window, document, AbortController, transportFixture: transport, currentControl};
   const setup = `
     actor = window.ProcessSync.identity.id;
-    control = {versions: [{id: 'draft', status: 'draft'}], workflow};
-    client = {permission: key => key === 'edit', hasUnknown: () => false};
+    control = currentControl;
+    client = transportFixture;
     window.stage = stageChanges;
     window.changes = localChanges;
     window.contents = content;
+    window.fetchControl = read;
+    window.prepareSave = prepareLocalSave;
+    window.review = reviewAction;
+    window.revision = () => flow().revision;
   `;
   vm.runInNewContext(source.slice(0, end) + setup + source.slice(end), context);
-  return {server, workflow, stage: window.stage, changes: () => structuredClone(window.changes()),
+  return {server, workflow, window, transport, response: {revision: 8, permissions: {...auth}, control: currentControl},
+    stage: window.stage, changes: () => structuredClone(window.changes()),
     contents: () => structuredClone(window.contents()), dirty: () => !!window.ToolingUI.navigation.departure.local()};
 }
 
@@ -197,4 +205,101 @@ test('removing and reinserting the same ID preserves its original guards and rev
   assert.equal(f.dirty(), false);
   assert.deepEqual(f.changes(), {patches: [], guards: []});
   assert.deepEqual(f.contents(), f.server);
+});
+
+test('Save compares the paired revision, accepts current permissions and rebases on a changed full read', async () => {
+  const f = fixture(), reader = f.transport, requests = [];
+  let reply = f.response;
+  reader.read = async (token, options) => { requests.push({token, options}); return reply; };
+  await f.window.fetchControl();
+  const notes = field('tools', f.server.tools[0].id, 'notes');
+  f.stage({patches: [set(notes, 'my draft')]});
+  reply = {revision: 8, unchanged: true, permissions: {...auth}};
+  assert.deepEqual(structuredClone((await f.window.prepareSave()).guards), [{path: notes, value: ''}]);
+  assert.equal(requests.at(-1).token, 'state:8');
+  assert.equal(requests.at(-1).options.requireAcceptedAccess, true);
+  assert.equal(requests.at(-1).options.isCurrent(), true);
+
+  reply = {...reply, permissions: {...auth, save: false}};
+  await assert.rejects(f.window.prepareSave(), /PENDING_OR_PERMISSION_LOCKED|FORBIDDEN/);
+  reply = structuredClone(f.response);
+  reply.revision = 9;
+  reply.control.workflow.revision++;
+  reply.control.workflow.working.tools[0].notes = 'my draft';
+  const converged = await f.window.prepareSave();
+  assert.deepEqual(structuredClone(converged.patches), []);
+  assert.equal(converged.expectedRevision, reply.control.workflow.revision);
+});
+
+test('Save cannot adopt another revision or an identity that changes during the conditional read', async () => {
+  const f = fixture(), reads = [];
+  f.transport.read = async () => f.response;
+  await f.window.fetchControl();
+  const notes = field('tools', f.server.tools[0].id, 'notes');
+  f.stage({patches: [set(notes, 'synthetic local')]});
+  const newer = structuredClone(f.response);
+  newer.revision = 9;
+  newer.control.workflow.revision++;
+  newer.control.workflow.working.tools[0].notes = 'synthetic local';
+  f.transport.read = async token => {
+    reads.push(token);
+    return token ? {unchanged: true, revision: 9, permissions: {...auth}} : newer;
+  };
+  const save = await f.window.prepareSave();
+  assert.deepEqual(reads, ['state:8', undefined]);
+  assert.equal(save.expectedRevision, newer.control.workflow.revision);
+  assert.deepEqual(structuredClone(save.patches), []);
+  f.window.ProcessSync.identity = {id: 'editor'};
+  reads.length = 0;
+  await f.window.prepareSave();
+  assert.deepEqual(reads, [undefined], 'a replaced identity must first read the full state');
+  f.transport.read = async (_token, options) => {
+    f.window.ProcessSync.identity = {id: 'other-editor'};
+    assert.equal(options.isCurrent(), false);
+    return {unchanged: true, revision: 8, permissions: {...auth}};
+  };
+  await assert.rejects(f.window.prepareSave());
+});
+
+test('review commands adopt a transport-verified readback or fetch the current control', async () => {
+  for (const [action, kind] of [['approve', 'verified'], ['withdraw', 'receipt-only'], ['return', 'unverified'], ['approve', 'missing-receipt']]) {
+    const f = fixture(), receipt = {operationId: 'synthetic-review-op', action};
+    f.workflow.cases = [{id: 'case', actor: {id: 'writer'}}];
+    f.response.control.versions.push({id: 'case', number: 2, status: 'pending'});
+    f.transport.read = async () => f.response;
+    await f.window.fetchControl();
+    const current = structuredClone(f.response);
+    current.revision++;
+    current.control.workflow.revision++;
+    const ack = kind === 'missing-receipt' ? {} : {receipt};
+    if (kind !== 'receipt-only') ack.control = f.response.control;
+    const proof = kind === 'verified';
+    const commands = [], proofs = [], fallbacks = [];
+    f.transport.command = async (_generation, requested, options) => {commands.push([requested, options.caseId]); return ack;};
+    f.transport.verifiedReadback = (result, id) => {
+      assert.equal(result, ack);
+      proofs.push(id);
+      return proof ? current : null;
+    };
+    f.transport.read = async token => {fallbacks.push(token); return current;};
+    await f.window.review(action, 'case');
+    assert.deepEqual(commands, [[action, 'case']]);
+    if (proof) assert.deepEqual(proofs, [receipt.operationId]);
+    assert.deepEqual(fallbacks, proof ? [] : [undefined], kind);
+    assert.equal(f.window.revision(), current.control.workflow.revision);
+  }
+});
+
+test('an unknown operation still checks its original receipt and keeps editing locked after an inconclusive lookup', async () => {
+  const f = fixture(), calls = [];
+  f.transport.hasUnknown = () => true;
+  f.transport.resolveUnknown = async () => {
+    calls.push('original receipt');
+    throw Object.assign(Error('OPERATION_NOT_FOUND'), {status: 404});
+  };
+  f.transport.verifiedReadback = () => { throw Error('Unrelated ACK used for recovery'); };
+  f.transport.read = async () => { calls.push('current state'); return f.response; };
+  await f.window.fetchControl({receipt: {operationId: 'unrelated'}, control: {}});
+  assert.deepEqual(calls, ['original receipt', 'current state']);
+  assert.throws(() => f.stage({patches: []}), /FORBIDDEN/);
 });

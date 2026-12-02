@@ -94,3 +94,54 @@ test('a round opened after Tooling submission fences approval and preserves both
   assert.equal(result.cases.find(x=>x.id===id).content.tools[0].pieces[0].validUntil,'2026-11-30');
  }finally{f.close();}
 });
+
+const load = require('../scripts/ipqc-ab-import-harness.cjs')();
+const {toolingIssues, toolingLocation} = load('lib/tooling.ts');
+const {toolingIsolatedSnapshot} = require('../scripts/tooling-isolated-fixture.mjs');
+
+test('bulk custody checks preserve correction order, catalog namespaces and the first matching legacy master', () => {
+  const snapshot = toolingIsolatedSnapshot(3);
+  const [first, second, third] = snapshot.tools;
+  const internal = {kind: 'internal', holderId: snapshot.custodians[0].id};
+  const supplier = {kind: 'external', holderId: snapshot.suppliers[0].id};
+  const wrongCatalog = {kind: 'internal', holderId: supplier.holderId};
+  const move = (tool, id, to, correctionOf) => ({
+    id, toolId: tool.id, from: internal, to, reason: 'Synthetic move', correctionOf,
+  });
+  first.location = wrongCatalog;
+  second.location = wrongCatalog;
+  third.location = internal;
+  snapshot.tools.push({...second, location: supplier});
+  snapshot.transfers = [
+    move(first, 'first-move', internal),
+    move(second, 'wrong-tool-correction', supplier, 'first-move'),
+    move(first, 'second-move', supplier),
+    move(first, 'correct-first', wrongCatalog, 'first-move'),
+    move(first, 'correct-first-again', internal, 'correct-first'),
+    move(third, 'missing-destination', wrongCatalog),
+  ];
+  assert.equal(toolingLocation(snapshot, first.id), supplier);
+  assert.equal(toolingLocation(snapshot, second.id), wrongCatalog);
+  assert.equal(toolingLocation(snapshot, third.id), internal);
+  assert.equal(toolingLocation(snapshot, 'missing-master'), undefined);
+
+  const ids = Array.from(toolingIssues(snapshot))
+    .filter(issue => issue.path[2] === 'location')
+    .map(issue => issue.path[1].id);
+  assert.deepEqual(ids, [second.id, second.id]);
+});
+
+test('sparse legacy transfers retain single-tool lookup and whole-snapshot validation behavior', () => {
+  const snapshot = toolingIsolatedSnapshot(1);
+  const tool = snapshot.tools[0];
+  snapshot.transfers = new Array(2);
+  snapshot.transfers[1] = {
+    id: 'synthetic-move', toolId: tool.id, from: tool.location,
+    to: {kind: 'external', holderId: snapshot.suppliers[0].id}, reason: 'Synthetic move',
+  };
+  assert.equal(toolingLocation(snapshot, tool.id), snapshot.transfers[1].to);
+  assert.throws(() => toolingIssues(snapshot), {name: 'TypeError'});
+  snapshot.transfers[0] = undefined;
+  assert.throws(() => toolingLocation(snapshot, tool.id), {name: 'TypeError'});
+  assert.throws(() => toolingIssues(snapshot), {name: 'TypeError'});
+});

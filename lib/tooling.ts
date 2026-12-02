@@ -13,7 +13,10 @@ export const emptyTooling=():ToolingSnapshot=>({categories:[],custodians:[],supp
 export const same=(a:unknown,b:unknown)=>stableDraftJSON(a)===stableDraftJSON(b);
 export function toolingLocation(content:ToolingSnapshot,id:string):Location|undefined{
  const tool=content.tools.find(t=>t.id===id);if(!tool)return;
- const rows=content.transfers.filter(t=>t.toolId===id),effective=new Map<string,ToolTransfer>(),root=new Map<string,string>();
+ return locationAfterTransfers(content,tool,content.transfers.filter(t=>t.toolId===id));
+}
+function locationAfterTransfers(content:ToolingSnapshot,tool:Tool,rows:ToolTransfer[]):Location{
+ const effective=new Map<string,ToolTransfer>(),root=new Map<string,string>();
  for(const tr of rows){const key=tr.correctionOf?root.get(tr.correctionOf):tr.id;if(!key)continue;root.set(tr.id,key);effective.set(key,tr);}
  let location=tool.location;
  for(const tr of effective.values())if(tr.to.holderId&&(tr.to.kind==='internal'?content.custodians:content.suppliers).some(h=>h.id===tr.to.holderId))location=tr.to;
@@ -21,6 +24,12 @@ export function toolingLocation(content:ToolingSnapshot,id:string):Location|unde
 }
 export function toolingIssues(content:ToolingSnapshot):DraftIssue[]{
  const issues:DraftIssue[]=[];const missing=(collection:string,id:string,field:string,message:string)=>issues.push({kind:'missing',code:'TOOLING_BUSINESS_MISSING',path:[collection,{id},field],message});
+ const transfersByTool=new Map<string,ToolTransfer[]>(),locations=new Map<string,Location>();
+ content.transfers.forEach(transfer=>{
+  const rows=transfersByTool.get(transfer.toolId);
+  if(rows)rows.push(transfer);
+  else transfersByTool.set(transfer.toolId,[transfer]);
+ });
  for(const t of content.tools){
   for(const field of ['nameVi','nameZh','categoryId','assetCode','specification','unit','manufacturerId'] as const)if(!t[field])missing('tools',t.id,field,'Cần bổ sung / 待補: '+field);
   if(!t.inboundDate&&!t.inboundDateLost)missing('tools',t.id,'inboundDate','Ngày nhập chưa có / 入庫日期待補');
@@ -31,7 +40,9 @@ export function toolingIssues(content:ToolingSnapshot):DraftIssue[]{
   if(!content.manufacturers.some(c=>c.id===t.manufacturerId))missing('tools',t.id,'manufacturerId','Nhà chế tạo cần xác nhận / 製造商待確認');
   if(!t.photos.length)missing('tools',t.id,'photos','Chưa có ảnh / 照片待補');
   if(t.iqcSource?.code&&!t.iqcIds.length)missing('tools',t.id,'iqcIds','IQC chưa đối chiếu: '+t.iqcSource.code+' / IQC 待映射');
-  const location=toolingLocation(content,t.id)!;
+  // The single-tool reader selects the first row for an ID, including in legacy snapshots.
+  const location=locations.get(t.id)??locationAfterTransfers(content,t,transfersByTool.get(t.id)??[]);
+  locations.set(t.id,location);
   if(!(location.kind==='internal'?content.custodians:content.suppliers).some(c=>c.id===location.holderId))missing('tools',t.id,'location','Đơn vị giữ cần xác nhận / 保管單位待確認');
  }
  for(const group of ['categories','custodians','suppliers','manufacturers'] as const)for(const c of content[group]){

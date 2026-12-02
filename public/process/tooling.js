@@ -72,6 +72,8 @@
 
  let control=null,client=null,actor='',host=null,reviewHost=null,selected='',checks=null,error='',busy=false,dialog=null,iqc=null,page=0;
  const caseVersionNumbers=new Map();
+ // Owned full server reads only. Local form snapshots and POST receipts never establish a comparison basis.
+ const saveReadBasis=new WeakMap();
  const moldEnabled=()=>window.ProcessSync?.features?.moldInspection===true&&window.hasPermission?.('tooling.view')===true;
  const moldLiveDisplay=()=>['draft','pending','pending-test'].includes(version()?.status)||version()?.id===active()?.id;
  let pieceSummary=null,summaryFlight=null,summaryState='loading',masterRevision;
@@ -161,10 +163,17 @@
      // A missing receipt leaves the write locked. The authoritative case can still be viewed.
      if(!reviewHost?.isConnected)error='UNKNOWN_OPERATION_CHECK_REQUIRED';
     }
-    assertOwned();response=recovered?.control?recovered:undefined;if(recovered?.recoveryKind==='begin-v1')selected='';if(recovered&&pendingLocalSave&&!c.hasUnknown()){localBase=null;localSnapshot=null;localGeneration=null;pendingLocalSave=false;clearPhotoFiles(true);}}const result=response||await c.read();assertOwned();control=result.control;if(beginRecovery?.acknowledged===true&&confirmedBegin(result)){sessionStorage.removeItem('tooling-begin-recovery:'+actor);beginRecovery=null;selected='';error='';}if(beginRecovery)error=beginUnconfirmed();if(!control.versions.some(v=>v.id===selected))selected=open()?.id||active()?.id||'';
+    assertOwned();response=recovered?.control?recovered:undefined;if(recovered?.recoveryKind==='begin-v1')selected='';if(recovered&&pendingLocalSave&&!c.hasUnknown()){localBase=null;localSnapshot=null;localGeneration=null;pendingLocalSave=false;clearPhotoFiles(true);}}
+  const settledBegin=response?.operationKind==='begin-v1'&&response.recoveryKind==='begin-v1'&&response.receipt?.operationId;
+  if(response&&!settledBegin)response=response.receipt?.operationId&&c.verifiedReadback?.(response,response.receipt.operationId);
+  const result=response||await c.read(undefined,{requireAcceptedAccess:true,isCurrent:current});
+  assertOwned();control=result.control;
+  if(result.permissions?.view===true&&Number.isSafeInteger(result.revision)&&result.revision>=0)
+   saveReadBasis.set(control,{client:c,identity:window.ProcessSync.identity,identityEpoch:window.ProcessSync.identityGeneration?.(),revision:result.revision});
+  if(beginRecovery?.acknowledged===true&&confirmedBegin(result)){sessionStorage.removeItem('tooling-begin-recovery:'+actor);beginRecovery=null;selected='';error='';}if(beginRecovery)error=beginUnconfirmed();if(!control.versions.some(v=>v.id===selected))selected=open()?.id||active()?.id||'';
   for(const v of control.versions)caseVersionNumbers.set(v.id,v.number);
-  if((control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id))){let cursor='';try{do{const {response:r,body:metadata}=await boundedToolingRead('/api/tooling/workflow?uiHistory=1'+(cursor?'&versionBefore='+encodeURIComponent(cursor):''),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);assertOwned();for(const v of metadata.versions.rows)caseVersionNumbers.set(v.id,v.number);cursor=metadata.versions.next||'';}while(cursor&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id)));}catch{assertOwned();error=t('Không tải được số phiên bản lịch sử; tải lại để thử lại','歷史版本編號載入失敗；重新載入重試');}}
-  if(!beginRecovery)scheduleChecks(result);
+  if(reviewHost?.isConnected&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id))){let cursor='';try{do{const {response:r,body:metadata}=await boundedToolingRead('/api/tooling/workflow?uiHistory=1'+(cursor?'&versionBefore='+encodeURIComponent(cursor):''),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);assertOwned();for(const v of metadata.versions.rows)caseVersionNumbers.set(v.id,v.number);cursor=metadata.versions.next||'';}while(cursor&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id)));}catch{assertOwned();error=t('Không tải được số phiên bản lịch sử; tải lại để thử lại','歷史版本編號載入失敗；重新載入重試');}}
+  if(!beginRecovery&&host?.isConnected&&host.dataset.activeTab==='quality-mold-equipment')scheduleChecks(result);
   masterRevision=result.revision;if(moldEnabled()&&moldLiveDisplay())updatePieceSummary(masterRevision);
  }
  function confirmedBegin(result){
@@ -297,7 +306,18 @@
  async function prepareLocalSave(){
   const c=client,owner=actor,identity=window.ProcessSync?.identity,identityEpoch=window.ProcessSync?.identityGeneration?.(),epoch=viewEpoch,selectedId=selected,basis=localBase,snapshot=localSnapshot,generation=localGeneration||flow()?.generation,delivery=window.ProcessSync?.captureDelivery?.();
   const owns=()=>c===client&&owner===actor&&owner===window.ProcessSync?.identity?.id&&epoch===viewEpoch&&selectedId===selected&&basis===localBase&&snapshot===localSnapshot&&!window.ProcessSync?.requiresReload&&(typeof identityEpoch==='number'?identityEpoch===window.ProcessSync?.identityGeneration?.():identity===window.ProcessSync?.identity)&&(!delivery||window.ProcessSync.isCurrentDelivery?.(delivery)!==false);
-  const original=localChanges();let fresh=await c.read(undefined,{requireAcceptedAccess:true}),f=fresh.control?.workflow;
+  const original=localChanges(),serverControl=control,pin=saveReadBasis.get(serverControl);
+  const readOptions={requireAcceptedAccess:true,isCurrent:owns};
+  const canCompare=pin&&pin.client===c&&pin.identity===identity&&pin.identityEpoch===identityEpoch;
+  let fresh=await c.read(canCompare?'state:'+pin.revision:undefined,readOptions);
+  if(!owns())throw Error('DELIVERY_SUPERSEDED');
+  if(fresh.unchanged===true&&!fresh.control){
+   if(fresh.permissions?.view!==true||fresh.permissions?.edit!==true||fresh.permissions?.save!==true)throw Error('PENDING_OR_PERMISSION_LOCKED');
+   // The endpoint reauthorizes before answering an exact global revision. Drift returns the full model.
+   if(canCompare&&fresh.revision===pin.revision&&control===serverControl)fresh={...fresh,control:serverControl};
+   else fresh=await c.read(undefined,readOptions);
+  }
+  let f=fresh.control?.workflow;
   const check=()=>{if(!owns())throw Error('DELIVERY_SUPERSEDED');if(f?.generation!==generation||flow()?.generation!==generation)throw Error('STALE_GENERATION');if(fresh.permissions?.view!==true||fresh.permissions?.edit!==true||fresh.permissions?.save!==true||f.pendingId||!fresh.control.versions.some(v=>v.status==='draft'))throw Error('PENDING_OR_PERMISSION_LOCKED');};
   for(;;){check();
   const value=path=>{let v=f.working;for(const part of path)v=typeof part==='string'?v?.[part]:Array.isArray(v)?v.find(row=>row.id===part.id):undefined;return v;};
@@ -340,13 +360,15 @@
  }
  function currentLocation(s,id,transfers=s.transfers,tool=s.tools.find(r=>r.id===id)){
   const effective=new Map(),roots=new Map();
-  transfers.forEach(tr=>{
-   if(tr.toolId!==id)return;
+  for(let i=0;i<transfers.length;i++){
+   if(!(i in transfers))continue;
+   const tr=transfers[i];
+   if(tr.toolId!==id)continue;
    const key=tr.correctionOf?roots.get(tr.correctionOf):tr.id;
-   if(!key)return;
+   if(!key)continue;
    roots.set(tr.id,key);
    effective.set(key,tr);
-  });
+  }
   let location=tool?.location;
   for(const tr of effective.values()){
    const holders=tr.to.kind==='internal'?s.custodians:s.suppliers;
@@ -588,14 +610,14 @@
  }
  async function showIqcDetail(id){const d=makeDialog(t('Nguồn IQC đã duyệt','正式 IQC 來源'),`<p data-status>${h(t('Đang tải…','載入中…'))}</p><div data-iqc-detail-body></div>${button('data-close',t('Trở lại dụng cụ','返回器具'))}`);d.querySelector('[data-close]').onclick=guardWorking(d.querySelector('[data-close]'),()=>d.close());try{const {response,body:result}=await boundedToolingRead('/api/tooling/iqc?partId='+encodeURIComponent(id),{cache:'no-store'});if(!response.ok)throw Error(result.error);if(!d.isConnected)return;d.querySelector('[data-status]').textContent=(result.sourceStatus==='removed'?t('Nguồn đã bị gỡ; nội dung lưu trữ','來源已移除；保留固定歷史'):result.sourceStatus==='disabled'?t('Đã ngưng sử dụng','已停用'):t('Dữ liệu đã duyệt','正式生效資料'))+' · '+result.versionId;window.IQCMasterUI.renderApprovedDetail(d.querySelector('[data-iqc-detail-body]'),result.snapshot,id,showPhoto);}catch(e){if(d.isConnected)d.querySelector('[data-status]').textContent=e.message;}}
  function reviewHTML(){return`<section class="tooling-page" data-i18n-skip="true"><h3>${h(title())}</h3><div data-tooling-review><p>${h(t('Đang tải hồ sơ…','正在載入案件…'))}</p></div></section>`;}
- async function showReview(id){if(!id)return;try{const {reviewCase:c}=await transport().reviewCase(id);await window.openSharedDraftHistory({client,caseId:c.id,editable:()=>false,onApplied:async()=>{}});}catch(e){error=e.message;paint();}}
+ async function showReview(id){if(!id)return;try{await window.openSharedDraftHistory({client:transport(),caseId:id,editable:()=>false,onApplied:async()=>{}});}catch(e){error=e.message;paint();}}
  function paintReview(){const area=reviewHost?.querySelector('#review-tooling [data-tooling-review]')||reviewHost?.querySelector('[data-tooling-review]');if(!area)return;const cases=flow()?.cases||[],pending=cases.filter(c=>c.status==='pending'),history=cases.filter(c=>c.status!=='pending').slice().reverse(),preserve=window.VersionDraftUI.preserveView(area);
   const card=c=>`<details class="vd-review-case" data-case-id="${h(c.id)}" ${c.status==='pending'?'open':''}><summary><strong>${h(title())} · V${h(caseVersionNumbers.get(c.id)||'—')} · ${h(c.status==='approved'?t('Đã duyệt','已核准'):window.VersionDraftUI.t(c.status))}</strong><small>${h(c.actor.name)} · ${h(window.VersionDraftUI.date(c.at))}</small></summary><p>${h(t('Lý do gửi: ','送審原因：')+c.reason)}</p>${c.result?`<p>${h(t('Đã xử lý: ','確認結果：')+(c.result.actor?.name||'')+' · '+window.VersionDraftUI.date(c.result.at))}</p>`:''}${c.result?.reason?`<p>${h(t('Ý kiến xác nhận: ','確認意見：')+c.result.reason)}</p>`:''}${button(`data-tooling-compare="${h(c.id)}"`,t('Xem nội dung / trước và sau','查看內容／前後差異'))}${c.contentIssues?.issues.length?`<p class="tooling-notice">${c.contentIssues.issues.length} ${h(t('mục cần bổ sung; không chặn duyệt','項待補；不阻擋核准'))}</p>`:''}${c.status==='pending'?`<div class="vd-actions">${button(`data-tooling-action="approve" data-case="${h(c.id)}"`,t('Duyệt','核准'),!client?.permission('approve'),'signal')}${button(`data-tooling-action="return" data-case="${h(c.id)}"`,t('Trả lại','發回'),!client?.permission('return'))}${button(`data-tooling-action="withdraw" data-case="${h(c.id)}"`,t('Rút hồ sơ','撤回'),!client?.permission('withdraw'))}</div>`:''}</details>`;
   area.innerHTML=pending.map(card).join('')||`<p>${h(t('Không có hồ sơ chờ duyệt','目前沒有待審案件'))}</p>`;area.insertAdjacentHTML('beforeend',`<details class="quality-review-history"><summary>${h(t('Lịch sử duyệt và nội dung','確認歷史與內容'))} · ${history.length}</summary>${history.map(card).join('')||`<p>${h(t('Chưa có lịch sử duyệt','尚無確認歷史'))}</p>`}</details>`);area.querySelectorAll('[data-tooling-compare]').forEach(b=>b.onclick=()=>showReview(b.dataset.toolingCompare));area.querySelectorAll('[data-tooling-action]').forEach(b=>b.onclick=()=>reviewAction(b.dataset.toolingAction,b.dataset.case));if(error||client?.hasUnknown()){
    const p=document.createElement('p');p.className=error?'tooling-error':'tooling-notice';
    p.textContent=toolingErrorText(error||'UNKNOWN_OPERATION_CHECK_REQUIRED');area.append(p);
   }preserve();}
- async function reviewAction(action,id){await run(async()=>{const c=flow().cases.find(c=>c.id===id);const confirmed=await window.VersionDraftUI.confirmReview({action:action==='return'?'reject':action,scope:scope(),selfReview:action!=='withdraw'&&c.actor.id===actor});if(confirmed)await command(action,{caseId:id,...confirmed});});}
+ async function reviewAction(action,id){await run(async()=>{const c=flow().cases.find(c=>c.id===id);const confirmed=await window.VersionDraftUI.confirmReview({action:action==='return'?'reject':action,scope:scope(),selfReview:action!=='withdraw'&&c.actor.id===actor});if(confirmed)return command(action,{caseId:id,...confirmed});});}
  // Pre-v1 Begin markers lack server operation IDs. Departure may retain the
  // exact marker, but it never converts a GET into a receipt or enables a retry.
  const legacyBeginPins=new WeakMap();

@@ -2,6 +2,8 @@
 
 The supplier filter groups transfers by tool for each list render and follows corrections in their original order. Form Apply keeps a private copy of the original draft basis. Each subsequent edit copies the affected collection and row. Explicit Save compares against that original basis, resolves conflicts against a fresh authorized read and uses the existing atomic workflow command. Opening an approved piece still reads current inspection locks before enabling its managed dates.
 
+A changed Save rechecks permissions and the exact global state revision before comparing edits. Revision drift returns the full current server model for conflict resolution. After a mutation the master and review screens use the transport's verified full readback. Review cards load version labels and fixed-case detail on their own route. The data screen loads its complete validation results and piece statuses. Validation groups transfers for each snapshot before checking custody and preserves correction order.
+
 ## 2026-11-13 — Cloud integration candidate
 
 Tooling now stages File previews until explicit Save, compares grouped conflicts,
