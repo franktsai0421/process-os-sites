@@ -71,8 +71,18 @@ void test('the mold shell touches only its two new and five reviewed existing as
   const script = url => '    <script data-process-src="'+url+'"></script>';
   const moldBaseline='5e61948f1592eb1472c0a324d384550c18e3e1c5';
   if(spawnSync('git',['cat-file','-e',moldBaseline+':'+path]).status===0){
-    assert.equal(noMoldShell.replace(/\r\n/g,'\n'),show(moldBaseline).toString('utf8').replace(/\r\n/g,'\n'),
-      'no other script, style, AB, FQC, IQC or normal equipment asset is retagged');
+    // Undo only the two approved catalog cache bumps before comparing the frozen shell.
+    let frozenShell = noMoldShell;
+    for (const [asset, prior] of [
+      ['fqc-master.js', '20261127-fqc-code-owner1'],
+      ['iqc-master.js', '20261127-calibration'],
+    ]) {
+      const current = script(asset + '?v=20261202-equipment-catalog');
+      assert.equal(frozenShell.split(current).length, 2, asset);
+      frozenShell = frozenShell.replace(current, script(asset + '?v=' + prior));
+    }
+    assert.equal(frozenShell.replace(/\r\n/g,'\n'),show(moldBaseline).toString('utf8').replace(/\r\n/g,'\n'),
+      'no other script or style asset is retagged');
     for(const asset of ['mold-inspection.js','mold-inspection.css',...moldExistingAssetBaselines.map(([name])=>name)]){
       assert.equal(shell.split(asset+'?v=20261201-test-mold').length,2,asset);
     }
