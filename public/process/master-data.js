@@ -1150,7 +1150,24 @@
         },
       });
       approvalSection = review.view;
-      bindApprovalMaster = function(){review.bind();const missing=window.MasterReview.readableScopes().filter(scope=>!sharedLoaded.has(scope)&&!sharedLoading.has(scope));if(!missing.length)return;const generation=deliveryGeneration;dataError=null;missing.forEach(s=>sharedLoading.add(s));dataReady=Promise.all(missing.map(s=>shared.load(s).then(()=>{if(ownsDelivery(generation))sharedLoaded.add(s);}))).then(()=>{if(ownsDelivery(generation))render();}).catch(e=>{if(ownsDelivery(generation)){dataError=e;toast(displayDraftError(e));}}).finally(()=>{if(ownsDelivery(generation))missing.forEach(s=>sharedLoading.delete(s));});};
+      bindApprovalMaster = function(){
+        review.bind();
+        const missing = window.MasterReview.readableScopes().filter(scope => !sharedLoaded.has(scope) && !sharedLoading.has(scope));
+        if (!missing.length) return;
+        const generation = deliveryGeneration;
+        dataError = null;
+        missing.forEach(scope => sharedLoading.add(scope));
+        dataReady = Promise.all(missing.map(async scope => {
+          await shared.load(scope);
+          if (ownsDelivery(generation)) sharedLoaded.add(scope);
+        })).then(() => {
+          if (ownsDelivery(generation)) review.redraw();
+        }).catch(error => {
+          if (ownsDelivery(generation)) { dataError = error; toast(displayDraftError(error)); }
+        }).finally(() => {
+          if (ownsDelivery(generation)) missing.forEach(scope => sharedLoading.delete(scope));
+        });
+      };
     }
   }
   let moduleDeparture;
