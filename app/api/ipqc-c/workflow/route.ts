@@ -21,7 +21,14 @@ const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:respon
 async function access(request:Request,state:State,phase:Awaited<ReturnType<typeof createIpqcCPermissionPhase>>) {
   const check=phase.allowed;
   const rights=await workflowAccess(request,state,check);
-  return {...rights,approve:phase.finalApprove(),return:check('ipqc-c.view')&&check('ipqc-c.return'),save:rights.edit||rights.save,restore:rights.edit&&await restoreAllowed(request,state,check),create:rights.edit&&await check('ipqc-c.create'),delete:rights.edit&&await check('ipqc-c.delete')};
+  return {...rights,
+    approve:phase.finalApprove(),
+    return:check('ipqc-c.view')&&check('ipqc-c.return'),
+    save:rights.edit||rights.save,
+    restore:rights.edit&&await restoreAllowed(request,state,check),
+    create:rights.edit&&check('ipqc-c.create'),
+    delete:rights.edit&&check('ipqc-c.delete'),
+  };
 }
 function readControl(state:State):IpqcWorkflowControl {const prepared=state.recordStorage?.models.get(KEY);return prepared?parseIpqcControl(state.values[KEY],prepared):copyIpqc(parseIpqcControl(state.values[KEY]));}
 function projection(control:IpqcWorkflowControl, actor:{id:string;name:string},at:string,closeRound=false) {
