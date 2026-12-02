@@ -1,4 +1,4 @@
-import {calibrationEquipmentDependency} from './equipment-catalog.mjs';
+import {activeEquipmentIndex} from './equipment-catalog.mjs';
 import {itemCodeReview,approvedCodes,requireItemCode,prepareItemCodes,validateItemCodes} from './quality-item-code';
 import {fqcCodeOwner} from '../public/process/fqc-code-owner.mjs';
 import {activeErrorRows,validateErrorCodeChanges} from './manual-error-code';
@@ -17,7 +17,7 @@ const fields={errors:['code','name','isDeleted'],items:['checkNo','name','descri
 const text=(value:unknown)=>typeof value==='string'?value:typeof value==='number'?String(value):'';
 export function fqcWorkflowAdapter():WorkflowAdapter<FqcSnapshot,FqcLibrary>{
  let root:{schemaVersion:number;libraries:Record<string,FqcLibrary>},numbers:Map<string,number|string>,abGuard:{versionId:string;codes:string[]}|null=null;
- let effectiveEquipment=new Map<string,{enabled?:boolean}>();
+ let effectiveEquipment:Pick<Map<string,{enabled?:boolean}>,'get'|'has'>=new Map();
  const matrixCatalog=new WeakMap<object,{code:string;category?:string;name?:string;specification?:string}[]|null>();
  return{key:'qualityMasterControl',scope:'fqc',empty:()=>({errors:[],items:[]}),photoPrefix:'fqc/photos/',photoIds:()=>[],
    requiresCreate:(_control,command)=>command.action==='save'&&command.moduleAction==='save-local-v1'&&Array.isArray(command.input?.reviveRows)&&command.input.reviveRows.length>0,
@@ -34,8 +34,7 @@ export function fqcWorkflowAdapter():WorkflowAdapter<FqcSnapshot,FqcLibrary>{
    abGuard=effective&&stableDraftJSON(effective.snapshot)===stableDraftJSON(master.active?.AB)?{versionId:effective.id,codes:master.active.AB.products.map((p:{code:string})=>p.code).sort()}:null;
    // Retain this CAS attempt's parsed catalog without cloning or mutating it for ordinary operations.
    const matrixProducts=abGuard&&Array.isArray(master?.active?.AB?.products)?master.active.AB.products:null;
-   const eq=calibrationEquipmentDependency(parse(state.values.routineEquipmentControl,{})) as {activeVersionId?:string;versions?:{id:string;status:string;equipment:{id:string;enabled?:boolean;assetCode:string;pieceMark:string;name?:string;nameVi?:string;spec?:string;photoId?:string}[]}[]};
-   const choices=new Map((eq.versions?.find(v=>v.id===eq.activeVersionId&&v.status==='approved')?.equipment||[]).map(e=>[e.id,e]));
+   const choices=activeEquipmentIndex(state.values.routineEquipmentControl,parse);
    effectiveEquipment=choices;
    const itemCodePolicy = {reserveDeleted:false, describe:fqcCodeOwner.bind(null,'checkNo')};
    const itemReview = itemCodeReview(control,'checkNo',undefined,itemCodePolicy);

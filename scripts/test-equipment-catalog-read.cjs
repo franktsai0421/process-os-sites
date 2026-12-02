@@ -34,6 +34,17 @@ const checks=[];async function check(name,run){await run();checks.push(name);}
  await check('unauthenticated and unrelated-role callers do not fetch equipment aggregate',async()=>{
   for(const req of [new Request('https://equipment-fixture.invalid'+path),await request('denied'),await request('other')]){metrics();const r=await get(req);assert.equal(r.response.status,403);assert(!reads.includes(equipmentKey));}
  });
+ await check('IQC narrow read preserves the full equipment gate and projects only approved data',async()=>{
+  const iqcPath='/api/routine-equipment?catalog=iqc-effective';
+  metrics();const legacy=await get(await request('equipment-reader','/api/routine-equipment'));const full=metrics();
+  const result=await get(await request('equipment-reader',iqcPath));const lean=metrics();
+  assert.equal(legacy.response.status,200);assert.equal(result.response.status,200);
+  assert.deepEqual(result.body.control.versions[0].equipment,current.equipment);
+  assert.equal(result.body.control.versions.length,1);assert.equal(result.body.calibrationFacts,undefined);
+  assert(lean.gets<full.gets);assert(lean.bytes<full.bytes);
+  for(const who of ['other','denied']){metrics();const r=await get(await request(who,iqcPath));assert.equal(r.response.status,403);assert(!reads.includes(equipmentKey));}
+  assert.equal((await get(await request('equipment-reader',iqcPath+'&extra=1'))).response.status,400);
+ });
  await check('records response never reads unrelated aggregate or superseded/draft equipment bodies',async()=>{
   metrics();const r=await get(await request());assert.equal(r.response.status,200);assert(!reads.includes(envelope.__processRecords.values.iqcMasterControl.key));
   const aggregate=JSON.parse(objects.get(equipmentKey));for(const v of aggregate.versions.filter(v=>v.id!=='active'))assert(!reads.includes(v.equipment.__immutableBody.key));
