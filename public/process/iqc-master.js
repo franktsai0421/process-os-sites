@@ -1308,6 +1308,18 @@
     const equipmentPhoto = eq => eq?.photoId ? `/api/routine-equipment/photo?id=${encodeURIComponent(eq.photoId)}` : eq?.photoPath || eq?.photoSource?.webPath || '';
     const equipmentName = eq => eq?.name || eq?.nameVi || eq?.nameZh || '';
     const searchKey = value => String(value || '').replace(/đ/g, 'd').replace(/Đ/g, 'D').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    // Reuse only a concurrent request inside this editor, not a stale catalog.
+    let equipmentRead = null;
+    function readEffectiveEquipment() {
+      if (equipmentRead) return equipmentRead;
+      equipmentRead = fetch('/api/routine-equipment?catalog=iqc-effective', { cache: 'no-store' })
+        .then(async response => {
+          const data = await response.json();
+          if (!response.ok) throw Error(data.error || `HTTP ${response.status}`);
+          return data;
+        }).finally(() => { equipmentRead = null; });
+      return equipmentRead;
+    }
     function openEquipmentPicker() {
       if(!owner.current())return;
       const { overlay: picker, close: closePicker, owner: pickerOwner } = dialog(`<div class="iqc-equipment-picker"><header><h3>${t('選擇檢具與測試設備','Chọn dụng cụ / thiết bị đo')}</h3><button type="button" class="button ghost" data-close>${t('返回','Quay lại')}</button></header><div class="iqc-equipment-picker-body"><p id="iqc-picker-status" role="status">${t('載入目前生效設備…','Đang tải thiết bị đang hiệu lực…')}</p><div id="iqc-picker-filters" hidden><label>${t('類別','Nhóm')}<select id="iqc-picker-category"></select></label><label>${t('子類別','Phân nhóm')}<select id="iqc-picker-subcategory"></select></label><label>${t('規格群組','Nhóm quy cách')}<select id="iqc-picker-group"></select></label><label>${t('搜尋設備','Tìm thiết bị')}<input type="search" id="iqc-picker-search" placeholder="${t('編號、名稱、規格…','Mã, tên, quy cách…')}"></label></div><div id="iqc-picker-list"></div></div><footer><button type="button" class="button ghost" data-close>${t('取消','Hủy')}</button></footer></div>`);
@@ -1343,11 +1355,8 @@
         if(!owner.current()||!pickerOwner.current())return;
         status.textContent = t('載入目前生效設備…','Đang tải thiết bị đang hiệu lực…');
         try {
-          const response = await fetch('/api/routine-equipment', { cache: 'no-store' });
+          const data = await readEffectiveEquipment();
           if(!owner.current()||!pickerOwner.current())return;
-          const data = await response.json();
-          if(!owner.current()||!pickerOwner.current())return;
-          if (!response.ok) throw Error(data.error || `HTTP ${response.status}`);
           const version = data.control?.versions?.find(row => row.id === data.control.activeVersionId && row.status === 'approved');
           if (!version) throw Error(t('目前沒有生效檢具版本','Chưa có phiên bản thiết bị hiệu lực'));
           if(!owner.current()||!pickerOwner.current())return;
@@ -1396,7 +1405,7 @@
     updateMode();
     if (selectedEqId) {
       const currentId = selectedEqId;
-      void fetch('/api/routine-equipment', { cache: 'no-store' }).then(response => owner.current()&&response.ok ? response.json() : null).then(data => {
+      void readEffectiveEquipment().then(data => {
         if (!owner.current() || selectedEqId !== currentId) return;
         const version = data?.control?.versions?.find(row => row.id === data.control.activeVersionId && row.status === 'approved');
         const current = version?.equipment?.find(eq => eq.id === currentId);

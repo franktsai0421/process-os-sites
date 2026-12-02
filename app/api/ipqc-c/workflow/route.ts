@@ -1,4 +1,4 @@
-import {calibrationEquipmentDependency} from '@/lib/equipment-catalog.mjs';
+import {activeEquipmentIndex} from '@/lib/equipment-catalog.mjs';
 import { equipmentTransferRead,equipmentTransferView,equipmentTransferMetadata,firstTransferGeneration, transferDraftState, requireTransferDraft, planCleanTransfer, type TransferProof } from '@/lib/equipment-transfer-guard';
 import {approvedVersion,approvedVersions,approvedVersionEvidence} from '@/lib/approved-history';
 import {ipqcCFinalReviewAllowed} from '@/lib/ipqc-c-access';
@@ -12,7 +12,6 @@ import { readSharedStateRow, readState, identity, can, createIpqcCPermissionPhas
 import { parseIpqcControl, activeIpqc, openIpqc, copyIpqc } from '@/lib/ipqc-c';
 import { beginIpqcWorkflow, applyIpqcWorkflow, ipqcWorkflowContext, publicIpqcWorkflow, type IpqcWorkflowControl, type IpqcWorkflowCommand } from '@/lib/ipqc-c-workflow';
 import { DraftConflict, type DraftPermission } from '@/lib/shared-draft';
-import type { EquipmentVersion } from '@/lib/routine-equipment';
 import {compactWorkflowPayload,expandWorkflowCommand,workflowCommandFingerprint,isWorkflowDigestFingerprint} from '@/lib/workflow-wire';
 import {otherReviewerAvailable,workflowInterfaceMetadata,workflowAccess} from '@/lib/versioned-shared-workflow';
 import {recordJSONResponse} from '@/lib/state-records-response';
@@ -191,9 +190,7 @@ export async function POST(request:Request) {
       if(body.command&&(!existingReceipt||isWorkflowDigestFingerprint(existingReceipt.fingerprint)))context.commandFingerprint=await workflowCommandFingerprint(body.command);
       const originalStructure=context.structure;
       const preserveStructuralEquipment=body.command?.action==='save'&&body.command.localChanges?.some(change=>['revive-error','revive-item','delete-error','delete-item'].includes(change.moduleAction||''));
-      const equipment=calibrationEquipmentDependency(parse(state.values.routineEquipmentControl,{})) as {activeVersionId?:string;versions?:EquipmentVersion[]};
-      const effective=equipment.versions?.find(v=>v.id===equipment.activeVersionId&&v.status==='approved');
-      const selected=new Map((effective?.equipment||[]).map(e=>[e.id,e]));
+      const selected=activeEquipmentIndex(state.values.routineEquipmentControl,parse);
       context.structure=(content,previous)=>{
         try { originalStructure(content,previous); }
         catch (error) { if(error instanceof DraftConflict)throw error; throw new DraftConflict('INVALID_STRUCTURE',422); }

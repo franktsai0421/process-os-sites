@@ -1,4 +1,4 @@
-import {calibrationEquipmentDependency} from '@/lib/equipment-catalog.mjs';
+import {calibrationEquipmentDependency,firstEquipmentRowsById} from '@/lib/equipment-catalog.mjs';
 import {chooseItemCode,prepareItemCodes,validateItemCodes} from '../../../lib/quality-item-code';
 import {DraftConflict} from '../../../lib/shared-draft';
 import {manualErrorCode} from '../../../lib/manual-error-code';
@@ -41,13 +41,16 @@ function equipmentChoices(values: Record<string,string>) {
   const active = control?.versions?.find(v => v.id === control.activeVersionId && v.status === 'approved');
   if (!active) return [];
   const tree = hierarchy(active);
+  const groupsById=firstEquipmentRowsById(tree.groups);
+  const categoriesById=firstEquipmentRowsById(tree.categories);
+  const subcategoriesById=firstEquipmentRowsById(tree.subcategories);
   return active.equipment.map(e => {
-    const group = tree.groups.find(g => g.id === e.groupId);
+    const group = groupsById.get(e.groupId);
     return { id:e.id, assetCode:e.assetCode || '', pieceMark:e.pieceMark || '',
       name:e.name || e.nameVi || '', photoId:e.photoId || '', spec:e.spec || '',
       categoryId:group?.categoryId || '', subcategoryId:group?.subcategoryId || '', groupId:e.groupId,
-      category:tree.categories.find(c => c.id === group?.categoryId)?.name || e.category || '',
-      subcategory:tree.subcategories.find(c => c.id === group?.subcategoryId)?.name || e.subcategory || '',
+      category:categoriesById.get(group?.categoryId)?.name || e.category || '',
+      subcategory:subcategoriesById.get(group?.subcategoryId)?.name || e.subcategory || '',
       group:equipmentGroupLabel(group?.name || group?.nameVi || ''), available:e.enabled !== false };
   });
 }

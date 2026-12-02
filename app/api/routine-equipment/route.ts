@@ -44,9 +44,10 @@ type WriteBody = {
 
 // A narrow read-only FQC dependency, never a workflow/write baseline. Authorize
 // before records I/O; keep the same pinned snapshot semantics as the full GET.
-async function effectiveCatalog(request: Request) {
+async function effectiveCatalog(request: Request, iqc = false) {
   const auth = await readState({keys:[...identityKeys]}), actor = await identity(request, auth);
-  if (!actor || !(await can(request, auth, 'view:data')) && !(await can(request, auth, 'view:approval')))
+  if (!actor || !(iqc ? await can(request, auth, 'equipment.view') :
+        await can(request, auth, 'view:data') || await can(request, auth, 'view:approval')))
     return reply({error:'沒有查看檢具資料的權限'},403);
   const values = auth.recordStorage
     ? (await decodeRecordValues(env.STATE_ARCHIVE,auth.recordStorage.envelope,{keys:[KEY],projectValue:projectEquipmentCatalog})).values
@@ -96,8 +97,12 @@ async function deletionCheck(request:Request,id:string){
 export async function GET(request: Request) {
   try {
     if(new URL(request.url).searchParams.has('fixtureDiagnostic'))return fixtureDiagnosticGET(request);
-    if (new URL(request.url).searchParams.get('catalog') === 'effective') return await effectiveCatalog(request);
     const query=new URL(request.url).searchParams;
+    if (query.get('catalog') === 'effective') return await effectiveCatalog(request);
+    if (query.get('catalog') === 'iqc-effective') {
+      if ([...query].length !== 1) return reply({error:'INVALID_READ_QUERY'},400);
+      return await effectiveCatalog(request,true);
+    }
     if(query.has('deletionCheck'))return await deletionCheck(request,query.get('deletionCheck')||'');
     if(query.has('fixtureRemoval')){
       const auth=await readState({keys:[...identityKeys,'processAccessControl','maintenanceMode']});

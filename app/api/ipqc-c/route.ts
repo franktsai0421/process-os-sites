@@ -1,4 +1,4 @@
-import {calibrationEquipmentDependency} from '@/lib/equipment-catalog.mjs';
+import {calibrationEquipmentDependency,firstEquipmentRowsById} from '@/lib/equipment-catalog.mjs';
 import {chooseItemCode,prepareItemCodes,validateItemCodes} from '../../../lib/quality-item-code';
 import {DraftConflict} from '../../../lib/shared-draft';
 import {manualErrorCode} from '../../../lib/manual-error-code';
@@ -75,11 +75,12 @@ export async function GET(request: Request) {
     const effective = equipment?.versions?.find(v => v.id === equipment.activeVersionId && v.status === 'approved');
     const tree = effective ? hierarchy(effective) : { categories:[], subcategories:[], groups:[] };
     const groups = tree.groups.map(g => ({ ...g, name: equipmentGroupLabel(g.name || g.nameVi || g.nameZh || g.id) }));
+    const groupsById=firstEquipmentRowsById(groups);
     const equipmentChoices = (effective?.equipment || []).map(item => ({ id:item.id,
       assetCode:item.assetCode || '',pieceMark:item.pieceMark || '',name:item.name || item.nameVi || '',
       photoId:item.photoId || '',groupId:item.groupId || '',spec:typeof item.spec === 'string' ? item.spec : '',
-      categoryId:groups.find(g => g.id === item.groupId)?.categoryId || '',
-      subcategoryId:groups.find(g => g.id === item.groupId)?.subcategoryId || '',
+      categoryId:groupsById.get(item.groupId)?.categoryId || '',
+      subcategoryId:groupsById.get(item.groupId)?.subcategoryId || '',
       available:item.enabled !== false }));
     const body={ revision: state.revision, control: publicIpqcWorkflow(parseIpqcControl(state.values[KEY],state.recordStorage?.models.get(KEY)),phase.allowed('approval.compare'),caseMetadata),
       catalog: catalog(state.values), equipmentGroups: groups, equipment:equipmentChoices,

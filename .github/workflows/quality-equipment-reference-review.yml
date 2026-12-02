@@ -1,0 +1,28 @@
+name: Quality equipment reference review
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'lib/equipment-catalog.mjs'
+      - '.github/workflows/quality-equipment-reference-review.yml'
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --incremental false
+      - run: node scripts/test-equipment-catalog-read.cjs
+      - run: node scripts/test-fqc-catalog-read.mjs
+      - run: node scripts/test-ipqc-ab-lazy-equipment.cjs
+      - run: node --test tests/quality-equipment-index.test.mjs tests/iqc-effective-equipment-client.test.mjs tests/ipqc-ab-equipment-references.test.mjs tests/quality-submission-fences.test.mjs

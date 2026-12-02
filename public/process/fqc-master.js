@@ -715,7 +715,9 @@
         };
         if (!['categories', 'subcategories', 'issues'].every(key => Array.isArray(catalog[key]))) throw Error('EQUIPMENT_CATALOG_INVALID');
       }
-      const commit = () => { assertCurrent(); equipmentCache = catalog; equipmentCacheCurrent = cacheOwner; equipmentLoadError = null; return catalog; };
+      const byId = new Map();
+      for (const row of catalog.equipment) if (!byId.has(row.id)) byId.set(row.id, row);
+      const commit = () => { assertCurrent(); catalog.byId = byId; equipmentCache = catalog; equipmentCacheCurrent = cacheOwner; equipmentLoadError = null; return catalog; };
       return commit();
     } catch (e) {
       // A previous request must not erase a newer verified result or its error.
@@ -727,7 +729,7 @@
     }
   }
   function getCachedEquipment(id) {
-    return equipmentCacheCurrent() ? equipmentCache?.equipment?.find(e => e.id === id) || null : null;
+    return equipmentCacheCurrent() ? equipmentCache?.byId?.get(id) || null : null;
   }
   function eqPhotoUrl(item) {
     if (!item) return '';
@@ -1775,7 +1777,7 @@
     let pickerGrp = '';
     let pickerSearch = '';
 
-    const initialEq = catalog.equipment.find(e => e.id === currentSelectedId);
+    const initialEq = catalog.byId.get(currentSelectedId);
     if (initialEq) {
       pickerCat = initialEq.categoryId || '';
       pickerSub = initialEq.subcategoryId || '';
@@ -1899,7 +1901,7 @@
       listEl.querySelectorAll('[data-select-eq]').forEach(btn => {
         btn.onclick = guardWorking(btn,() => {
           const id = btn.dataset.selectEq;
-          const eq = catalog.equipment.find(e => e.id === id);
+          const eq = catalog.byId.get(id);
           if (eq && !equipmentUnavailableReason(eq, catalog)) {
             onSelect(eq);
             closeModal(overlay);
