@@ -63,7 +63,7 @@
     return sharedClient;
   }
   const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  function snapshotChanges(base,next){const patches=[],guards=[];
+  function snapshotChanges(base,next,{localDisplay=false}={}){const patches=[],guards=[];
     for(const collection of ['categories','suppliers','parts','errors','items']){
       // Preserve first-match semantics and source order while avoiding quadratic ID scans.
       const indexed=base[collection].every(row=>typeof row.id==='string')&&next[collection].every(row=>typeof row.id==='string');
@@ -72,7 +72,9 @@
       for(const old of base[collection])if(indexed?!nextIds.has(old.id):!next[collection].some(row=>row.id===old.id)){const path=[collection,{id:old.id}];patches.push({op:'remove',path});guards.push({path,value:old});}
       for(const row of next[collection]){const old=indexed?baseById.get(row.id):base[collection].find(value=>value.id===row.id);
         if(!old){patches.push({op:'insert',path:[collection],value:row});continue;}
-        for(const [field,value]of Object.entries(row))if(field!=='equipmentSnapshot'&&value!==undefined&&!equal(value,old[field])){
+        // Keep the selected card with its ID in page-local edits. The server derives the saved snapshot.
+        const changedEquipment=localDisplay&&collection==='items'&&row.equipmentId!==old.equipmentId;
+        for(const [field,value]of Object.entries(row))if((field!=='equipmentSnapshot'||changedEquipment)&&value!==undefined&&!equal(value,old[field])){
           const path=[collection,{id:row.id},field];patches.push({op:'set',path,value});
           guards.push({path,value:old[field]});
         }
@@ -216,6 +218,12 @@
   host.addEventListener('process-delivery-invalidated',cancelSaveComparison);
   const saveJSON=value=>JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
   const saveEqual=(a,b)=>saveJSON(a)===saveJSON(b);
+  // Draft inputs are JSON snapshots. Most comparisons keep the same property order.
+  // Still compare the contents on every check, including in-place edits while awaiting I/O.
+  function captureSaveInput(value) {
+    const original = JSON.stringify(value);
+    return current => JSON.stringify(current) === original || saveEqual(current, JSON.parse(original));
+  }
   const saveCollections=['categories','suppliers','parts','errors','items'];
   const saveFields={categories:['nameVi'],suppliers:['nameVi'],parts:['nameVi','specificationVi','categoryId','supplierIds','photos','isEnabled','isDeleted'],errors:['code','nameVi','isDeleted'],items:['checkNo','nameVi','toolVi','methodVi','rules','isEnabled','inspectionSpecVi','inspectionMode','equipmentId','mediaItems','isDeleted']};
   function saveReadSnapshot(data){
@@ -388,7 +396,7 @@
     });
   }
   function settleLocalSave(attempt,data){
-    const latest=saveReadSnapshot(data),later=snapshotChanges(resolveLocalPhotos(attempt.snapshot),resolveLocalPhotos(localSnapshot||attempt.snapshot));
+    const latest=saveReadSnapshot(data),later=snapshotChanges(resolveLocalPhotos(attempt.snapshot),resolveLocalPhotos(localSnapshot||attempt.snapshot),{localDisplay:true});
     if(!later.patches.length){localBase=null;localSnapshot=null;localGeneration=null;localBeginReceipt=null;pendingLocalSave=false;return;}
     const next=copy(latest),base=copy(latest);
     for(const patch of later.patches){const [kind,entity,field]=patch.path;
@@ -410,9 +418,9 @@
   }
   async function saveCompared(client,requestCurrent,operation,owner){
     const snapshot=resolveLocalPhotos(localSnapshot),base=resolveLocalPhotos(localBase),generation=localGeneration,photoPins=localPhotoPins(localSnapshot);let versionId=selected()?.id,pinnedGeneration=localGeneration;
-    let model=control,sourceFlow=control.workflow,sourceGeneration=control.workflow?.generation,sourceRevision=control.workflow?.revision,sourcePending=control.workflow?.pendingId,loaded=loadSequence,observedRevision=revision,local=saveJSON(localSnapshot),baseRaw=saveJSON(localBase),denied=readDenied;
+    let model=control,sourceFlow=control.workflow,sourceGeneration=control.workflow?.generation,sourceRevision=control.workflow?.revision,sourcePending=control.workflow?.pendingId,loaded=loadSequence,observedRevision=revision,matchesLocal=captureSaveInput(localSnapshot),matchesBase=captureSaveInput(localBase),denied=readDenied;
     const attempt={operation,phase:'comparing',cancelled:false,close:null};const cancelled=new Promise(resolve=>{attempt.cancel=resolve;});activeSaveComparison=attempt;
-    const current=()=>!attempt.cancelled&&requestCurrent()&&activePost===operation&&photosCurrent(photoPins)&&control===model&&control.workflow===sourceFlow&&control.workflow?.generation===sourceGeneration&&control.workflow?.revision===sourceRevision&&control.workflow?.pendingId===sourcePending&&loadSequence===loaded&&revision===observedRevision&&readDenied===denied&&saveJSON(localSnapshot)===local&&saveJSON(localBase)===baseRaw&&localGeneration===pinnedGeneration&&sharedClient===client&&selected()?.id===versionId&&client.isRuntimeCurrent?.()!==false;
+    const current=()=>!attempt.cancelled&&requestCurrent()&&activePost===operation&&photosCurrent(photoPins)&&control===model&&control.workflow===sourceFlow&&control.workflow?.generation===sourceGeneration&&control.workflow?.revision===sourceRevision&&control.workflow?.pendingId===sourcePending&&loadSequence===loaded&&revision===observedRevision&&readDenied===denied&&matchesLocal(localSnapshot)&&matchesBase(localBase)&&localGeneration===pinnedGeneration&&sharedClient===client&&selected()?.id===versionId&&client.isRuntimeCurrent?.()!==false;
     try{
       if(!control.workflow&&(localBeginReceipt||dialogBeginReceipt||owner?.beginReceipt))throw Error('AUTHORITATIVE_READBACK_REQUIRED');
       let evidence=await Promise.race([client.compareForSave({isCurrent:current}),cancelled]);if(attempt.cancelled)return false;attempt.dispatched=()=>client.comparisonDispatched?.(evidence);
@@ -438,7 +446,7 @@
         validateIqcPayload(begun,false);control=begun.control;revision=begun.revision;activeDeferredId=begun.iqcProjection?.activeVersionId||'';versionReadSequence++;
         if(control.workflow?.generation!==localGeneration)throw Error('STALE_GENERATION');
         // Only acknowledged Begin updates the generation. It never replaces input or its baseline.
-        model=control;sourceFlow=control.workflow;sourceGeneration=sourceFlow.generation;sourceRevision=sourceFlow.revision;sourcePending=sourceFlow.pendingId;ui.versionId=control.versions.find(value=>value.status==='draft')?.id||'';versionId=selected()?.id;pinnedGeneration=localGeneration;observedRevision=revision;loaded=loadSequence;denied=readDenied;local=saveJSON(localSnapshot);baseRaw=saveJSON(localBase);
+        model=control;sourceFlow=control.workflow;sourceGeneration=sourceFlow.generation;sourceRevision=sourceFlow.revision;sourcePending=sourceFlow.pendingId;ui.versionId=control.versions.find(value=>value.status==='draft')?.id||'';versionId=selected()?.id;pinnedGeneration=localGeneration;observedRevision=revision;loaded=loadSequence;denied=readDenied;matchesLocal=captureSaveInput(localSnapshot);matchesBase=captureSaveInput(localBase);
         attempt.phase='comparing';evidence=await Promise.race([client.compareForSave({isCurrent:current}),cancelled]);if(attempt.cancelled)return false;
         if(evidence.result.control.workflow?.generation!==localGeneration||!saveEqual(saveReadSnapshot(evidence.result),latest))throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
       }
@@ -852,7 +860,7 @@
     if(owner){
       // Apply only this form's delta onto current page input. Another form or
       // an acknowledged readback may have advanced unrelated local fields.
-      const ownerBase=resolveLocalPhotos(owner.base),changes=snapshotChanges(ownerBase,resolveLocalPhotos(next)),merged=resolveLocalPhotos(localSnapshot||v.snapshot),basisSnapshot=copy(localBase);
+      const ownerBase=resolveLocalPhotos(owner.base),changes=snapshotChanges(ownerBase,resolveLocalPhotos(next),{localDisplay:true}),merged=resolveLocalPhotos(localSnapshot||v.snapshot),basisSnapshot=copy(localBase);
       for(const patch of changes.patches){const [kind,entity,field]=patch.path;
         if(patch.op==='insert'){if(merged[kind].some(row=>row.id===patch.value.id))throw Error('IQC_LATER_INPUT_RECHECK_REQUIRED');merged[kind].push(copy(patch.value));continue;}
         const row=merged[kind].find(value=>value.id===entity.id);if(!row)throw Error('IQC_LATER_INPUT_RECHECK_REQUIRED');
@@ -1496,7 +1504,7 @@
       const payload = { checkNo:code, nameVi, toolVi, methodVi, inspectionSpecVi, isEnabled, rules, mediaItems: photos,
         inspectionMode: chosenMode || undefined,
         equipmentId: chosenMode === 'equipment' ? selectedId : '',
-        equipmentSnapshot: chosenMode === 'equipment' ? chosen ? { id: chosen.id, assetCode: chosen.assetCode || '', pieceMark: chosen.pieceMark || '', name: chosen.name || chosen.nameVi || '', spec: chosen.spec || '' } : old?.equipmentSnapshot : null };
+        equipmentSnapshot: chosenMode === 'equipment' ? chosen ? { id: chosen.id, assetCode: chosen.assetCode || '', pieceMark: chosen.pieceMark || '', name: chosen.name || chosen.nameVi || '', spec: chosen.spec || '', ...(chosen.photoId ? {photoId:chosen.photoId} : {}) } : old?.equipmentSnapshot : null };
       try {
         if (old) await mutateSnapshot(next => { Object.assign(next.items.find(row => row.id === id), payload); }, t('檢查項目已儲存','Hạng mục đã lưu'), owner);
         else { await mutateSnapshot(next=>next.items.push({id:'local-item-'+crypto.randomUUID(),partCode:error.partCode,errorId:error.id,frequencyRaw:'',...payload}), '', owner);if(!owner.current())return;notice(t('新檢查項目待保存','Hạng mục mới chưa lưu')); }
