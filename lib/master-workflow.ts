@@ -1,6 +1,6 @@
 import {env} from 'cloudflare:workers';
 import {readSharedStateRow} from './process-state';
-import {prepareCatalogReview,prepareProcessMasterWrite} from './state-records';
+import {isImmutableRecordBody,prepareCatalogReview,prepareProcessMasterWrite} from './state-records';
 import {approvedMasterPageCatalog,approvedMasterProcessSource} from './master-approved-pages';
 import {removedProcessMasterTargets,processMasterReferences} from './process-master-references';
 import {applyDraftCommand,DraftConflict,cloneDraft,stableDraftJSON,sameDraftValue,type SharedDraft,type DraftIssue,type DraftPatch,type DraftPath} from './shared-draft';
@@ -100,8 +100,24 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    root=(prepared||JSON.parse(raw)) as Root;if(!root.active?.[scope]||!Array.isArray(root.versions))throw new DraftConflict('MASTER_EXISTING_DATA_INVALID',422);
    if(scope!=='PROCESS'&&(root as Root&{pageDraftLayout?:string}).pageDraftLayout==='page-v1'){
     if(!options.legacyArchive)throw new DraftConflict('MASTER_LEGACY_WRITER_RETIRED',409);
-    const source=root.workflowScopes?.[scope]?.active.content;
-    if(!source)throw new DraftConflict('MASTER_LEGACY_ARCHIVE_UNAVAILABLE',409);
+    // Some original catalogs have versions but never had a shared workflow.
+    // Their pinned original source remains readable after the compatibility
+    // mirror advances. This branch is reachable only by archive GETs.
+    const flow=root.workflowScopes?.[scope];
+    const id=flow?.active.id??(root as Root & {legacyPageSources?:Record<string,string>}).legacyPageSources?.[scope];
+    const matches=id?root.versions.filter(version=>version.id===id):[];
+    const original=matches.length===1&&matches[0].scope===scope&&matches[0].status==='approved'?matches[0]:undefined;
+    if(!original)throw new DraftConflict('MASTER_LEGACY_ARCHIVE_UNAVAILABLE',409);
+    const source=flow?flow.active.content:original.snapshot;
+    if(prepared&&flow&&isImmutableRecordBody(original.snapshot)){
+      // After the mirror moves, the retired version may be deferred. The raw
+      // aggregate and hydrated flow came from the same verified records read.
+      const stored=JSON.parse(raw) as Root;
+      const proof=stored.workflowScopes?.[scope]?.active;
+      if(!proof||proof.id!==id||!isImmutableRecordBody(proof.content)||!sameDraftValue(original.snapshot,proof.content))
+        throw new DraftConflict('MASTER_EFFECTIVE_BASELINE_CONFLICT',409);
+      root={...root,versions:root.versions.map(v=>v===original?{...v,snapshot:source}:v)};
+    }else if(!sameDraftValue(original.snapshot,source))throw new DraftConflict('MASTER_EFFECTIVE_BASELINE_CONFLICT',409);
     root={...root,active:{...root.active,[scope]:source}};
    }
    // Each adapter belongs to one request. Keep untouched legacy snapshots by

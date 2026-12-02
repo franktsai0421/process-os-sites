@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createLinesFixture} from '../tests/lines-native-fixture.mjs';
-const {fixture,password,users}=await createLinesFixture();
+const {fixture,password,users}=await createLinesFixture({adopted:process.argv.includes('--page-v1')});
 const credentials=path.join(fixture.runtime,'preview-access.json');
 fs.writeFileSync(credentials,JSON.stringify({url:fixture.url.href,users,password},null,2),{mode:0o600});
 console.log(JSON.stringify({localOnly:true,url:fixture.url.href,credentials,programCommit:fixture.programCommit,buildEntrySha256:fixture.buildEntrySha256,synthetic:true}));

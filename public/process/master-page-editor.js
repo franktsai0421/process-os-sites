@@ -59,7 +59,6 @@
      const actions=node('td',undefined,r);reorder(actions,line.stages,stage,stage.code);button(actions,t('刪除工段','Xóa công đoạn'),()=>{if(confirmRemoval(t('刪除工段？存取時會重新檢查引用，核准後才套用。','Xóa công đoạn? Kiểm tra lại tham chiếu khi lưu; chỉ áp dụng sau duyệt.')))line.stages.splice(line.stages.indexOf(stage),1);},canEdit()&&permissions.delete===true);}
     button(cell,t('新增工段','Thêm công đoạn'),()=>{line.stages.push({id:crypto.randomUUID(),code:'',name:'',machine:'',assetNumber:'',operators:1});},canEdit()&&permissions.create===true);
    }
-   button(parent,t('新增線別','Thêm chuyền'),()=>{rows.push({id:crypto.randomUUID(),code:'',name:'',stages:[]});},canEdit()&&permissions.create===true);
   }
   function catalogs(parent){
    const label=node('label',t('搜尋產品 ','Tìm sản phẩm '),parent),search=node('input',undefined,label);search.type='search';search.value=filter;search.onchange=()=>{filter=search.value;render();};
