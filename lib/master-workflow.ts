@@ -49,6 +49,14 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
  return{key:'masterDataControl',scope:'master:'+scope,empty:()=>scope==='PROCESS'?{}:{products:[],lines:[],categoryGroups:[]},photoIds:()=>[],photoPrefix:'master/photos/',
    preparedModel:true,permissionOnlyRead:true,
   async prepareWrite(command){
+   // Returning a fixed case to its saved draft does not activate a catalog
+   // or a linked PROCESS version. The ordinary adapter still owns the command,
+   // permissions, receipt, full master projection and revision-checked commit.
+   if((scope==='AB'||scope==='C')&&command?.caseId&&
+      (command.action==='withdraw'||command.action==='return')&&!command.moduleAction){
+    const row=await readSharedStateRow();
+    return row&&await prepareCatalogReview(env.STATE_ARCHIVE,row,command.caseId);
+   }
    if((scope==='AB'||scope==='C')&&command&&(command.action==='submit'||command.action==='approve')){
     const row=await readSharedStateRow();
     const prepared=row&&await prepareCatalogReview(env.STATE_ARCHIVE,row);

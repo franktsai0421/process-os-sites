@@ -48,3 +48,11 @@ void test('routine tabs survive cold entry and approval return; switching system
  for(const tab of ['sources','jobs','plans','reports','failed','cases']){const start='https://fixture.invalid/process/?system=quality&view=quality-inspections&rfTab='+tab;const current=destinationURL(start,{view:'quality-inspections',system:'quality'});assert.equal(current.searchParams.get('rfTab'),tab);const approval=destinationURL(start,{view:'approval',system:'quality'});assert.equal(approval.searchParams.get('rfTab'),tab);const back=destinationURL(approval,{view:'quality-inspections',system:'quality'});assert.equal(back.searchParams.get('rfTab'),tab);assert.equal(deliveryCandidate(approval.search).preferredSystem,'quality');assert.equal(deliveryCandidate(back.search).view,'quality-inspections');const process=destinationURL(approval,{view:'approval',system:'process'});assert.equal(process.searchParams.has('rfTab'),false);assert.equal(destinationURL(process,{view:'quality-inspections',system:'quality'}).searchParams.has('rfTab'),false);}
  for(const current of ['?system=quality&view=quality-dashboard&rfTab=plans','?system=process&view=approval&rfTab=plans','?system=quality&view=approval&rfTab=invalid'])assert.equal(destinationURL('https://fixture.invalid/'+current,{view:'quality-inspections',system:'quality'}).searchParams.has('rfTab'),false);
 });
+
+void test('approval loads BOM through its review endpoint while the BOM workspace retains its own bootstrap',async()=>{
+ const keys=['masterDataControl','bomMasterControl','bomOverrides'];
+ const approval=await destinationPlan('?view=approval',owner,keys);
+ assert.ok(!approval.keys.includes('bomMasterControl'));
+ assert.ok(!(await destinationPlan('?view=approval',only('approval.view'),keys)).deliveryKeys.includes('bomMasterControl'));
+ assert.ok((await destinationPlan('?view=data&dataTab=bom',owner,keys)).keys.includes('bomMasterControl'));
+});

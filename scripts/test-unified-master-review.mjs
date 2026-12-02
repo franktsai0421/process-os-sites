@@ -64,13 +64,13 @@ const masterDataSource=readSource('master-data.js'),masterReviewSource=readSourc
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
 const drain=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
 function exactPart(text,start,end){assert.equal(text.split(start).length,2,'unique '+start);const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert(b>a,'complete '+start);return text.slice(a,b);}
-const bindCaller=exactPart(masterDataSource,'      bindApprovalMaster = function(){','\n');
+const bindCaller=exactPart(masterDataSource,'      bindApprovalMaster = function(){','\n    }');
 const renderCaller=exactPart(masterDataSource,'  render = function () {',"  window.addEventListener('process-language-change'");
 let compositionCases=0;
 for(const allowed of [[],['templates.view'],['ab.view','c.view']]){
  const reads=[],pending=deferred();let generation=1,renders=0;
  const win={hasPermission:key=>allowed.includes(key),addEventListener(){}};
- const box={window:win,document:{documentElement:{lang:'zh'}},review:{bind(){}},sharedLoaded:new Set(),sharedLoading:new Set(),shared:{load:scope=>{reads.push(scope);return pending.promise;}},deliveryGeneration:1,ownsDelivery:value=>value===generation,dataError:null,dataReady:Promise.resolve(),render:()=>{renders++;},toast(){throw Error('UNEXPECTED_TOAST');},displayDraftError:error=>error.message};
+ const box={window:win,document:{documentElement:{lang:'zh'}},review:{bind(){},redraw(){renders++;}},sharedLoaded:new Set(),sharedLoading:new Set(),shared:{load:scope=>{reads.push(scope);return pending.promise;}},deliveryGeneration:1,ownsDelivery:value=>value===generation,dataError:null,dataReady:Promise.resolve(),render(){throw Error('UNEXPECTED_SHELL_RENDER');},toast(){throw Error('UNEXPECTED_TOAST');},displayDraftError:error=>error.message};
  vm.createContext(box);vm.runInContext(masterReviewSource,box);vm.runInContext(bindCaller,box);box.bindApprovalMaster();
  assert.deepEqual(reads,allowed.length?allowed.includes('templates.view')?['PROCESS']:['AB','C']:[]);box.bindApprovalMaster();assert.equal(reads.length,allowed.length,'in-flight scopes deduplicate');
  pending.resolve();await box.dataReady;assert.deepEqual([...box.sharedLoaded],reads);assert.equal(box.sharedLoading.size,0);assert.equal(renders,allowed.length?1:0);generation++;compositionCases++;

@@ -76,7 +76,20 @@ function client(){const id=host.ProcessSync?.identity?.id;if(!id)throw Error('LO
   return changes;
  }
 function adopt(result,replace=true,preserveCanvas=false){assertHistoryCurrent();if(result.control&&flow()&&result.control.workflow?.generation===flow().generation&&result.control.workflow.revision<flow().revision)return;if(result.permissions)permissions=result.permissions;if(result.control){if(approvedHistoryView&&!approvedHistoryView.historical){approvedHistoryView.retire();approvedHistoryView=null;historyRoot=null;const panel=document.querySelector('#authoring-v3-panel');if(panel)panel.__authoringMarkup=null;}control=result.control;canvasPostSource={source:result,model:control};savedEquivalent=!!flow()?.saved&&JSON.stringify(flow().saved.content)===JSON.stringify(flow().working);if(replace){localBase=copy(flow()?.working);state.editorByCategory={};for(const w of flow()?.working.workspaces||[])state.editorByCategory[w.category+':'+w.line]=copy(w.stages);}}if(!loadIssues.length||validationSavedId!==flow()?.saved?.id){loadError='';loadIssues=[];validationSavedId=null;}operationLedger()?.observe(flow());if(!preserveCanvas)host.ProcessCanvasLocal?.accept(flow());host.VersionDraftUI?.updateSaved(document.querySelector('#authoring-v3-panel'),flow());}
- function refresh(){if(rendering)return;rendering=true;try{render();if(state.view==='editor')editorAwaitingPaint=false;}finally{rendering=false;}}
+ function refresh(){
+  if(rendering)return;
+  rendering=true;
+  try{
+   // A mounted process review panel owns its case, actions and count. Replacing
+   // the shell here would restart other tabs' readers after each confirmation.
+   if(state.view==='approval'&&state.approvalTab==='process'&&document.querySelector('#approval-panel-process')){
+    panel();
+   }else{
+    render();
+    if(state.view==='editor')editorAwaitingPaint=false;
+   }
+  }finally{rendering=false;}
+ }
  function error(e){
   const storageCode=e.notSent&&e.message==='RECOVERY_STORAGE_UNAVAILABLE'&&e.cause?.name;
   loadError=storageCode==='QuotaExceededError'?t('瀏覽器的操作收據空間已滿。本次尚未送出，可重試或放棄本頁輸入並離開。','Bộ nhớ biên nhận đã đầy. Chưa gửi thao tác; có thể thử lại hoặc bỏ đầu vào và rời trang.'):storageCode==='SecurityError'?t('瀏覽器拒絕存取操作收據。本次尚未送出，輸入保留在本頁。','Trình duyệt từ chối truy cập biên nhận. Chưa gửi thao tác; đầu vào vẫn ở trang này.'):e.message||'SYNC_FAILED';loadIssues=Array.isArray(e.details?.issues)?e.details.issues:[];validationSavedId=loadIssues.length?flow()?.saved?.id:null;lastError={requestId:e.requestId,operationId:e.operationId,status:e.status,notSent:e.notSent===true};toast(displayDraftError(loadError));panel();}

@@ -83,7 +83,7 @@
     }
     host.MasterReview.open=(scope,id)=>{items();state.approvalTab='master';state.masterReviewMode='pending';state.masterReviewId=id?scope+':'+id:null;state.masterReviewExpanded=null;navigate('approval');if(state.view!=='approval')return;const url=new URL(location.href);url.searchParams.set('view','approval');url.searchParams.set('approvalTab','master');url.searchParams.delete('dataTab');history.replaceState(history.state,'',url);};
     host.addEventListener('bom-review-updated',redraw);
-    return {view,bind};
+    return {view,bind,redraw};
   }
   host.MasterReview={install,diff,readableScopes};
 })(typeof window==='undefined'?globalThis:window);
