@@ -55,6 +55,12 @@ Open the printed loopback origin on the same computer at `/login?system=process&
 
 On desktop Chinese and 390px Vietnamese, edit A and B under AB and C under C. Add a stage, save, reload, submit, withdraw, resubmit, compare the fixed case and approve with the reviewer. Existing in-use stages remain protected. Before approval, downstream stage options stay on the original catalog. After approval each product line offers only its corresponding stages. Reopen a historical version by its original ID. The browser suite exercises both review entry points, central withdrawal/resubmission, and actual product line selection. The route tests cover inline/records, integrity refusals, old receipts and separate PROCESS drafts.
 
+## Retained stage-reference links
+
+Replay the links issued by the old deletion dialog for products and groups on A, B and C. Include explicit row IDs and the original code or group-name selectors on rows that lacked IDs. The active link follows the currently approved row only when its stable identity and stage still match. The retired working link reads its own retained working copy only when its body, active pointer and base agree with the original approval. An older adopted root without a cutover pin can still serve its proven working slot and current stable IDs. It refuses an unproven legacy alias. Both the requested scope and the source scope must still grant view. Ambiguous targets, conflicting lineage and changed revisions fail closed. Deletion checks continue to use current references.
+
+`tests/lines-cutover-stage-reference.test.cjs` exercises the signed URLs in inline and immutable-record storage. Separately, the synthetic revision-2369 rehearsal uses three clean original working copies, A/B/C stage counts of 6/5/11, and 47 archived saves. Use independently verified private source pins for an actual-data rehearsal.
+
 ## Staged verification, cutover and rollback
 
 1. First reproduce both the real owner read and the destination read on the same verified release and revision. Select the matching branch above. Keep the original immutable graph reachable and validate restoration in isolation.

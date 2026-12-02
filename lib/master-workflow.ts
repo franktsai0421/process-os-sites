@@ -1,6 +1,7 @@
 import {env} from 'cloudflare:workers';
 import {readSharedStateRow} from './process-state';
 import {isImmutableRecordBody,prepareCatalogReview,prepareProcessMasterWrite} from './state-records';
+import {masterCatalogRowId} from './master-document-boundary';
 import {approvedMasterPageCatalog,approvedMasterProcessSource} from './master-approved-pages';
 import {removedProcessMasterTargets,processMasterReferences} from './process-master-references';
 import {applyDraftCommand,DraftConflict,cloneDraft,stableDraftJSON,sameDraftValue,type SharedDraft,type DraftIssue,type DraftPatch,type DraftPath} from './shared-draft';
@@ -28,9 +29,9 @@ const presets=['entry','manual','manual-inspection','machine-assembly','exit'];
 export function normalizeMasterSnapshot(snapshot:Snapshot,scope:string):Snapshot{
  const next=cloneDraft(snapshot);
  if(scope!=='PROCESS'){
-  for(const key of ['products','lines','categoryGroups']){
+  for(const key of ['products','lines','categoryGroups'] as const){
    const list=key==='categoryGroups'?next[key]||[]:next[key];
-   next[key]=rows(list).map(row=>({...row,id:row.id||key+':'+(key==='categoryGroups'?JSON.stringify([row.line,row.name]):str(row.code)),
+   next[key]=rows(list).map(row=>({...row,id:masterCatalogRowId(key,row),
     ...(key==='lines'?{stages:rows(row.stages).map(stage=>({...stage,id:stage.id||'stage:'+str(stage.code)}))}:{})}));
   }
  }else for(const templates of Object.values(next))for(const template of rows(templates)){
