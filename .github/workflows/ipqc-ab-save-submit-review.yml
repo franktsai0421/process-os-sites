@@ -8,6 +8,8 @@ on:
       - 'public/process/shared-draft-client.js'
       - 'public/process/index.html'
       - 'tests/ipqc-ab-compiled-gaps.acceptance.mjs'
+      - 'tests/ipqc-ab-cancel-pending.browser.mjs'
+      - 'tests/ipqc-ab-page-benchmark-fixture.mjs'
       - 'tests/ipqc-ab-save-revision-fence.test.mjs'
       - '.github/workflows/ipqc-ab-save-submit-review.yml'
 permissions:
@@ -40,4 +42,4 @@ jobs:
       - run: npx tsc --noEmit --incremental false
       - run: npx playwright install --with-deps chromium
       - run: npm run build
-      - run: node --test --test-concurrency=1 tests/ipqc-ab-compiled-gaps.acceptance.mjs tests/ipqc-ab-save-revision-fence.test.mjs tests/navigation-adapters.test.mjs tests/routine-reset-assets.test.mjs
+      - run: node --test --test-concurrency=1 tests/ipqc-ab-compiled-gaps.acceptance.mjs tests/ipqc-ab-cancel-pending.browser.mjs tests/ipqc-ab-save-revision-fence.test.mjs tests/navigation-adapters.test.mjs tests/routine-reset-assets.test.mjs

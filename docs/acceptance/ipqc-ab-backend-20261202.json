@@ -935,7 +935,7 @@
     }
   },
   "pendingUiProbe": {
-    "result": "FAIL on baseline and candidate",
+    "result": "FAIL on the original review base and original performance candidate. See followUp for the fix.",
     "steps": "Save a changed item, reopen, enter its editable form, cancel without modifying, submit. A stale editable version is displayed until a reload. A click on the stale Save sends one read and no POST.",
     "base": {
       "actionableSave": 1,
@@ -958,6 +958,613 @@
       "pendingSnapshotAndCaseUnchanged": true,
       "withdrawAfterReload": 1,
       "actionableSaveAfterReload": 0
+    }
+  },
+  "followUp": {
+    "baseline": "2b8a6c361eae80ea8d0a115738456b63672b61ad",
+    "runtimeCandidate": "03d2a4cd7bd0394ff42b1e2e4328425ff7873c3e",
+    "browser": {
+      "setup": "Five counterbalanced pairs, independently compiled prior #226 and fixed revision; same Chromium settings, isolated AB records, author and eligible second reviewer. Open the saved draft, edit and cancel, then submit. Baseline failure remained a failure and one explicit reload recovered the screen; time to an incorrect toolbar is recorded separately. Separate storage reads verify exact versions, both cases and approval.",
+      "base": {
+        "observations": 5,
+        "correctPendingWithoutReload": 0,
+        "singleCaseAfterSubmit": 5,
+        "confirmedWithdrawResubmitAndIndependentApproval": 5,
+        "workerEntrySha256": "b739076946cce3018ada3ab27f8b6a7bed163d8a9cf7501296d4478c71198919",
+        "firstSubmitThroughReadback": {
+          "ms": 431,
+          "requests": 7,
+          "requestBytes": 335,
+          "responseBytes": 9841,
+          "elapsedSamplesMs": [
+            419,
+            513,
+            427,
+            431,
+            491
+          ]
+        },
+        "explicitReloadAfterIncorrectDisplay": {
+          "ms": 1024,
+          "requests": 22,
+          "requestBytes": 0,
+          "responseBytes": 1219056,
+          "elapsedSamplesMs": [
+            996,
+            1043,
+            1121,
+            541,
+            1024
+          ]
+        },
+        "resubmitThroughCorrectPending": {
+          "ms": 494,
+          "requests": 7,
+          "requestBytes": 331,
+          "responseBytes": 10710,
+          "elapsedSamplesMs": [
+            486,
+            662,
+            482,
+            494,
+            532
+          ]
+        }
+      },
+      "candidate": {
+        "observations": 5,
+        "correctPendingWithoutReload": 5,
+        "singleCaseAfterSubmit": 5,
+        "confirmedWithdrawResubmitAndIndependentApproval": 5,
+        "workerEntrySha256": "8197d0d0088685579a0395e4a66508a90580931ed096f1f5d34440921df15fdd",
+        "firstSubmitThroughReadback": {
+          "ms": 437,
+          "requests": 7,
+          "requestBytes": 335,
+          "responseBytes": 9845,
+          "elapsedSamplesMs": [
+            535,
+            437,
+            426,
+            429,
+            514
+          ]
+        },
+        "explicitReloadAfterIncorrectDisplay": null,
+        "resubmitThroughCorrectPending": {
+          "ms": 494,
+          "requests": 7,
+          "requestBytes": 331,
+          "responseBytes": 10706,
+          "elapsedSamplesMs": [
+            494,
+            604,
+            464,
+            462,
+            495
+          ]
+        }
+      }
+    },
+    "delivery": {
+      "baseScriptBundle": "shell-scripts.4c4e22e3c26f2824e39a.js",
+      "candidateScriptBundle": "shell-scripts.4fa8dd5b270d07702d70.js",
+      "candidateAbScriptSha256": "f066792a5f141d7aa5cf8911e1f181547f65d0a348da9509d7ac3612c3052832",
+      "unchangedSharedStartup": true
+    },
+    "catalogDiagnosis": {
+      "method": "Five alternating pairs per cell, in-memory SQLite and Map R2, 80 synthetic products, identical verified content, actors and grants. Delays of 0, 5 or 25 ms are injected for every D1 first()/R2 get(). The scheduling variation is only inside the fixture. An independent experiment reuses deterministic calculation within a single matching permission snapshot; the real session/revocation calls still run.",
+      "productionCatalogRouteModified": false,
+      "freshStateReads": 2,
+      "totalR2GetsOnSuccess": 13,
+      "r2BytesOnSuccess": 43364,
+      "provablyRemovableSessionQueries": 0,
+      "permissionCallsByRole": {
+        "writer": {
+          "orderedChecksByPhase": [
+            [
+              "identity",
+              "ab.view",
+              "ab.edit",
+              "ab.save",
+              "ab.submit",
+              "ab.withdraw",
+              "ab.approve",
+              "ab.return",
+              "ab.view",
+              "ab.edit",
+              "ab.restore",
+              "ab.create",
+              "ab.delete"
+            ],
+            [
+              "identity",
+              "ab.view",
+              "ab.edit",
+              "ab.save",
+              "ab.submit",
+              "ab.withdraw",
+              "ab.approve",
+              "ab.return",
+              "ab.view",
+              "ab.edit",
+              "ab.restore",
+              "ab.create",
+              "ab.delete"
+            ]
+          ],
+          "effectiveAccessBuildsPerPhase": [
+            12,
+            12
+          ],
+          "responseBytes": 8632,
+          "responseSha256": "c2be58756fb03c7dea0007e4bc21cfe6102a25c51dfa47391b48cb2676b73384"
+        },
+        "reviewer": {
+          "orderedChecksByPhase": [
+            [
+              "identity",
+              "ab.view",
+              "ab.edit",
+              "ab.save",
+              "ab.submit",
+              "ab.withdraw",
+              "ab.approve",
+              "ab.return"
+            ],
+            [
+              "identity",
+              "ab.view",
+              "ab.edit",
+              "ab.save",
+              "ab.submit",
+              "ab.withdraw",
+              "ab.approve",
+              "ab.return"
+            ]
+          ],
+          "effectiveAccessBuildsPerPhase": [
+            7,
+            7
+          ],
+          "responseBytes": 8639,
+          "responseSha256": "c0a0f5227fa1a5201ce2f248fd634f52994165aa7319fc9522c9076e7bbd1165"
+        },
+        "viewer": {
+          "orderedChecksByPhase": [
+            [
+              "identity",
+              "ab.view",
+              "ab.edit",
+              "ab.save",
+              "ab.submit",
+              "ab.withdraw",
+              "ab.approve",
+              "ab.return"
+            ],
+            [
+              "identity",
+              "ab.view",
+              "ab.edit",
+              "ab.save",
+              "ab.submit",
+              "ab.withdraw",
+              "ab.approve",
+              "ab.return"
+            ]
+          ],
+          "effectiveAccessBuildsPerPhase": [
+            7,
+            7
+          ],
+          "responseBytes": 8641,
+          "responseSha256": "19421c93701fa364b4077f588ff5d6c82919d51405369933a39df279d8b5591e"
+        }
+      },
+      "sameShapeDelayExperiment": [
+        {
+          "role": "writer",
+          "injectedMs": 0,
+          "n": 5,
+          "currentMs": {
+            "median": 32.158,
+            "p90": 35.921
+          },
+          "proposedReadAheadMs": {
+            "median": 30.548,
+            "p90": 39.826
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 5.285,
+            "p90": 6.299
+          }
+        },
+        {
+          "role": "reviewer",
+          "injectedMs": 0,
+          "n": 5,
+          "currentMs": {
+            "median": 20.094,
+            "p90": 30.391
+          },
+          "proposedReadAheadMs": {
+            "median": 16.381,
+            "p90": 27.22
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 2.56,
+            "p90": 2.705
+          }
+        },
+        {
+          "role": "viewer",
+          "injectedMs": 0,
+          "n": 5,
+          "currentMs": {
+            "median": 17.809,
+            "p90": 28.006
+          },
+          "proposedReadAheadMs": {
+            "median": 20.039,
+            "p90": 23.261
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 2.158,
+            "p90": 2.411
+          }
+        },
+        {
+          "role": "writer",
+          "injectedMs": 5,
+          "n": 5,
+          "currentMs": {
+            "median": 255.425,
+            "p90": 347.347
+          },
+          "proposedReadAheadMs": {
+            "median": 234.904,
+            "p90": 238.298
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 4.908,
+            "p90": 23.153
+          }
+        },
+        {
+          "role": "reviewer",
+          "injectedMs": 5,
+          "n": 5,
+          "currentMs": {
+            "median": 179.441,
+            "p90": 185.569
+          },
+          "proposedReadAheadMs": {
+            "median": 155.124,
+            "p90": 193.945
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 2.223,
+            "p90": 2.707
+          }
+        },
+        {
+          "role": "viewer",
+          "injectedMs": 5,
+          "n": 5,
+          "currentMs": {
+            "median": 329.599,
+            "p90": 581.059
+          },
+          "proposedReadAheadMs": {
+            "median": 252.163,
+            "p90": 350.764
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 3.155,
+            "p90": 38.958
+          }
+        },
+        {
+          "role": "writer",
+          "injectedMs": 25,
+          "n": 5,
+          "currentMs": {
+            "median": 1050.124,
+            "p90": 1076.917
+          },
+          "proposedReadAheadMs": {
+            "median": 937.289,
+            "p90": 946.325
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 6.926,
+            "p90": 10.805
+          }
+        },
+        {
+          "role": "reviewer",
+          "injectedMs": 25,
+          "n": 5,
+          "currentMs": {
+            "median": 970.73,
+            "p90": 1021.122
+          },
+          "proposedReadAheadMs": {
+            "median": 761.353,
+            "p90": 805.056
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 4.935,
+            "p90": 26.452
+          }
+        },
+        {
+          "role": "viewer",
+          "injectedMs": 25,
+          "n": 5,
+          "currentMs": {
+            "median": 831.681,
+            "p90": 1108.594
+          },
+          "proposedReadAheadMs": {
+            "median": 689.544,
+            "p90": 726.703
+          },
+          "duplicatePureResolverMsUpperBound": {
+            "median": 5.912,
+            "p90": 26.412
+          }
+        }
+      ],
+      "pureComputationOnlyAt25ms": [
+        {
+          "role": "writer",
+          "currentMs": {
+            "median": 1017.808,
+            "p90": 1036.563
+          },
+          "pureReuseMs": {
+            "median": 1016.321,
+            "p90": 1083.459
+          },
+          "reusesPerPhase": [
+            11,
+            11
+          ]
+        },
+        {
+          "role": "reviewer",
+          "currentMs": {
+            "median": 748.394,
+            "p90": 761.602
+          },
+          "pureReuseMs": {
+            "median": 748.398,
+            "p90": 751.498
+          },
+          "reusesPerPhase": [
+            6,
+            6
+          ]
+        },
+        {
+          "role": "viewer",
+          "currentMs": {
+            "median": 757.682,
+            "p90": 773.49
+          },
+          "pureReuseMs": {
+            "median": 751.998,
+            "p90": 762.706
+          },
+          "reusesPerPhase": [
+            6,
+            6
+          ]
+        }
+      ],
+      "faultAndPolicyComparisons": {
+        "n": 69,
+        "faults": [
+          {
+            "name": "denied",
+            "status": 403,
+            "error": "FORBIDDEN",
+            "trace": [
+              {
+                "r2Gets": 5,
+                "r2Bytes": 14322,
+                "probes": 2
+              },
+              {
+                "r2Gets": 5,
+                "r2Bytes": 14322,
+                "probes": 2
+              }
+            ]
+          },
+          {
+            "name": "between-phase approval grant removal",
+            "status": 200,
+            "error": null,
+            "trace": [
+              {
+                "r2Gets": 13,
+                "r2Bytes": 43365,
+                "probes": 26
+              },
+              {
+                "r2Gets": 13,
+                "r2Bytes": 43365,
+                "probes": 26
+              }
+            ]
+          },
+          {
+            "name": "between-phase view",
+            "status": 403,
+            "error": "FORBIDDEN",
+            "trace": [
+              {
+                "r2Gets": 13,
+                "r2Bytes": 43365,
+                "probes": 15
+              },
+              {
+                "r2Gets": 13,
+                "r2Bytes": 43365,
+                "probes": 15
+              }
+            ]
+          },
+          {
+            "name": "between-phase epoch",
+            "status": 403,
+            "error": "FORBIDDEN",
+            "trace": [
+              {
+                "r2Gets": 13,
+                "r2Bytes": 43364,
+                "probes": 15
+              },
+              {
+                "r2Gets": 13,
+                "r2Bytes": 43364,
+                "probes": 15
+              }
+            ]
+          },
+          {
+            "name": "missing selected approved LINES body",
+            "status": 503,
+            "error": "WORKFLOW_LOAD_FAILED",
+            "trace": [
+              {
+                "r2Gets": 9,
+                "r2Bytes": 43127,
+                "probes": 13
+              },
+              {
+                "r2Gets": 11,
+                "r2Bytes": 43127,
+                "probes": 13
+              }
+            ]
+          },
+          {
+            "name": "corrupt selected AB.catalog body",
+            "status": 503,
+            "error": "WORKFLOW_LOAD_FAILED",
+            "trace": [
+              {
+                "r2Gets": 8,
+                "r2Bytes": 43127,
+                "probes": 13
+              },
+              {
+                "r2Gets": 10,
+                "r2Bytes": 43127,
+                "probes": 13
+              }
+            ]
+          },
+          {
+            "name": "missing auth aggregate",
+            "status": 503,
+            "error": "WORKFLOW_LOAD_FAILED",
+            "trace": [
+              {
+                "r2Gets": 2,
+                "r2Bytes": 0,
+                "probes": 0
+              },
+              {
+                "r2Gets": 3,
+                "r2Bytes": 0,
+                "probes": 0
+              }
+            ]
+          },
+          {
+            "name": "writer single revocation query failure at each temporal position",
+            "positions": 26,
+            "statuses": {
+              "200": 22,
+              "403": 4
+            },
+            "fullResponseAndCallOrderEqual": true
+          },
+          {
+            "name": "reviewer single revocation query failure at each temporal position",
+            "positions": 16,
+            "statuses": {
+              "200": 12,
+              "403": 4
+            },
+            "fullResponseAndCallOrderEqual": true
+          },
+          {
+            "name": "viewer single revocation query failure at each temporal position",
+            "positions": 16,
+            "statuses": {
+              "200": 12,
+              "403": 4
+            },
+            "fullResponseAndCallOrderEqual": true
+          }
+        ],
+        "policy": [
+          {
+            "label": "module grant only",
+            "status": 200,
+            "approve": false,
+            "submit": true,
+            "edit": false,
+            "probes": 16,
+            "fullResponseAndCallOrderEqual": true
+          },
+          {
+            "label": "unproven high grant",
+            "status": 200,
+            "approve": false,
+            "submit": false,
+            "edit": false,
+            "probes": 16,
+            "fullResponseAndCallOrderEqual": true
+          },
+          {
+            "label": "audited high grant",
+            "status": 200,
+            "approve": true,
+            "submit": true,
+            "edit": false,
+            "probes": 16,
+            "fullResponseAndCallOrderEqual": true
+          },
+          {
+            "label": "malformed binding",
+            "status": 200,
+            "approve": false,
+            "submit": false,
+            "edit": false,
+            "probes": 16,
+            "fullResponseAndCallOrderEqual": true
+          }
+        ]
+      }
+    },
+    "verification": {
+      "compiledGaps": {
+        "pass": 10,
+        "fail": 0
+      },
+      "focusedNonBrowser": {
+        "pass": 129,
+        "fail": 9,
+        "sameFailuresAtPriorPrHead": 9
+      },
+      "cleanViewGuardCases": 22,
+      "hosted": "NOT_RUN"
     }
   }
 }

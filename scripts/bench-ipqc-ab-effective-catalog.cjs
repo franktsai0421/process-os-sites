@@ -22,44 +22,49 @@ function summarize(series) {
     p90: round(sorted[Math.ceil(sorted.length * 0.9) - 1]),
   };
 }
+function catalogFixture(f, layout = 'page-v1') {
+  const root = structuredClone(f.root);
+  const products = Array.from({ length: 80 }, (_, i) => ({
+    id: 'product-' + i,
+    code: 'QA-' + i,
+    name: 'Synthetic ' + i,
+    line: 'A',
+    category: 'QA',
+    stages: ['A-1'],
+  }));
+  const content = {
+    products,
+    categoryGroups: [{ id: 'group', line: 'A', name: 'QA' }],
+  };
+  const draft = f.load('lib/shared-draft.ts');
+  root.active['AB.catalog'] = content;
+  root.active.AB = { ...content, ...root.active.LINES.AB };
+  for (const v of root.versions)
+    v.snapshot = structuredClone(root.active[v.scope]);
+  for (const key of ['AB', 'AB.catalog', 'LINES']) {
+    root.workflowScopes[key] = draft.createSharedDraft(
+      'master:' + key,
+      root.active[key],
+      'approved-' + key,
+      'synthetic-' + key,
+    );
+  }
+  if (layout === 'adopted-legacy') delete root.pageDraftLayout;
+  const values = {
+    ...f.values,
+    masterDataControl: JSON.stringify(root),
+    processRoleTemplateOverrides: '{}',
+    processCustomRoles: '[]',
+    processAccessControl: '{}',
+    maintenanceMode: 'false',
+  };
+  return { root, content, values };
+}
 async function bench(layout) {
   const f = await fixture(true);
   try {
-    const root = structuredClone(f.root);
-    const products = Array.from({ length: 80 }, (_, i) => ({
-      id: 'product-' + i,
-      code: 'QA-' + i,
-      name: 'Synthetic ' + i,
-      line: 'A',
-      category: 'QA',
-      stages: ['A-1'],
-    }));
-    const content = {
-      products,
-      categoryGroups: [{ id: 'group', line: 'A', name: 'QA' }],
-    };
-    const draft = f.load('lib/shared-draft.ts');
-    root.active['AB.catalog'] = content;
-    root.active.AB = { ...content, ...root.active.LINES.AB };
-    for (const v of root.versions)
-      v.snapshot = structuredClone(root.active[v.scope]);
-    for (const key of ['AB', 'AB.catalog', 'LINES']) {
-      root.workflowScopes[key] = draft.createSharedDraft(
-        'master:' + key,
-        root.active[key],
-        'approved-' + key,
-        'synthetic-' + key,
-      );
-    }
-    if (layout === 'adopted-legacy') delete root.pageDraftLayout;
-    await f.install({
-      ...f.values,
-      masterDataControl: JSON.stringify(root),
-      processRoleTemplateOverrides: '{}',
-      processCustomRoles: '[]',
-      processAccessControl: '{}',
-      maintenanceMode: 'false',
-    });
+    const { root, content, values } = catalogFixture(f, layout);
+    await f.install(values);
     const manifest = JSON.parse(
       f.db.prepare('SELECT "values" AS raw FROM shared_state').get().raw,
     ).__processRecords.values;
@@ -292,10 +297,12 @@ async function bench(layout) {
     f.close();
   }
 }
-(async () => {
-  for (const layout of ['page-v1', 'adopted-legacy']) await bench(layout);
-  console.log(JSON.stringify(samples, null, 2));
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+module.exports = { catalogFixture };
+if (require.main === module)
+  (async () => {
+    for (const layout of ['page-v1', 'adopted-legacy']) await bench(layout);
+    console.log(JSON.stringify(samples, null, 2));
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
