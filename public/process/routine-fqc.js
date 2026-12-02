@@ -381,7 +381,7 @@
   }
   async function read(query = '', accepts = () => true, options = {}, observeReceipt = true) {
     assertCurrentDisplay();const displayCurrent=captureHistoryDisplay();
-    const owner=receiptPin(),delivery=window.ProcessSync?.captureDelivery?.(),pauseOwner=readPause.capture(),kind=query.includes('operationId=')?'receipt':query?'auxiliary':'state';
+    const owner=receiptPin(),delivery=window.ProcessSync?.captureDelivery?.(),pauseOwner=readPause.capture(),kind=query.includes('operationId=')?'receipt':query && query!=='?entry=1'?'auxiliary':'state';
     const assertCurrent = () => {
       if (!displayCurrent() || !accepts() || (delivery && window.ProcessSync.isCurrentDelivery(delivery) === false))
         throw Error('DELIVERY_SUPERSEDED');
@@ -401,7 +401,7 @@
     assertCurrent();
     if (!r.ok){readPause.denied(kind,r.status,pauseOwner,()=>read(query));throw Object.assign(Error(v.error || 'FQC_READ_FAILED'),{status:r.status});}
     readPause.success(kind,pauseOwner);
-    if(kind==='state'&&observeReceipt)receiptObserveRead(v,owner);
+    if(kind==='state'&&observeReceipt&&!(query==='?entry=1'&&(v.enabled===false||v.pageDraftLayout==='page-v1')))receiptObserveRead(v,owner);
     // Observing a document enables per-tab attribution, but never claims its
     // existing contributors (including another tab using the same account).
     if(kind==='state')for(const d of v.control?.documents||[])if(d.flow?.scope==='routine-fqc:'+d.id)window.SharedDraftDeparture?.register?.(d.flow.scope);
@@ -519,7 +519,7 @@
       return prefix + t('請補齊此項目的複測結果列。','Hãy hoàn tất các dòng kết quả thử lại của hạng mục này.');
     return prefix + (issueNames[issue.message] ? t(...issueNames[issue.message]) : issue.message || issue.code);
   }
-  function fault(e,receiptAttempt=false) {
+  function fault(e,receiptAttempt=false,render=true) {
     const owns = refreshErrorOwners.get(e);
     if(e?.message==='DELIVERY_SUPERSEDED' || (owns && !owns()))return;
     if(!receiptAttempt&&receiptFeedback()?.status==='missing'){
@@ -540,7 +540,7 @@
     s.issues = e.details?.issues || e.details || [];
     if (!Array.isArray(s.issues)) s.issues = [];
     if (!s.issues.length && e.message !== 'VALIDATION_FAILED' && !(receiptAttempt && e.status===404 && e.message==='OPERATION_NOT_FOUND')) s.issues = [{ message: s.error, path: [] }];
-    paint();
+    if (render) paint();
   }
   async function post(command, accepts) {
     inFlightMutation++;try{return await postOwned(command, accepts);}finally{inFlightMutation--;}
@@ -623,7 +623,7 @@
   let refreshSequence = 0, generationRefresh = null;
   const normalWork = () => root?.isConnected && root.matches?.('#routine-fqc-root') &&
     !s.reviewPlatform && s.module === 'FQC' && ['sources', 'jobs', 'plans', 'reports', 'failed', 'cases', 'documents'].includes(s.tab);
-  async function refresh(generate = false, configured = false) {
+  async function refresh(generate = false, configured = false, entry = false) {
     if (generate && generationRefresh?.current()) return;
     const pin = receiptPin(), identity = window.ProcessSync?.identity,
       sequence = ++refreshSequence, tab = s.tab, workModule = s.module, review = s.reviewPlatform,
@@ -638,13 +638,20 @@
     const token = generate ? { current } : null;
     if (token) generationRefresh = token;
     try {
-      if (token && data) paint();
-      const next = await read('', current);
+      if (token && data && !entry) paint();
+      const next = await read(entry ? '?entry=1' : '', current);
+      if (entry && current()) {
+        if (next.enabled === false || next.pageDraftLayout === 'page-v1') return next;
+        await ensureHistorySearch();
+      }
       if (!current()) return;
       // Both the aggregate and storage revision must remain monotonic. A newer
       // explicit read or local permission revocation also retires this intent.
       if (data && next.identity.id === data.identity.id &&
-          (next.control.revision < data.control.revision || next.revision < data.revision)) return;
+          (next.control.revision < data.control.revision || next.revision < data.revision)) {
+        if (entry) throw Error('CONCURRENT_CHANGE_RETRY');
+        return;
+      }
       if (data && next.identity.id !== data.identity.id) {
         s.buffers.clear();s.bufferGenerations.clear(); s.bases.clear(); s.selected = null;
       }
@@ -663,6 +670,7 @@
       }
       s.error = receiptInvalid ? receiptStorageNotice() : s.retry ? receiptNotice() : '';
       s.issues = [];
+      return next;
     } catch (error) {
       // A sent operation still owns its original receipt. Retiring its UI
       // intent only suppresses late error presentation, never marks it unsent.
@@ -671,7 +679,7 @@
       throw error;
     } finally {
       if (generationRefresh === token) generationRefresh = null;
-      if (current()) paint();
+      if (!entry && current()) paint();
     }
   }
   let historySearch, historyLanguage, pendingHistoryItem;
@@ -702,8 +710,8 @@
     // review state are still being read on re-entry. Dirty buffers remain in RAM.
     root.innerHTML = `<div class="rf-empty" role="status">${t('正在讀取最新檢查狀態…','Đang tải trạng thái kiểm tra mới nhất…')}</div>`;
     try {
-      const a = await read('?availability=1', owns);if(!owns())return;
-      available = a.enabled === true;
+      const a = await refresh(true, false, true);if(!owns() || !a)return;
+      available = a.enabled !== false;
       if (!available) {
         root.innerHTML = `<div class="rf-empty"><b>${t('例行檢查準備中', 'Đang chuẩn bị kiểm tra định kỳ')}</b>${t('3040 完成驗收後啟用', 'Kích hoạt sau nghiệm thu 3040')}</div>`;
         return;
@@ -712,10 +720,16 @@
         if(s.busy||s.retry||s.dialogOpen||inFlightMutation||docs().some(dirty))throw Error('ROUTINE_PAGE_CUTOVER_RELOAD_REQUIRED');
         pageDraftMode=true;await window.RoutineFqcPage.mount(root,{review:false});return;
       }
-      await ensureHistorySearch();if(!owns())return;
-      await refresh(true);
     } catch (e) {
-      if(owns()){navigationError=e;fault(e);}
+      if (owns() && e.message !== 'DELIVERY_SUPERSEDED') {
+        navigationError=e;
+        available=false;
+        fault(e,false,false);
+        // A failed entry cannot reactivate a retained list. Retry the layout
+        // and its permissions, preserving any unsent buffers and receipt.
+        root.innerHTML = `<div class="rf-notice error" role="alert">${h(s.error)} ${btn('retry-entry',t('重試','Thử lại'))}</div>`;
+        root.querySelector('[data-action="retry-entry"]').onclick = () => mount(container,historyMode);
+      }
     } finally {
       if (mountOwner === owns) {
         loading = false; mountOwner = null;

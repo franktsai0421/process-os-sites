@@ -272,11 +272,20 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       const body={revision:state.revision,permissions,control:visibleSharedControl(control,permissions.history,query.get('caseMetadata')==='1',adapter.draftMissing),workflow:flow?{generation:flow.generation,revision:flow.revision,pendingId:flow.pendingId}:null};
       return state.recordStorage&&query.get('caseMetadata')!=='1'?recordJSONResponse(compactWorkflowPayload(body,query.get('compact')==='1'),env.STATE_ARCHIVE,responseHeaders):reply(body);
     }catch(error){return reply({error:error instanceof DraftConflict?error.code:'WORKFLOW_LOAD_FAILED'},error instanceof DraftConflict?error.status:503);}},
-    async POST(request:Request){let streamRecords=false,applyAck=false,responseStatus=500;const query=new URL(request.url).searchParams,reply=(body:unknown,status=200)=>{const complete=iqcEditingPayload(compactWorkflowPayload(body,query.get('compact')==='1'),iqcEditingRequested(request,adapter.key,adapter.scope));
+    async POST(request:Request){let streamRecords=false,applyAck=false,writeReceipt=false,responseStatus=500;const query=new URL(request.url).searchParams,reply=(body:unknown,status=200)=>{const complete=iqcEditingPayload(compactWorkflowPayload(body,query.get('compact')==='1'),iqcEditingRequested(request,adapter.key,adapter.scope));
       // Build the unchanged complete projection first, preserving its failures.
       // Only wire serialization/transfer and the duplicate client expansion go.
       const source=complete as {revision?:number;receipt?:unknown;requestId?:string;unchanged?:boolean};
-      const payload=applyAck&&status===200&&source.receipt?{revision:source.revision,receipt:source.receipt,...(source.requestId===undefined?{}:{requestId:source.requestId}),...(source.unchanged===undefined?{}:{unchanged:source.unchanged}),projection:'fqc-apply-ack-v1'}:complete;
+      let payload=complete;
+      if ((applyAck || writeReceipt) && status===200 && source.receipt) {
+        const result=complete as typeof source & {operationKind?:string;control?:C};
+        const flow=result.control?.workflow;
+        payload={revision:source.revision,receipt:source.receipt,requestId:source.requestId,unchanged:source.unchanged,
+          operationKind:result.operationKind,projection:applyAck?'fqc-apply-ack-v1':'fqc-write-receipt-v1',
+          // Keep the POST's observed generation/revision floor, including replay.
+          ...(writeReceipt && flow ? {control:{workflow:{scope:flow.scope,generation:flow.generation,
+            revision:flow.revision,pendingId:flow.pendingId,saved:flow.saved?{id:flow.saved.id}:null}}} : {})};
+      }
       const response=streamRecords&&status===200&&query.get('caseMetadata')!=='1'?recordJSONResponse(payload,env.STATE_ARCHIVE,responseHeaders):Response.json(payload,{status,headers:responseHeaders});responseStatus=status;return response;};
       // Only this request's private admission sentinel retains original direct
       // denial DTOs. Caller objects/error flags cannot select this response.
@@ -289,6 +298,9 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       // validation, response projection or authorization/fault checks. Legacy clients
       // and every other action/route retain the original complete response.
       applyAck=adapter.key==='qualityMasterControl'&&adapter.scope==='fqc'&&new URL(request.url).pathname==='/api/fqc/workflow'&&!query.has('scope')&&body.action===undefined&&body.command?.action==='apply'&&query.getAll('projection').length===1&&query.get('projection')==='fqc-apply-ack-v1'&&query.getAll('caseMetadata').length===1&&caseMetadata&&query.getAll('compact').length===1&&query.get('compact')==='1';
+      writeReceipt=adapter.key==='qualityMasterControl' && adapter.scope==='fqc' && new URL(request.url).pathname==='/api/fqc/workflow' &&
+        query.size===3 && query.get('caseMetadata')==='1' && query.get('compact')==='1' && query.get('projection')==='fqc-write-receipt-v1' &&
+        (body.action==='begin-v1' || body.action===undefined && ['save','submit'].includes(body.command?.action||''));
       for(let attempt=0;attempt<4;attempt++){
         stage('required-state-read');
         let requiredPhase:Awaited<ReturnType<typeof createFqcPermissionPhase>>|null=null;
@@ -317,7 +329,7 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
           ['fqc','iqc','ipqc-ab:module'].includes(adapter.scope);
         const row=transferSave?await readSharedStateRow():null;
         const scopedWrite=(row?await prepareEquipmentTransfer(env.STATE_ARCHIVE,row,adapter.key):null)||await adapter.prepareWrite?.(body.command);
-        const state=scopedWrite?.state||requiredState||mutationState||processSaveState||processFlowState||fqcLifecycle8State||await readState({aggregateReadAhead:inventoryReadAhead(request,adapter.key,adapter.scope,body)||body.action===undefined&&Object.keys(body).every(key=>key==='command')&&(isIpqcAB(request)&&['apply','restore','save','submit','withdraw','approve','return'].includes(body.command?.action||'')||fqcAggregateReadAheadCommand(body.command)&&adapter.key==='qualityMasterControl'&&adapter.scope==='fqc'&&new URL(request.url).pathname==='/api/fqc/workflow'&&!query.has('scope')),deferDependencyHistory:!adapter.needsReferenceHistory?.(body.command),modelKey:adapter.preparedModel?adapter.key:undefined,deferHistory:!adapter.needsReferenceHistory?.(body.command),allocationKey:adapter.needsFullHistory?.(body.command)?adapter.key:undefined,caseId:body.command?.caseId,saveId:body.command?.restoreSaveId}),phase=requiredPhase||await phaseFor(request,state),actor=phase?phase.actor:await identity(request,state);streamRecords=!!state.recordStorage;if(!actor)return reply({error:'LOGIN_REQUIRED'},401);
+        const state=scopedWrite?.state||requiredState||mutationState||processSaveState||processFlowState||fqcLifecycle8State||await readState({aggregateReadAhead:writeReceipt||inventoryReadAhead(request,adapter.key,adapter.scope,body)||body.action===undefined&&Object.keys(body).every(key=>key==='command')&&(isIpqcAB(request)&&['apply','restore','save','submit','withdraw','approve','return'].includes(body.command?.action||'')||fqcAggregateReadAheadCommand(body.command)&&adapter.key==='qualityMasterControl'&&adapter.scope==='fqc'&&new URL(request.url).pathname==='/api/fqc/workflow'&&!query.has('scope')),deferDependencyHistory:!adapter.needsReferenceHistory?.(body.command),modelKey:adapter.preparedModel?adapter.key:undefined,deferHistory:!adapter.needsReferenceHistory?.(body.command),allocationKey:adapter.needsFullHistory?.(body.command)?adapter.key:undefined,caseId:body.command?.caseId,saveId:body.command?.restoreSaveId}),phase=requiredPhase||await phaseFor(request,state),actor=phase?phase.actor:await identity(request,state);streamRecords=!!state.recordStorage;if(!actor)return reply({error:'LOGIN_REQUIRED'},401);
         if(state.values.maintenanceMode==='1')return reply({error:'MAINTENANCE'},503);
         stage('authorization');
         const permissions=await currentPermissions(request,state,phase);

@@ -54,16 +54,16 @@ void test('idle past midnight/source change registers no polling or generate and
   await f.time.advance(60000); assert.equal(f.calls.length, 0);
 });
 
-void test('explicit mount after idle retains existing availability/read/generate/read sequence', async () => {
+void test('explicit mount after idle reads layout and documents together before generate/readback', async () => {
   const f = ui(); f.remote.today = '2026-11-02'; f.remote.sources = [{id: 'new-source'}];
   await f.time.advance(2 * 24 * 60 * 60 * 1000); assert.equal(f.calls.length, 0);
   await f.win.RoutineFQCUI.mount(f.root);
   assert.deepEqual(f.calls.map(call => [call.method, call.url]), [
-    ['GET', '/api/routine-fqc?availability=1'], ['GET', '/api/routine-fqc'],
+    ['GET', '/api/routine-fqc?entry=1'],
     ['POST', '/api/routine-fqc'], ['GET', '/api/routine-fqc'],
   ]);
   assert.deepEqual(writes(f), ['generate']); assert.equal(f.store.map.size, 0);
-  await f.time.advance(24 * 60 * 60 * 1000); assert.equal(f.calls.length, 4);
+  await f.time.advance(24 * 60 * 60 * 1000); assert.equal(f.calls.length, 3);
 });
 
 for (const mode of ['history', 'read-only', 'no-start', 'disabled']) void test('explicit mount ' + mode + ' does not generate', async () => {
@@ -73,7 +73,7 @@ for (const mode of ['history', 'read-only', 'no-start', 'disabled']) void test('
   if (mode === 'disabled') f.remote.enabled = false;
   await f.win.RoutineFQCUI.mount(f.root, mode === 'history');
   assert.deepEqual(writes(f), []);
-  assert.equal(f.calls.length, mode === 'disabled' ? 1 : 2);
+  assert.equal(f.calls.length, 1);
   await f.time.advance(3600000); assert.equal(f.time.pending.size, 0);
 });
 
@@ -133,6 +133,6 @@ void test('normal Update and separate read-only Refresh are bilingual; cache mat
   const css = [...shell.matchAll(/routine-fqc\.css\?v=([^"]+)/g)];
   assert.equal(js.length, 1);
   assert.equal(css.length, 1);
-  assert.equal(js[0][1], '20261130-item-period');
+  assert.equal(js[0][1], '20261202-fqc-entry');
   assert.equal(css[0][1], '20261124-vi-layout1');
 });

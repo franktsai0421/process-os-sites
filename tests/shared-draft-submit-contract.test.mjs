@@ -160,7 +160,7 @@ void test('records FQC bounded lifecycle reader hydrates working and fixed Save 
  const send=(who,cmd)=>f.request(path,{command:cmd},who);
  try{
   f.seed({...f.values,qualityMasterControl:JSON.stringify({schemaVersion:1,libraries:{}})});await f.records();ok(await f.request(path,{action:'begin'}));let flow=await read();
-  ok(await send('actor-a',command(flow,'apply',{patches:[{op:'insert',path:['errors'],value:{id:'synthetic-error',name:'Saved',category:'G',line:'A'}}]})));
+  ok(await send('actor-a',command(flow,'apply',{patches:[{op:'insert',path:['errors'],value:{id:'synthetic-error',code:'SYN-ERROR',name:'Saved',category:'G',line:'A'}}]})));
   ok(await send('actor-a',command(await read(),'save')));flow=await read();const old=command(flow,'submit');
   ok(await send('actor-b',command(flow,'apply',{patches:[{op:'set',path:['errors',{id:'synthetic-error'},'name'],value:'B unsaved'}],guards:[{path:['errors',{id:'synthetic-error'},'name'],value:'Saved'}]})));flow=await read();
   const latest=command(flow,'submit'),bounded=await f.h('lib/fqc-lifecycle8-record-mutation.ts').readFqcLifecycle8MutationState(latest);

@@ -160,8 +160,8 @@ void test('FQC ordinary Apply families and explicit Save all work with unread un
   const actions=[
    ['edit error',nameEdit()],
    ['edit item',set('items','item','name','Edited item','Synthetic item')],
-   ['insert error',{patches:[{op:'insert',path:['errors'],value:{id:'new-error',name:'New error',category:'SYN',line:'A',isDeleted:false}}]}],
-   ['insert item',{patches:[{op:'insert',path:['items'],value:{...item,id:'new-item',errorId:'new-error',name:'New item',checkNo:'',isDeleted:false}}]}],
+   ['insert error',{patches:[{op:'insert',path:['errors'],value:{id:'new-error',code:'SYN-FQC-L2',name:'New error',category:'SYN',line:'A',isDeleted:false}}]}],
+   ['insert item',{patches:[{op:'insert',path:['items'],value:{...item,id:'new-item',errorId:'new-error',name:'New item',checkNo:undefined,isDeleted:false}}]}],
    ['batch assign',{patches:['item','new-item'].map(id=>({op:'set',path:['items',{id},'productCodes'],value:['SYN-P']})),guards:['item','new-item'].map(id=>({path:['items',{id},'productCodes'],value:[]}))}],
    ['matrix remove',set('items','item','productCodes',[],['SYN-P'])],
    ['equipment replace',{patches:[{op:'set',path:['items',{id:'item'},'equipmentId'],value:'new-equipment'},{op:'set',path:['items',{id:'item'},'tool'],value:'SYN-M2'}],guards:[{path:['items',{id:'item'},'equipmentId'],value:undefined},{path:['items',{id:'item'},'tool'],value:'目視檢查'}]}],
@@ -186,14 +186,14 @@ void test('FQC insert without allocation index still reads retained history and 
  const context=await setup(),{f}=context;try{
   await f.mutate(values=>{
    values.syntheticUnrelatedControl=JSON.stringify({note:'Unrelated synthetic content'});
-   const quality=JSON.parse(values.qualityMasterControl),snapshot=f.snapshot();snapshot.errors[0].code='SYN-FQC-L99';snapshot.errors[0].id='historical-error';snapshot.items=[];
+   const quality=JSON.parse(values.qualityMasterControl),snapshot=f.snapshot();snapshot.items[0].id='historical-item';snapshot.items[0].checkNo='SYN-FQC-L1-99';
    quality.libraries.fqc.versions.push({id:'historical',number:'V99',status:'superseded',snapshot,revision:1,creatorId:'editor',creatorName:'Synthetic editor',createdAt:'synthetic',updatedAt:'synthetic',history:[]});values.qualityMasterControl=JSON.stringify(quality);
   });
   updateEnvelope(f,value=>{delete value.__processRecords.allocations.qualityMasterControl;});
   const before=storedEnvelope(f),quality=JSON.parse(f.objects.get(before.__processRecords.values.qualityMasterControl.key).toString()),historical=quality.libraries.fqc.versions.find(version=>version.id==='historical').snapshot.__immutableBody;
   f.hooks.get=key=>{if(key===before.__processRecords.values.syntheticUnrelatedControl.key)throw Error('SYNTHETIC_UNRELATED_UNAVAILABLE');};resetEvents(f);
-  const response=await send(context,'apply',{patches:[{op:'insert',path:['errors'],value:{id:'new-error',name:'New error',category:'SYN',line:'A'}}]});
-  assert.equal(response.status,200,JSON.stringify(await response.clone().json()));const expanded=f.load('lib/workflow-wire.ts').expandWorkflowPayload(await response.json());assert.equal(expanded.control.workflow.working.errors.find(row=>row.id==='new-error').code,'SYN-FQC-L100');
+  const response=await send(context,'apply',{patches:[{op:'insert',path:['items'],value:{...f.snapshot().items[0],id:'new-item',checkNo:undefined}}]});
+  assert.equal(response.status,200,JSON.stringify(await response.clone().json()));const expanded=f.load('lib/workflow-wire.ts').expandWorkflowPayload(await response.json());assert.equal(expanded.control.workflow.working.items.find(row=>row.id==='new-item').checkNo,'SYN-FQC-L1-100');
   assert(f.events.some(event=>event.kind==='get'&&event.key===historical.key),'without an index the original complete FQC history remains necessary');
  }finally{f.close();}
 });

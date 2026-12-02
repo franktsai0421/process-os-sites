@@ -16,14 +16,17 @@ const moldExistingAssetBaselines = [
   ['delivery-navigation.js','20261127-canvas-recovery'],
   ['routine-iqc.js','20261130-start-lock']
 ];
-let noMoldShell=shell.replace(/^    .*mold-inspection\.(?:css|js)\?v=20261201-test-mold.*\n/gm,'');
+const priorShell=shell.replace('fqc-master.js?v=20261202-fqc-entry','fqc-master.js?v=20261202-equipment-catalog')
+  .replace('shared-draft-client.js?v=20261202-fqc-receipt','shared-draft-client.js?v=20261201-ab-module-validation')
+  .replace('routine-fqc.js?v=20261202-fqc-entry','routine-fqc.js?v=20261130-item-period');
+let noMoldShell=priorShell.replace(/^    .*mold-inspection\.(?:css|js)\?v=20261201-test-mold.*\n/gm,'');
 for(const [asset,prior] of moldExistingAssetBaselines)noMoldShell=noMoldShell.replace(asset+'?v=20261201-test-mold',asset+'?v='+prior);
 const dependencies = ['routine-reset.js', 'routine-fqc-page.js', 'routine-iqc.js', 'routine-fqc.js'];
 
 void test('the routine reset control loads once before all three renderers on a cold boot', () => {
   const urls = Array.from(shell.matchAll(/<script data-process-src="([^"]+)"><\/script>/g), match => match[1]);
   const selected = urls.filter(url => dependencies.includes(url.split('?')[0]));
-  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reset-status', 'routine-fqc-page.js?v=20261130-item-period', 'routine-iqc.js?v=20261201-test-mold', 'routine-fqc.js?v=20261130-item-period']);
+  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reset-status', 'routine-fqc-page.js?v=20261130-item-period', 'routine-iqc.js?v=20261201-test-mold', 'routine-fqc.js?v=20261202-fqc-entry']);
   assert.deepEqual(Array.from(shell.matchAll(/href="(routine-fqc\.css\?v=[^"]+)"/g), m => m[1]),
     ['routine-fqc.css?v=20261124-vi-layout1']);
 });

@@ -658,7 +658,7 @@ export async function readFqcLifecycle8RecordMutation(bucket:Bucket,envelope:Env
  const manifest=envelope?.__processRecords;
  if(!Number.isSafeInteger(revision)||revision<0||!object(envelope)||envelope.platformUsers!==undefined&&typeof envelope.platformUsers!=='string'||envelope.maintenanceMode!==undefined&&typeof envelope.maintenanceMode!=='string'||Object.keys(envelope).some(k=>!['__processRecords','platformUsers','maintenanceMode'].includes(k))||!object(manifest)||manifest.version!==1||Object.keys(manifest).some(k=>!['version','values','legacySources','allocations'].includes(k))||!object(manifest.values)||!object(manifest.legacySources)||!object(manifest.allocations)||!valid(manifest.allocations.qualityMasterControl)||!valid(manifest.values.qualityMasterControl))return null;
  const original=JSON.stringify(envelope);
- const selected=await decodeRecordValuesCore(bucket,envelope,{modelKey:'qualityMasterControl',deferDependencyHistory:true,deferHistory:true,caseId:selection.caseId},new Set(fqcLifecycle8MutationKeys));
+ const selected=await decodeRecordValuesCore(bucket,envelope,{modelKey:'qualityMasterControl',deferDependencyHistory:true,deferHistory:true,caseId:selection.caseId,aggregateReadAhead:selection.action==='submit'},new Set(fqcLifecycle8MutationKeys));
  // Noncanonical mirrors are handled by the ordinary full reader/encoder;
  // this overlay never silently repairs or retains a divergent auth mirror.
  if(envelope.platformUsers!==selected.values.platformUsers||envelope.maintenanceMode!==selected.values.maintenanceMode)return null;

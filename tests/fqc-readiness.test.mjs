@@ -101,11 +101,11 @@ async function resolveContent(f, { sharedIndex = 0, masterIndex = 0, equipmentIn
   f.reads.equipment.pending[equipmentIndex].resolve({ body: { ...clone(equipment), revision: revisions[2] } }); await flush();
 }
 
-void test('preserves sequential FQC then AB then narrowed equipment reads, renders once without new permission request', async () => {
+void test('authorized FQC opens AB and equipment together, renders once without new permission request', async () => {
   const f = fixture(), done = f.box.bind(f.element);
   assert.equal(f.reads.shared.pending.length, 1); assert.equal(f.reads.master.pending.length, 0); assert.equal(f.reads.equipment.pending.length, 0);
   f.reads.shared.pending[0].resolve(clone(shared)); await flush();
-  assert.equal(f.reads.master.pending.length, 1); assert.equal(f.reads.equipment.pending.length, 0); assert.equal(f.results.renders.length, 0);
+  assert.equal(f.reads.master.pending.length, 1); assert.equal(f.reads.equipment.pending.length, 1); assert.equal(f.results.renders.length, 0);
   f.reads.master.pending[0].resolve(clone(master)); await flush();
   assert.equal(f.reads.equipment.pending.length, 1); assert.equal(f.results.renders.length, 0); assert.equal(f.results.polls, 0);
   f.reads.equipment.pending[0].resolve({}); await done;
@@ -149,6 +149,7 @@ for (const failed of ['shared', 'master', 'equipment']) void test(`${failed} rea
   if (failed !== 'shared') { f.reads.shared.pending[0].resolve(clone(shared)); await flush(); }
   if (failed === 'equipment') { f.reads.master.pending[0].resolve(clone(master)); await flush(); }
   f.reads[failed].pending[0].reject(Error('DENIED')); await done;
+  if (failed === 'master') { f.reads.equipment.pending[0].resolve({}); await flush(); }
   assert.equal(f.results.renders.length, 0); assert.equal(f.results.adopted.length, 0); assert.equal(f.results.polls, 0);
   assert.equal(f.box.state().master, null); assert.equal(f.box.state().equipment, null); assert.match(f.element.innerHTML, /DENIED/);
   assert.equal(f.reads.permission.pending.length, 0); assert.equal(typeof f.button.onclick, 'function');

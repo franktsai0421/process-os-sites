@@ -1132,7 +1132,11 @@
         const postPin=bomPostPin(body?.command);
         const abEntry=abSelected.get(body?.command?.operationId);if(abEntry)abAssert(abEntry,body.command);
         if((fqcComparedSave||iqcComparedSave)&&body)try{fqcBeforeFetch(body);iqcBeforeFetch(body);}catch(cause){const error=Object.assign(Error(iqcComparedSave?'IQC_SAVE_COMPARISON_RETIRED':'FQC_SAVE_COMPARISON_RETIRED'),{notSent:true,cause});externalUnsent.add(error);throw error;}
-        let response;try{response=await settled(fetch(url+(url.includes('?')?'&':'?')+'compact=1'+(fqcMutation&&body?.command?.action==='apply'?'&projection=fqc-apply-ack-v1':responseProjection==='iqc-edit-v1'&&!new URLSearchParams(url.split('?')[1]||'').has('approvedOnly')?'&projection=iqc-edit-v1':''),requestOptions));}
+        let projection = '';
+        if (fqcMutation && body?.command?.action === 'apply') projection = '&projection=fqc-apply-ack-v1';
+        else if (fqcMutation && (body?.action === 'begin-v1' || ['save', 'submit'].includes(body?.command?.action))) projection = '&projection=fqc-write-receipt-v1';
+        else if (responseProjection === 'iqc-edit-v1' && !new URLSearchParams(url.split('?')[1] || '').has('approvedOnly')) projection = '&projection=iqc-edit-v1';
+        let response;try{response=await settled(fetch(url+(url.includes('?')?'&':'?')+'compact=1'+projection,requestOptions));}
         catch(error){if(abEntry&&error&&typeof error==='object'&&!('status'in error))abFetchFailures.set(error,abEntry);throw error;}
         // An owned HTTP denial remains authoritative even when its body is not JSON.
         // Stale non-JSON replies preserve their original parse/HTTP error but cannot change access or read-pause state.
@@ -1155,7 +1159,7 @@
         // Pair a full owned projection with its state revision. Metadata-only
         // replies must never advance this token past a model the caller has seen.
         const flow=result.control?.workflow;
-        if(flow&&result.abActionBasis!==true&&Number.isSafeInteger(result.revision)&&typeof flow.generation==='string'&&Number.isSafeInteger(flow.revision)&&(!conditionalRead||result.revision>=conditionalRead.revision))conditionalRead={flowToken:flow.generation+':'+flow.revision,revision:result.revision};
+        if(flow&&result.projection!=='fqc-write-receipt-v1'&&result.abActionBasis!==true&&Number.isSafeInteger(result.revision)&&typeof flow.generation==='string'&&Number.isSafeInteger(flow.revision)&&(!conditionalRead||result.revision>=conditionalRead.revision))conditionalRead={flowToken:flow.generation+':'+flow.revision,revision:result.revision};
         const canUsePost=postPin&&bomPostPinCurrent(postPin)&&postPin.record===boundedRecord&&postPin.modelVersion===boundedKnownVersion&&JSON.stringify(body.command)===postPin.commandRaw&&result.unchanged!==true&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(result.requestId||'')&&Number.isSafeInteger(result.revision)&&result.revision>postPin.globalRevision&&Array.isArray(result.control?.versions)&&flow?.scope==='bom'&&flow.generation===body.command.generation&&flow.revision===result.receipt?.revision&&flow.generation===result.receipt?.generation&&(flow.saved?.id||null)===result.receipt?.savedId&&flow.pendingId===null&&result.receipt?.caseId===null&&flow.working?.bom&&typeof flow.working.bom==='object'&&!Array.isArray(flow.working.bom);
         if(externalDurableBounded?.equipmentTransfer===true&&!body&&!result.receipt&&boundedPin===boundedKnownVersion){
           // Only a current, authorized destination read can arm a first-generation Save.

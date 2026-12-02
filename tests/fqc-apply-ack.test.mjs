@@ -42,3 +42,23 @@ for(const mode of ['wrong-operation','wrong-generation','missing-receipt','owner
  await assert.rejects(a.client.command(generation,'apply',edit()));assert.equal(posts,1);assert.equal(a.client.hasUnknown(),true);assert.equal(a.session.size,1);assert.equal((await f.state()).workflow.working.errors[0].name,'Changed');await assert.rejects(async()=>a.client.command(generation,'apply',edit('Second','Changed')));assert.equal(posts,1);assert.equal(a.session.size,1);
  }finally{f.close();}
 });
+
+void test('bounded Save transmits the receipt and observed version, and requires an authorized full readback',async()=>{
+ const {f,a,generation}=await setup();try{
+  await a.client.command(generation,'apply',edit());
+  const command=a.client.prepare(generation,'save');
+  a.intercept(async(url,options,send)=>options.method==='POST'?send():Response.json({error:'FORBIDDEN'},{status:403}));
+  await assert.rejects(a.client.sendPrepared(command));
+  const response=f.requests.at(-1).result,flow=(await f.state()).workflow;
+  assert.equal(response.projection,'fqc-write-receipt-v1');
+  assert.deepEqual(response.control.workflow,{scope:'fqc',generation,revision:flow.revision,pendingId:null,saved:{id:flow.saved.id}});
+  assert.equal(response.receipt.operationId,command.operationId);
+  assert.equal(a.client.hasUnknown(),true);
+  a.intercept(null);
+  const count=f.requests.filter(r=>r.method==='POST').length;
+  const result=await a.client.resolveUnknown();
+  assert.equal(result.control.workflow.saved.content.errors[0].name,'Changed');
+  assert.equal(f.requests.filter(r=>r.method==='POST').length,count);
+  assert.equal(a.client.hasUnknown(),false);
+ }finally{f.close();}
+});

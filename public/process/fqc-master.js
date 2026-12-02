@@ -651,7 +651,7 @@
     const client=transport();if(beginGenerationConflict)throw Error('STALE_GENERATION');if(client.hasUnknown())throw Error('UNKNOWN_OPERATION_CHECK_REQUIRED');if(action==='save'&&client.permission('edit')!==true)throw Error('FORBIDDEN');
     if(action==='save')return await saveCompared(operation,client,command=>{onPrepared?.(command);sentCommand=command;});
     const generation=syncGeneration,staged=action==='save'?{detail:localSaveDetail(),snapshot:localSnapshot(),base:clone(syncBase)}:null;
-    if(!library().workflow||action==='begin'){const begun=await client.begin();if(!operation.owned())throw Error('FQC_OPERATION_CONTEXT_CHANGED');if(begun.recoveryKind==='begin-v1'&&begun.receipt.generation!==begun.control?.workflow?.generation){beginGenerationConflict={receipt:clone(begun.receipt)};syncGeneration=begun.receipt.generation;throw Error('STALE_GENERATION');}adopt(begun,action==='begin');if(staged){const draft=editable();if(!draft)throw Error('BEGIN_REQUIRED');draft.snapshot=staged.snapshot;syncBase=staged.base;}if(action==='begin'){render();return true;}}
+    if(!library().workflow||action==='begin'){const begun=await client.begin();if(!operation.owned())throw Error('FQC_OPERATION_CONTEXT_CHANGED');if(begun.recoveryKind==='begin-v1'&&begun.receipt.generation!==begun.control?.workflow?.generation){beginGenerationConflict={receipt:clone(begun.receipt)};syncGeneration=begun.receipt.generation;throw Error('STALE_GENERATION');}adopt(begun,action==='begin');if(staged){const draft=editable();if(!draft)throw Error('BEGIN_REQUIRED');draft.snapshot=staged.snapshot;syncBase=staged.base;}if(action==='begin')return true;}
     if(action==='apply'){if(client.hasUnknown())throw Error('UNKNOWN_OPERATION_CHECK_REQUIRED');render();return true;}
     if(action==='save'){detail=staged.detail;}
     const feedback=['apply','save'].includes(action)?{owned:currentReadOwner(),action}:null;
@@ -749,7 +749,6 @@
   let masterCatalogCache = null, masterCatalogActor = '', masterCatalogSequence = 0;
   let masterCatalogCurrent = () => false;
   async function loadMasterCatalog(isCurrent = () => true) {
-    if(typeof host.hasPermission==='function'&&(!host.hasPermission('ab.view')||!host.hasPermission('equipment.view')))throw Error(isVi()?'FQC cần quyền Xem AB và thiết bị để tải danh mục. Nhờ quản trị viên kiểm tra; hệ thống không tự cấp quyền.':'FQC 載入目錄需要 AB 與檢具查看權限。請管理者核對設定；系統不會自動授權。');
     const owner = identity()?.id, sequence = ++masterCatalogSequence;
     masterCatalogCache = null; masterCatalogActor = ''; masterCatalogCurrent = () => false;
     const owned = currentReadOwner(isCurrent),cacheOwner=currentReadOwner(()=>true,false);
@@ -2874,14 +2873,19 @@
       const owned = currentReadOwner(mounted), client = transport();
       equipmentCache = null; equipmentCacheCurrent = () => false;
       masterCatalogCache = null; masterCatalogActor = ''; masterCatalogCurrent = () => false;
-      // Keep the established FQC -> AB -> equipment read/permission order.
-      // The dominant equipment read is narrowed server-side; no extra authority
-      // request or all-module revision equality blocks unrelated live updates.
       const shared = await client.read();
       if (!owned()) return;
-      await loadMasterCatalog(owned);
-      if (!owned()) return;
-      await loadEquipmentCatalog({ force: true, isCurrent: owned });
+      if(typeof host.hasPermission==='function'&&(!host.hasPermission('ab.view')||!host.hasPermission('equipment.view')))throw Error(isVi()?'FQC cần quyền Xem AB và thiết bị để tải danh mục. Nhờ quản trị viên kiểm tra; hệ thống không tự cấp quyền.':'FQC 載入目錄需要 AB 與檢具查看權限。請管理者核對設定；系統不會自動授權。');
+      // Both dependent routes authorize their own catalog. Retire the sibling
+      // on failure so a late response cannot repopulate a failed mount.
+      let loadingCatalogs = true;
+      const catalogsCurrent = () => loadingCatalogs && owned();
+      try {
+        await Promise.all([loadMasterCatalog(catalogsCurrent),
+          loadEquipmentCatalog({ force: true, isCurrent: catalogsCurrent })]);
+      } finally {
+        loadingCatalogs = false;
+      }
       if (!owned()) return;
       adopt(shared);
       workspaceReady = currentReadOwner(mounted,false);
