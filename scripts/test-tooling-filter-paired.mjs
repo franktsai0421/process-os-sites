@@ -16,7 +16,7 @@ function fixture(source,{counted=false,language='zh'}={}) {
  const area={innerHTML:'',querySelector:()=>({}),querySelectorAll:()=>[]};
  const host={querySelector:()=>area};
  const metrics={normalizations:0,transferFilterArrays:0,transferFilterElements:0};
- const c={...dom,window:null,console,metrics,setInterval(){},addEventListener(){},testHost:host,Response};c.window=c;
+ const c={...dom,window:null,console,metrics,setInterval(){},addEventListener(){},testHost:host,Response,AbortController,AbortSignal,setTimeout,clearTimeout};c.window=c;
  vm.createContext(c);
  if(counted)vm.runInContext('const originalNormalize=String.prototype.normalize;String.prototype.normalize=function(...args){metrics.normalizations++;return originalNormalize.apply(this,args);};',c);
  const last=source.lastIndexOf('})();');assert(last>0);

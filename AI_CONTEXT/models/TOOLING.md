@@ -1,3 +1,7 @@
+## 2026-12-02 — Mold master list and local editing
+
+The supplier filter groups transfers by tool for each list render and follows corrections in their original order. Form Apply keeps a private copy of the original draft basis. Each subsequent edit copies the affected collection and row. Explicit Save compares against that original basis, resolves conflicts against a fresh authorized read and uses the existing atomic workflow command. Opening an approved piece still reads current inspection locks before enabling its managed dates.
+
 ## 2026-11-13 — Cloud integration candidate
 
 Tooling now stages File previews until explicit Save, compares grouped conflicts,

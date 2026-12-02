@@ -199,6 +199,11 @@
   const c=transport(),epoch=viewEpoch,result=await c.begin();if(c!==client||epoch!==viewEpoch||actor!==window.ProcessSync?.identity?.id)throw Error('DELIVERY_SUPERSEDED');selected='';return result;
  }
  async function enterExistingDraft(){const c=transport(),marker=beginRecovery,epoch=viewEpoch,delivery=window.ProcessSync?.captureDelivery?.();if(!marker)throw Error(beginUnconfirmed());const result=await c.read();if(marker!==beginRecovery||c!==client||epoch!==viewEpoch||delivery&&!window.ProcessSync.isCurrentDelivery(delivery))throw Error('DELIVERY_SUPERSEDED');if(!confirmedBegin(result))throw Error(beginUnconfirmed());sessionStorage.removeItem('tooling-begin-recovery:'+actor);beginRecovery=null;selected='';return result;}
+ function firstRowsById(rows){
+  const byId=new Map();
+  for(const row of rows)if(!byId.has(row.id))byId.set(row.id,row);
+  return byId;
+ }
  // This candidate is document-local. Its guards always refer to the original
  // server basis, never a later poll or a previous local form confirmation.
  function localChanges(){
@@ -206,21 +211,43 @@
   if(!localSnapshot)return {patches,guards};
   for(const key of ['categories','custodians','suppliers','manufacturers','tools','transfers']){
    const before=localBase[key],after=localSnapshot[key];
-   for(const row of after){const old=before.find(r=>r.id===row.id);
+   if(before===after)continue;
+   const originals=firstRowsById(before),remaining=new Set();
+   for(const row of after){
+    remaining.add(row.id);
+    const old=originals.get(row.id);
+    if(old===row)continue;
     if(!old){const value=clone(row);for(const field of ['code','source','iqcSource','createdAt','createdBy','createdById','updatedAt','updatedBy','updatedById','quantityAtTransfer'])delete value[field];patches.push({op:'insert',path:[key],value});}
     else for(const field of Object.keys(row)){if(['id','code','source','iqcSource','createdAt','createdBy','createdById','updatedAt','updatedBy','updatedById'].includes(field)||same(old[field],row[field]))continue;const path=[key,{id:row.id},field];patches.push({op:'set',path,value:row[field]});guards.push({path,value:old[field]});}
    }
-   for(const old of before)if(!after.some(row=>row.id===old.id)){const path=[key,{id:old.id}];patches.push({op:'remove',path});guards.push({path,value:old});}
+   for(const old of before)if(!remaining.has(old.id)){const path=[key,{id:old.id}];patches.push({op:'remove',path});guards.push({path,value:old});}
   }
   return {patches,guards};
  }
  function stageChanges({patches,guards=[]}){
   if(busy)throw Error('OPERATION_IN_PROGRESS');if(!editing())throw Error('FORBIDDEN');
   if(localSnapshot&&localGeneration!==flow().generation)throw Error('STALE_GENERATION');
-  const basis=content(),next=clone(basis);
+  const basis=content();
   for(const guard of guards){const [key,entity,field]=guard.path,row=basis[key].find(r=>r.id===entity.id);if(!same(field?row?.[field]:row,guard.value))throw Error('DEPENDENCY_CHANGED_RECONFIRM');}
-  for(const p of patches){const [key,entity,field]=p.path,rows=next[key];if(p.op==='insert'){if(rows.some(r=>r.id===p.value.id))throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');rows.push(clone(p.value));}else{const i=rows.findIndex(r=>r.id===entity.id);if(i<0)throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');if(p.op==='remove')rows.splice(i,1);else rows[i][field]=clone(p.value);}}
-  if(!localBase){localBase=clone(basis);localGeneration=flow().generation;}localSnapshot=next;
+  // Keep the original guards independent of server refreshes. Only the touched
+  // arrays and rows belong to this apply; publish them after the entire batch succeeds.
+  const original=localBase||clone(basis),source=localSnapshot||original,next={...source};
+  for(const p of patches){
+   const [key,entity,field]=p.path;
+   if(next[key]===source[key])next[key]=source[key].slice();
+   const rows=next[key];
+   if(p.op==='insert'){
+    if(rows.some(row=>row.id===p.value.id))throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');
+    rows.push(clone(p.value));
+   }else{
+    const index=rows.findIndex(row=>row.id===entity.id);
+    if(index<0)throw Error('ENTITY_REMOVED_OR_AMBIGUOUS');
+    if(p.op==='remove')rows.splice(index,1);
+    else rows[index]={...rows[index],[field]:clone(p.value)};
+   }
+  }
+  if(!localBase){localBase=original;localGeneration=flow().generation;}
+  localSnapshot=next;
   if(!localChanges().patches.length){localBase=null;localSnapshot=null;localGeneration=null;}
  }
  async function command(action,details={}){assertCurrentDisplay();if(beginRecovery)throw Error(beginUnconfirmed());if(action==='apply'){stageChanges(details);return;}return transport().command(flow().generation,action,details);}
@@ -311,7 +338,22 @@
   if(flow()?.generation!==generation||flow()?.revision!==snapshot.expectedRevision||flow()?.saved?.id!==snapshot.savedId)throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
   return c.command(generation,'submit',{...snapshot,reason});
  }
- function currentLocation(s,id){const effective=new Map(),roots=new Map();for(let i=0,n=s.transfers.length;i<n;i++){if(!(i in s.transfers))continue;const tr=s.transfers[i];if(tr.toolId!==id)continue;const key=tr.correctionOf?roots.get(tr.correctionOf):tr.id;if(!key)continue;roots.set(tr.id,key);effective.set(key,tr);}let location=s.tools.find(r=>r.id===id)?.location;for(const tr of effective.values())if(tr.to.holderId&&(tr.to.kind==='internal'?s.custodians:s.suppliers).some(h=>h.id===tr.to.holderId))location=tr.to;return location;}
+ function currentLocation(s,id,transfers=s.transfers,tool=s.tools.find(r=>r.id===id)){
+  const effective=new Map(),roots=new Map();
+  transfers.forEach(tr=>{
+   if(tr.toolId!==id)return;
+   const key=tr.correctionOf?roots.get(tr.correctionOf):tr.id;
+   if(!key)return;
+   roots.set(tr.id,key);
+   effective.set(key,tr);
+  });
+  let location=tool?.location;
+  for(const tr of effective.values()){
+   const holders=tr.to.kind==='internal'?s.custodians:s.suppliers;
+   if(tr.to.holderId&&holders.some(h=>h.id===tr.to.holderId))location=tr.to;
+  }
+  return location;
+ }
  function locationName(s,l){return !l?'—':`${l.kind==='internal'?t('Nội bộ','內部'):t('Bên ngoài','外部')} · ${(l.kind==='internal'?s.custodians:s.suppliers).find(r=>r.id===l.holderId)?.nameVi||t('Chưa chọn','未選擇')}`;}
  const issueText=i=>{const labels={nameVi:['Tên tiếng Việt','越文名稱'],nameZh:['Tên tiếng Hoa','中文翻譯'],categoryId:['Loại dụng cụ','器具類別'],assetCode:['Mã tài sản','資產編號'],specification:['Quy cách','規格'],unit:['Đơn vị','單位'],manufacturerId:['Nhà chế tạo','製造商']},label=labels[i.path?.at(-1)];if(label&&String(i.message).startsWith('Cần bổ sung / 待補:'))return t('Cần bổ sung: '+label[0],label[1]+'待補');const parts=String(i.message).split(' / ');return t(parts[0],parts.at(-1));};
  function issueHTML(list,source){if(!list)return`<p class="vd-unchecked">${h(checksStatus==='failed'?t('Không kiểm tra được; tải lại để thử lại','檢查失敗；重新整理重試'):t('Chưa kiểm tra; đang tải kiểm tra bổ sung','尚未檢查；待補檢查載入中'))}</p>`;return`<details data-vd-source="${source}" class="${list.length?'has-issues':''}"><summary data-vd-source="true">${h(source==='snapshot'?t('Bản chụp đã lưu','已儲存快照'):t('Nội dung trên máy chủ','伺服器工作內容'))} · ${list.length}</summary><ul>${list.slice(0,24).map(i=>`<li><div>${h(content()[i.path[0]]?.find(r=>r.id===i.path[1]?.id)?.code||'')} · ${h(issueText(i))}</div>${i.path[0]==='tools'?button(`data-issue-tool="${h(i.path[1].id)}"`,t('Bổ sung / xem','補填／查看')):names[i.path[0]]?button(`data-issue-catalog="${h(i.path[0])}" data-id="${h(i.path[1].id)}"`,t('Bổ sung / xem','補填／查看')):''}</li>`).join('')}</ul>${list.length>24?`<p>${h(t('Hiển thị 24 mục đầu; chọn từng dụng cụ để bổ sung.','顯示前 24 項；可逐筆進入器具補充。'))}</p>`:''}</details>`;}
@@ -347,11 +389,26 @@
   host.querySelector('#tooling-errors')?.remove();host.querySelector('#tooling-missing')?.remove();paintList();preserve();
  }
  const normalize=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
- function paintLegacyList(){const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),query=normalize(filters.search),rows=s.tools.filter(r=>(filters.archived||!r.archived)&&(!filters.category||r.categoryId===filters.category)&&(!filters.manufacturer||r.manufacturerId===filters.manufacturer)&&(!filters.supplier||currentLocation(s,r.id)?.holderId===filters.supplier)&&normalize(r.code+' '+r.nameVi+' '+r.nameZh+' '+r.assetCode).includes(query));page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
+ function filteredTools(s){
+  const query=normalize(filters.search);
+  // Each supplier match needs just this tool's transfers, in their original correction order.
+  const transfersByTool=new Map();
+  const toolsById=filters.supplier?firstRowsById(s.tools):null;
+  if(toolsById)s.transfers.forEach(tr=>{
+   if(!transfersByTool.has(tr.toolId))transfersByTool.set(tr.toolId,[]);
+   transfersByTool.get(tr.toolId).push(tr);
+  });
+  return s.tools.filter(r=>(filters.archived||!r.archived)&&
+   (!filters.category||r.categoryId===filters.category)&&
+   (!filters.manufacturer||r.manufacturerId===filters.manufacturer)&&
+   (!toolsById||currentLocation(s,r.id,transfersByTool.get(r.id)||[],toolsById.get(r.id))?.holderId===filters.supplier)&&
+   (!query||normalize(r.code+' '+r.nameVi+' '+r.nameZh+' '+r.assetCode).includes(query)));
+ }
+ function paintLegacyList(){const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),rows=filteredTools(s);page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
   area.innerHTML=`<div class="tooling-table"><table><thead><tr>${[t('Ảnh','照片'),t('Mã / tên dụng cụ','器具代碼／名稱'),t('Mã tài sản','資產編號'),t('Số lượng','數量'),t('Vị trí đã duyệt','核准位置'),t('Trạng thái','狀態'),t('Thao tác','操作')].map(x=>`<th>${h(x)}</th>`).join('')}</tr></thead><tbody>${rows.slice(page*20,page*20+20).map(r=>`<tr><td>${r.photos[0]?`<button type="button" class="button ghost" data-photo="${r.photos[0].id}"><img decoding="async" class="tooling-photo" loading="lazy" src="${h(photoUrl(r.photos[0]))}" alt="${h(r.code)}"></button>`:'—'}</td><td><strong>${h(r.code)}</strong><br>${h(r.nameVi)}<small>${h(r.nameZh)}</small></td><td>${h(r.assetCode||'—')}</td><td>${r.quantity} ${h(r.unit)}</td><td>${h(active()?.snapshot.tools.some(x=>x.id===r.id)?locationName(active().snapshot,currentLocation(active().snapshot,r.id)):t('Chưa có vị trí được duyệt','尚無核准位置'))}<small>${h(t('Bản đang xem: ','目前檢視：')+locationName(s,currentLocation(s,r.id)))}</small></td><td>${h(r.archived?t('Lưu trữ','封存'):r.enabled?t('Đang sử dụng','使用中'):t('Ngưng sử dụng','停用'))}</td><td><div class="tooling-row-actions">${button(`data-tool-view="${h(r.id)}"`,t('Xem','查看'))}${draftActionAllowed('edit')?button(`data-tool-edit="${h(r.id)}"`,t('Sửa','修改'),!!client?.hasUnknown()):''}${editing()&&client.permission('delete')?button(`data-tool-delete="${h(r.id)}"`,t('Xóa','刪除'),false,'ghost tooling-danger'):''}</div></td></tr>`).join('')}</tbody></table></div><div class="tooling-pager">${button('tooling-prev',t('Trang trước','上一頁'),page===0)}<span>${page+1} / ${Math.max(1,Math.ceil(rows.length/20))} · ${rows.length}</span>${button('tooling-next',t('Trang sau','下一頁'),(page+1)*20>=rows.length)}</div>`;
   area.querySelector('#tooling-prev').onclick=guardWorking(area.querySelector('#tooling-prev'),()=>{page--;paintList();});area.querySelector('#tooling-next').onclick=guardWorking(area.querySelector('#tooling-next'),()=>{page++;paintList();});area.querySelectorAll('[data-tool-view]').forEach(b=>b.onclick=guardWorking(b,()=>editTool(b.dataset.toolView,true)));area.querySelectorAll('[data-tool-edit]').forEach(b=>b.onclick=guardWorking(b,()=>editTool(b.dataset.toolEdit)));area.querySelectorAll('[data-tool-delete]').forEach(b=>b.onclick=guardWorking(b,()=>remove('tools',b.dataset.toolDelete)));area.querySelectorAll('[data-photo]').forEach(b=>b.onclick=guardWorking(b,()=>showPhoto(photoUrl({id:b.dataset.photo}))));
  }
- function paintList(){if(!moldEnabled()||!moldLiveDisplay()){paintLegacyList();return;}const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),query=normalize(filters.search),rows=s.tools.filter(r=>(filters.archived||!r.archived)&&(!filters.category||r.categoryId===filters.category)&&(!filters.manufacturer||r.manufacturerId===filters.manufacturer)&&(!filters.supplier||currentLocation(s,r.id)?.holderId===filters.supplier)&&normalize(r.code+' '+r.nameVi+' '+r.nameZh+' '+r.assetCode).includes(query));page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
+ function paintList(){if(!moldEnabled()||!moldLiveDisplay()){paintLegacyList();return;}const area=host?.querySelector('#tooling-list');if(!area)return;const s=content(),rows=filteredTools(s);page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
   const approved=active()?.snapshot;
   const cell=(key,label,markup)=>`<td role="cell" data-col="${key}">${label?'<span class="tooling-mobile-label" aria-hidden="true">'+h(label)+'</span>':''}${markup}</td>`;
   const body=rows.slice(page*20,page*20+20).map(r=>{
@@ -480,7 +537,10 @@
     pieceTouched=true;paintPieces();
    }
   }));
-  if(moldEditor){paintPieces();if(approvedTool&&liveDisplay)void loadStatuses();}
+  if(moldEditor){
+   if(approvedTool&&liveDisplay)void loadStatuses();
+   else paintPieces();
+  }
   const collectPieces=()=>{
    if(!moldEditor||!pieceTouched&&before)return true;
    if(!moldEnabled()){d.querySelector('[data-editor-error]').textContent=toolingErrorText('TOOLING_MOLD_DISABLED');return false;}

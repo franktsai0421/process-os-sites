@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {toolingIsolatedSnapshot} from '../scripts/tooling-isolated-fixture.mjs';
 import {chromium} from 'playwright';
 import {projectMolds} from '../lib/mold-tooling-projection.mjs';
 
@@ -108,4 +110,91 @@ test('default-off, stale projection, and pending evidence never claim approved m
    }finally{await f.context.close();}
   }
  }finally{await browser.close();}
+});
+
+const source = read('tooling.js');
+const end = source.lastIndexOf('})();');
+assert.ok(end > 0);
+const field = (group, id, key) => [group, {id}, key];
+const set = (path, value) => ({op: 'set', path, value});
+const insert = (group, value) => ({op: 'insert', path: [group], value});
+const remove = (group, id) => ({op: 'remove', path: [group, {id}]});
+
+// Exercise the shipped form staging and Save diff with only the editable session supplied.
+function fixture() {
+  const server = toolingIsolatedSnapshot(2);
+  server.tools[0].pieces = [{pieceId: 'legacy-1', inactive: false, pieceCode: 'SYN-1',
+    inboundDate: '2026-01-02', lastCalibrationDate: '2026-02-03', validUntil: '2026-08-03'}];
+  const workflow = {working: server, generation: 'draft-1'};
+  const window = {addEventListener() {}, ProcessSync: {identity: {id: 'editor'}},
+    VersionDraftUI: {createDeparture: options => options}};
+  const context = {window, document: {addEventListener() {}}, workflow};
+  const setup = `
+    actor = window.ProcessSync.identity.id;
+    control = {versions: [{id: 'draft', status: 'draft'}], workflow};
+    client = {permission: key => key === 'edit', hasUnknown: () => false};
+    window.stage = stageChanges;
+    window.changes = localChanges;
+    window.contents = content;
+  `;
+  vm.runInNewContext(source.slice(0, end) + setup + source.slice(end), context);
+  return {server, workflow, stage: window.stage, changes: () => structuredClone(window.changes()),
+    contents: () => structuredClone(window.contents()), dirty: () => !!window.ToolingUI.navigation.departure.local()};
+}
+
+test('staging across forms preserves piece IDs, dates, references and original field guards in Save order', () => {
+  const f = fixture(), original = structuredClone(f.server), tool = original.tools[0];
+  const pieces = field('tools', tool.id, 'pieces'), photos = field('tools', tool.id, 'photos');
+  const iqc = field('tools', tool.id, 'iqcIds'), holder = field('custodians', original.custodians[0].id, 'nameVi');
+  const changedPiece = {...tool.pieces[0], validUntil: '2026-09-03'};
+  const photo = {id: 'a'.repeat(64), name: 'Synthetic photo'};
+  const move = {...original.transfers[0], id: 'synthetic-draft-move'};
+  const firstForm = [set(pieces, [{...changedPiece}]), set(photos, [{...photo}]), set(iqc, ['SYN-IQC-1'])];
+  f.stage({patches: firstForm});
+  // Form controls can still mutate their input objects after Apply.
+  firstForm[0].value[0].pieceId = 'changed-after-apply';
+  firstForm[1].value[0].name = 'discarded form';
+  f.stage({patches: [insert('transfers', {...move, createdById: 'unused'}), set(holder, 'Synthetic holder'),
+    set(iqc, ['SYN-IQC-2'])], guards: [{path: iqc, value: ['SYN-IQC-1']}]});
+  assert.equal(f.dirty(), true);
+  assert.deepEqual(f.server, original);
+  assert.deepEqual(f.contents().tools[0].pieces, [changedPiece]);
+  assert.deepEqual(f.changes(), {
+    patches: [set(holder, 'Synthetic holder'), set(photos, [photo]), set(iqc, ['SYN-IQC-2']),
+      set(pieces, [changedPiece]), insert('transfers', move)],
+    guards: [{path: holder, value: original.custodians[0].nameVi}, {path: photos, value: tool.photos},
+      {path: iqc, value: tool.iqcIds}, {path: pieces, value: tool.pieces}],
+  });
+  f.server.tools[0].pieces[0].pieceCode = 'peer changed server object';
+  assert.deepEqual(f.changes().guards.at(-1).value, tool.pieces);
+  assert.deepEqual(f.contents().tools[0].pieces, [changedPiece]);
+});
+
+test('a rejected mixed batch, stale generation or pending lock preserves the entire local draft', () => {
+  const f = fixture(), toolId = f.server.tools[0].id, notes = field('tools', toolId, 'notes');
+  f.stage({patches: [set(notes, 'keep')]});
+  const previous = f.contents(), changes = f.changes();
+  const patches = [set(notes, 'partial'), remove('tools', 'missing')];
+  assert.throws(() => f.stage({patches}), /ENTITY_REMOVED_OR_AMBIGUOUS/);
+  assert.throws(() => f.stage({patches, guards: [{path: notes, value: 'stale'}]}), /DEPENDENCY_CHANGED_RECONFIRM/);
+  f.workflow.generation = 'replacement';
+  assert.throws(() => f.stage({patches}), /STALE_GENERATION/);
+  f.workflow.pendingId = 'pending';
+  assert.throws(() => f.stage({patches}), /FORBIDDEN/);
+  assert.deepEqual(f.contents(), previous);
+  assert.deepEqual(f.changes(), changes);
+  assert.equal(f.server.tools[0].notes, '');
+});
+
+test('removing and reinserting the same ID preserves its original guards and reverting clears the draft', () => {
+  const f = fixture(), supplier = f.server.suppliers.at(-1), id = supplier.id;
+  const name = field('suppliers', id, 'nameVi');
+  f.stage({patches: [remove('suppliers', id)]});
+  assert.deepEqual(f.changes(), {patches: [remove('suppliers', id)], guards: [{path: ['suppliers', {id}], value: supplier}]});
+  f.stage({patches: [insert('suppliers', {...supplier, nameVi: 'Replacement'})]});
+  assert.deepEqual(f.changes(), {patches: [set(name, 'Replacement')], guards: [{path: name, value: supplier.nameVi}]});
+  f.stage({patches: [set(name, supplier.nameVi), insert('transfers', {id: 'temporary'}), remove('transfers', 'temporary')]});
+  assert.equal(f.dirty(), false);
+  assert.deepEqual(f.changes(), {patches: [], guards: []});
+  assert.deepEqual(f.contents(), f.server);
 });
