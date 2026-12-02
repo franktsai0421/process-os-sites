@@ -173,7 +173,7 @@
   if(beginRecovery?.acknowledged===true&&confirmedBegin(result)){sessionStorage.removeItem('tooling-begin-recovery:'+actor);beginRecovery=null;selected='';error='';}if(beginRecovery)error=beginUnconfirmed();if(!control.versions.some(v=>v.id===selected))selected=open()?.id||active()?.id||'';
   for(const v of control.versions)caseVersionNumbers.set(v.id,v.number);
   if(reviewHost?.isConnected&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id))){let cursor='';try{do{const {response:r,body:metadata}=await boundedToolingRead('/api/tooling/workflow?uiHistory=1'+(cursor?'&versionBefore='+encodeURIComponent(cursor):''),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);assertOwned();for(const v of metadata.versions.rows)caseVersionNumbers.set(v.id,v.number);cursor=metadata.versions.next||'';}while(cursor&&(control.workflow?.cases||[]).some(c=>!caseVersionNumbers.has(c.id)));}catch{assertOwned();error=t('Không tải được số phiên bản lịch sử; tải lại để thử lại','歷史版本編號載入失敗；重新載入重試');}}
-  if(!beginRecovery&&host?.isConnected&&host.dataset.activeTab==='quality-mold-equipment')scheduleChecks(result);
+  if(!beginRecovery)scheduleChecks(result);
   masterRevision=result.revision;if(moldEnabled()&&moldLiveDisplay())updatePieceSummary(masterRevision);
  }
  function confirmedBegin(result){
