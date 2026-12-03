@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {randomUUID} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
 const test = require('node:test');
 const fixture = require('../scripts/test-master-page-runtime.cjs');
 
@@ -10,7 +10,7 @@ const actor = {id:'writer',name:'Synthetic original author'};
 const at = '2026-10-30T12:00:00Z';
 const plain = value => JSON.parse(JSON.stringify(value));
 const pointer = f => f.db.prepare('SELECT revision,"values" FROM shared_state WHERE id=1').get();
-function original(f) {
+function original(f, singleProcessStage=false) {
   const {createSharedDraft} = f.load('lib/shared-draft.ts');
   const {stageDefaultTemplates} = f.load('lib/master-stage-link.ts');
   function catalog(codes) {
@@ -22,7 +22,11 @@ function original(f) {
       routeMode:line==='C'?'exception':'group',stages:[line+'-CUT']})),extension:{owner:codes.join('')}};
   }
   const active={AB:catalog(['A','B']),C:catalog(['C'])};
-  active.PROCESS=Object.fromEntries([...active.AB.lines,...active.C.lines].flatMap(l=>l.stages.map(s=>[s.code,stageDefaultTemplates(s.code)])));
+  // A small current template library remains an inline D1 row even after
+  // native Save/Submit/Approve history has accumulated. The line catalog
+  // still has all 22 stages and all 47 original archived saves.
+  const stages=singleProcessStage?['A-CUT']:[...active.AB.lines,...active.C.lines].flatMap(l=>l.stages.map(s=>s.code));
+  active.PROCESS=Object.fromEntries(stages.map(code=>[code,stageDefaultTemplates(code)]));
   const root={active,versions:[],workflowScopes:{},originalExtension:{untouched:'source'}};
   for (const scope of scopes) {
     const id='approved-'+scope, flow=createSharedDraft('master:'+scope,active[scope],id,'original-'+scope);
@@ -47,11 +51,11 @@ function original(f) {
   return plain(root);
 }
 
-async function app(records, t) {
+async function app(records, t, singleProcessStage=false) {
   const f=await fixture(records);
   t.after(()=>f.close());
   const {seedFirstUseIpqcControls,seedCompleteRoutes}=await import('./lines-first-use-ipqc-controls.mjs');
-  const src=seedCompleteRoutes(original(f));
+  const src=seedCompleteRoutes(original(f,singleProcessStage));
   const all=JSON.parse(f.values.platformUsers);
   function limited(id, allowed) {
     const user=plain(all[0]); user.id=id; user.lines=['A','B','C'];
@@ -297,3 +301,147 @@ for (const records of [false,true]) {
     }
   });
 }
+
+async function readCompactMaster(f,records) {
+  const values=JSON.parse(pointer(f).values);
+  return records ? JSON.parse(await (await f.bucket.get(values.__processRecords.values.masterDataControl.key)).text())
+    : JSON.parse(values.masterDataControl);
+}
+async function openOriginalProcess(a) {
+  // Draw the next generation from a real approval; each status, receipt,
+  // version number and content reference is produced by the native handler.
+  const process=(body,who='writer')=>a.request('master/workflow?scope=PROCESS&caseMetadata=1',body?{body,who}:{who});
+  const basis=control=>a.f.load('lib/workflow-begin.ts').beginBasis(control);
+  const control=ok(await process()).control;
+  const previous=ok(await process(a.begin(basis(control)))).control;
+  const template=previous.workflow.working['A-CUT'].find(v=>v.id==='A-CUT-FLOW-02');
+  const path=['A-CUT',{id:template.id},'name'];
+  const save=a.f.save(previous,[{patches:[{op:'set',path,value:'Earlier reviewed template'}],
+    guards:[{path,value:template.name}]}]);
+  const saved=ok(await process({command:save})).control;
+  const submit=a.f.command(saved,'submit',{expectedRevision:saved.workflow.revision,savedId:saved.workflow.saved.id,reason:'Original case'});
+  const pending=ok(await process({command:submit})).control;
+  const approve=a.f.command(pending,'approve',{expectedRevision:pending.workflow.revision,caseId:pending.workflow.pendingId});
+  const approved=ok(await process({command:approve},'reviewer')).control;
+  assert.notEqual(approved.workflow.generation,previous.workflow.generation);
+  assert.equal(approved.activeVersionId,pending.workflow.pendingId);
+  const opened=ok(await process(a.begin(basis(approved))));
+  assert.equal(opened.control.workflow.generation,approved.workflow.generation);
+  assert.ok(opened.control.versions.find(v=>v.status==='draft').number>3);
+  assert.equal(opened.control.workflow.saved,null);assert.equal(opened.control.workflow.pendingId,null);
+  return {process,opened};
+}
+
+for(const records of [false,true]){
+  const storage=records?'records':'inline';
+  void test(storage+' native untouched PROCESS draft remains actionable with every original slot after first LINES Begin',async t=>{
+    const a=await app(records,t,!records),{f}=a;
+    const {process,opened}=await openOriginalProcess(a);
+    const before=await f.readRoot(),compact=await readCompactMaster(f,records);
+    const flow=compact.workflowScopes.PROCESS,old=compact.versions.find(v=>v.scope==='PROCESS'&&v.status==='draft');
+    assert.equal(old.id,'shared-'+flow.generation);assert.equal(old.revision,flow.revision);
+    const archived=new Set(),reads=[];
+    if(records){
+      for(const owner of scopes){
+        const ids=new Set(a.src.workflowScopes[owner].saves.map(s=>s.id));
+        for(const save of compact.workflowScopes[owner].saves.filter(s=>ids.has(s.id)))archived.add(save.content.__immutableBody.key);
+      }
+      assert.equal(compact.workflowScopes.PROCESS.saves.length,a.src.workflowScopes.PROCESS.saves.length+1);
+      assert.equal(archived.size,47);assert.deepEqual(old.snapshot,flow.working);
+    }
+    const current=pointer(f),get=f.bucket.get.bind(f.bucket);
+    f.bucket.get=async key=>{reads.push(key);return get(key);};
+    try{
+      const stats=f.metrics(),basis=await a.takeBasis();
+      assert.deepEqual(pointer(f),current);assert.deepEqual(f.metrics(),stats);
+      ok(await a.lines({body:a.begin(basis),who:'owner-only'}));
+      assert.ok(!reads.some(key=>archived.has(key)));
+    }finally{f.bucket.get=get;}
+    assert.equal(pointer(f).revision,current.revision+1);
+    assert.equal(originalBytes(await readCompactMaster(f,records)),originalBytes(compact));
+    assert.equal(originalBytes(await f.readRoot()),originalBytes(before));
+    const retained=ok(await process()).control;
+    assert.equal(retained.workflow.generation,opened.control.workflow.generation);
+    assert.equal(retained.workflow.revision,opened.control.workflow.revision);
+    assert.equal(retained.versions.find(v=>v.status==='draft').id,old.id);
+    const oldReceipts=[keepOriginalReceipt(a.src.workflowScopes.PROCESS),opened.receipt];
+    for(const receipt of oldReceipts){
+      const replay=ok(await a.request('master/workflow?scope=PROCESS&operationId='+encodeURIComponent(receipt.operationId)));
+      assert.deepEqual(replay.receipt,receipt);
+    }
+    const template=retained.workflow.working['A-CUT'].find(v=>v.id==='A-CUT-FLOW-02');
+    const path=['A-CUT',{id:template.id},'name'],name='Independent PROCESS change';
+    const saved=ok(await process({command:f.save(retained,[{patches:[{op:'set',path,value:name}],guards:[{path,value:template.name}]}])})).control;
+    assert.equal(saved.workflow.saved.content['A-CUT'].find(v=>v.id===template.id).name,name);
+    const submitted=ok(await process({command:f.command(saved,'submit',{expectedRevision:saved.workflow.revision,
+      savedId:saved.workflow.saved.id,reason:'Independent PROCESS review'})})).control;
+    assert.ok(submitted.workflow.pendingId);assert.equal(submitted.workflow.generation,flow.generation);
+    assert.equal(submitted.workflow.active.content['A-CUT'].find(v=>v.id===template.id).name,template.name);
+    const lines=ok(await a.lines({},'&caseMetadata=1')).control;
+    assert.equal(lines.workflow.revision,0);assert.equal(lines.workflow.saved,null);
+  });
+
+  void test(storage+' PROCESS Save after eligible preview refuses the earlier LINES Begin and preserves the new work',async t=>{
+    const a=await app(records,t,!records),{f}=a;
+    const {process,opened}=await openOriginalProcess(a);
+    const begin=a.begin(await a.takeBasis());
+    const control=opened.control,template=control.workflow.working['A-CUT'].find(row=>row.id==='A-CUT-FLOW-02');
+    const field=['A-CUT',{id:template.id},'name'],renamed='PROCESS saved after preview';
+    const cmd=f.save(control,[{patches:[{op:'set',path:field,value:renamed}],guards:[{path:field,value:template.name}]}]);
+    const saved=ok(await process({command:cmd})),baseline=pointer(f),stats=f.metrics();
+    conflict(await a.lines({body:begin,who:'owner-only'}),'MASTER_PAGE_CUTOVER_REQUIRED');
+    assert.deepEqual(pointer(f),baseline);assert.deepEqual(f.metrics(),stats);
+    const root=await f.readRoot(),active=root.workflowScopes.PROCESS;
+    assert.equal(active.saved.id,saved.receipt.savedId);
+    assert.equal(active.saved.content['A-CUT'].find(row=>row.id===template.id).name,renamed);
+    assert.deepEqual(active.receipts[cmd.operationId].result,saved.receipt);
+    assert.equal(root.linesDraftLayout,undefined);assert.equal(root.active.LINES,undefined);
+    assert.equal(root.workflowScopes.LINES,undefined);assert.equal(root.versions.some(v=>v.scope==='LINES'),false);
+  });
+
+  void test(storage+' conflicting PROCESS draft evidence refuses signed LINES preview and Begin without business writes',async t=>{
+    const a=await app(records,t,!records),{f}=a;
+    const basis=await a.takeBasis();
+    await openOriginalProcess(a);assert.deepEqual(await a.takeBasis(),basis);const src=await f.readRoot();
+    const changes={
+      'identical current saved state':(m,flow)=>{flow.saved={...flow.saves[0],id:'new-same-body-save',content:plain(flow.working)};flow.saves.push(flow.saved);},
+      'altered working and matching draft':(m,flow,draft)=>{flow.working['A-CUT'][0].name='unapproved change';draft.snapshot=plain(flow.working);},
+      'open row references another base':(m,flow,draft)=>{draft.baseVersionId='past-PROCESS';},
+      'open projection revision mismatch':(m,flow,draft)=>{draft.revision++;},
+      'open projection for another generation':(m,flow,draft)=>{draft.id='shared-different';},
+      'draft points at old content':(m,flow,draft)=>{draft.snapshot=plain(flow.saves[3].content);},
+    };
+    for(const [name,change] of Object.entries(changes)){
+      const m=plain(src),flow=m.workflowScopes.PROCESS;
+      change(m,flow,m.versions.find(v=>v.scope==='PROCESS'&&v.status==='draft'));
+      await a.install(m);const prior=pointer(f),stats=f.metrics();
+      conflict(await a.lines({},'&caseMetadata=1'),'MASTER_PAGE_CUTOVER_REQUIRED');
+      conflict(await a.lines({body:a.begin(basis)}),'MASTER_PAGE_CUTOVER_REQUIRED');
+      assert.deepEqual(pointer(f),prior,name);assert.deepEqual(f.metrics(),stats,name);
+    }
+  });
+}
+
+void test('records owned numeric PROCESS draft cannot use a different canonical key even when decoded content matches',async t=>{
+  const a=await app(true,t),{f}=a,basis=await a.takeBasis();
+  await openOriginalProcess(a);assert.deepEqual(await a.takeBasis(),basis);
+  const stored=JSON.parse(pointer(f).values),master=stored.__processRecords.values.masterDataControl;
+  const compact=JSON.parse(await (await f.bucket.get(master.key)).text());
+  const draft=compact.versions.find(v=>v.scope==='PROCESS'&&v.status==='draft');
+  const current=draft.snapshot.__immutableBody,raw=await (await f.bucket.get(current.key)).text();
+  const put=async bytes=>{
+    const sha256=createHash('sha256').update(bytes).digest('hex'),key=current.key.replace(current.sha256,sha256);
+    await f.bucket.put(key,bytes);return {key,sha256};
+  };
+  const other=await put(JSON.stringify(JSON.parse(raw),null,2));
+  assert.notEqual(other.key,current.key);draft.snapshot={__immutableBody:other};
+  stored.__processRecords.values.masterDataControl=await put(JSON.stringify(compact));
+  f.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').run(JSON.stringify(stored));
+  const before=pointer(f),stats=f.metrics(),reads=[],get=f.bucket.get.bind(f.bucket);
+  f.bucket.get=async key=>{reads.push(key);return get(key);};
+  try{
+    conflict(await a.lines({},'&caseMetadata=1'),'MASTER_PAGE_CUTOVER_REQUIRED');
+    conflict(await a.lines({body:a.begin(basis)}),'MASTER_PAGE_CUTOVER_REQUIRED');
+  }finally{f.bucket.get=get;}
+  assert.equal(reads.includes(other.key),false);assert.deepEqual(f.metrics(),stats);assert.deepEqual(pointer(f),before);
+});

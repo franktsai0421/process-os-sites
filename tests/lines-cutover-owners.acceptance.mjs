@@ -1,6 +1,7 @@
 // Signed interaction helpers for the compiled SPA. Every mutation targets one
 // test's disposable loopback D1/R2 and an ordinary synthetic platform session.
 import assert from 'node:assert/strict';
+import {startupCase} from '../lib/startup-assets.mjs';
 export const entry='/process/?system=process&view=data&dataTab=';
 export const letters=['A','B','C'];
 const names={
@@ -8,19 +9,40 @@ const names={
   filter:['篩選線別','Lọc chuyền'],
 };
 
-export function nativeUI({fixture,password,width,lang,browser}){
-  const origin=fixture.url.origin, errors=[], external=[], writes=[], reads=[], deletionPrompts=[];
+export function nativeUI({fixture,password,width,lang,browser,localTestOrigin=false}){
+  assert.equal(fixture.url.hostname,'127.0.0.1');
+  const origin=localTestOrigin?startupCase.origin:fixture.url.origin, errors=[], external=[], writes=[], reads=[], deletionPrompts=[];
   const text=key=>names[key][lang==='vi'?1:0];
   const button=(p,key)=>p.locator('#data-content').getByRole('button',{name:text(key),exact:true});
   const idle=(p,scope='LINES')=>p.locator('[data-master-page="'+scope+'"][aria-busy="false"] [data-page-dirty]').waitFor();
   async function login(id,tab){
     const c=await browser.newContext({viewport:{width,height:844},isMobile:width===390,hasTouch:width===390,serviceWorkers:'block'});
     await c.addInitScript(({lang,origin})=>{if(location.origin===origin)localStorage.setItem('processUILanguage',lang);},{lang,origin});
-    await c.route('**/*',route=>{
+    await c.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
       if(url.origin!==origin){external.push(url.origin);return route.abort();}
       if(url.pathname.startsWith('/api/'))(req.method()==='GET'?reads:writes).push({actor:id,path:url.pathname,query:url.search});
-      return route.continue();
+      if(!localTestOrigin)return route.continue();
+      // dispatchFetch calls this disposable worker directly. No HTTP client sends
+      // a request to the public URL. Miniflare blocks worker egress as well.
+      const headers=await req.allHeaders();
+      for(const key of ['host','content-length','connection','transfer-encoding','accept-encoding'])delete headers[key];
+      const body=req.postDataBuffer();
+      let response=await fixture.mf.dispatchFetch(url.href,{method:req.method(),headers,redirect:'manual',...(body?{body}:{})});
+      if(req.isNavigationRequest()&&[301,302,307,308].includes(response.status)){
+        // Chromium can bypass Playwright routing on redirect. Resolve only the
+        // native asset server's canonical index redirect in the isolated worker.
+        const next=new URL(response.headers.get('location'),url);
+        assert.equal(req.method(),'GET');assert.equal(url.pathname,'/process/index.html');
+        assert.equal(next.origin,origin);assert.equal(next.pathname,'/process/');assert.equal(next.search,url.search);
+        response=await fixture.mf.dispatchFetch(next.href,{headers,redirect:'manual'});
+        assert.equal(response.status,200);
+      }
+      const output=Object.fromEntries(response.headers);
+      for(const key of ['content-length','content-encoding','connection','transfer-encoding'])delete output[key];
+      const cookies=response.headers.getSetCookie();
+      if(cookies.length)output['set-cookie']=cookies.join('\n');
+      return route.fulfill({status:response.status,headers:output,body:Buffer.from(await response.arrayBuffer())});
     });
     const p=await c.newPage();p.setDefaultTimeout(16000);
     p.on('pageerror',err=>errors.push(err.message));
@@ -44,6 +66,13 @@ export function nativeUI({fixture,password,width,lang,browser}){
   }
   async function navigate(p,tab){await p.goto(origin+entry+tab);}
   async function get(p,path,expected=200){
+    if(localTestOrigin){
+      const response=await p.evaluate(async path=>{
+        const res=await fetch('/api/'+path,{credentials:'same-origin',cache:'no-store'});
+        return {status:res.status,body:await res.json()};
+      },path);
+      assert.equal(response.status,expected,path+' '+(response.body.error||''));return response.body;
+    }
     const res=await p.request.get(origin+'/api/'+path);
     const body=await res.json();assert.equal(res.status(),expected,path+' '+(body.error||''));return body;
   }
@@ -60,9 +89,9 @@ export function nativeUI({fixture,password,width,lang,browser}){
     for(const row of await rows(p).all())if(await row.locator('[data-lines-stage-code]').inputValue()===code)return row;
     assert.fail('Missing line '+line+' stage '+code);
   }
-  async function queue(p,id,action){
+  async function queue(p,id,action,scope='LINES'){
     await p.goto(origin+'/process/?system=process&view=approval&approvalTab=master');
-    const row=p.locator('#master-unified-review [data-master-review="LINES:'+id+'"]');
+    const row=p.locator('#master-unified-review [data-master-review="'+scope+':'+id+'"]');
     await row.click();await p.locator('#master-case-diff').click();
     await p.locator('.master-diff-scroll').waitFor();
     if(!action)return;

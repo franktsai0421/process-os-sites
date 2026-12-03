@@ -184,3 +184,7 @@ for(const [width,lang,adopted] of plan){
     assert.deepEqual(ui.errors,[]);assert.deepEqual(ui.external,[]);
   });
 }
+
+import {unchangedProcessBrowser,conflictingProcessBrowser} from './lines-cutover-process-open.mjs';
+void test('first LINES Begin retains the unchanged original open PROCESS draft through review',unchangedProcessBrowser);
+void test('original LINES entry protects modified, saved and pending original PROCESS work',conflictingProcessBrowser);

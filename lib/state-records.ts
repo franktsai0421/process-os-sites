@@ -663,7 +663,20 @@ export async function prepareCurrentLinesFirstUse(bucket:Bucket,row:{revision:nu
      if(!sameDraftValue(currentStoredBody(reviewed.content),currentStoredBody(original.versions[index].snapshot)))return firstUseUnavailable();
      reviewed.content=model.versions[index].snapshot;
     }
-    if(scope==='PROCESS')continue;
+    const liveVersions=model.versions.filter(v=>v.scope===scope&&['draft','pending'].includes(String(v.status)));
+    if(liveVersions.length>1)return firstUseUnavailable();
+    if(scope==='PROCESS'){
+     if(liveVersions.length){
+      const draft=liveVersions[0],rawFlow=original.workflowScopes?.PROCESS;
+      // The native open projection stores the very same working snapshot.
+      // Reuse verified bytes; a different handle must never open an archive.
+      if(!object(rawFlow)||draft.status!=='draft'||draft.id!=='shared-'+flow.generation||
+         draft.baseVersionId!==flow.active.id||draft.revision!==flow.revision||flow.pendingId!==null||
+         flow.saved!==null||!sameDraftValue(currentStoredBody(draft.snapshot),currentStoredBody(rawFlow.working)))return firstUseUnavailable();
+      draft.snapshot=flow.working;
+     }
+     continue;
+    }
     // Only matching open slots can prove live unrelated catalog work. Never
     // open historical saves, closed cases, linked PROCESS or attachment bodies.
     if(flow.saved!==null){
@@ -673,8 +686,6 @@ export async function prepareCurrentLinesFirstUse(bucket:Bucket,row:{revision:nu
      flow.saved.content=await open(flow.saved.content);
      archives[0].content=await open(archives[0].content);
     }
-    const liveVersions=model.versions.filter(v=>v.scope===scope&&['draft','pending'].includes(String(v.status)));
-    if(liveVersions.length>1||!Array.isArray(flow.cases))return firstUseUnavailable();
     for(const version of liveVersions)version.snapshot=await open(version.snapshot);
     const pending=flow.cases.filter(c=>object(c)&&c.status==='pending');
     if(flow.pendingId===null?pending.length!==0:pending.length!==1||pending[0].id!==flow.pendingId||

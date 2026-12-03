@@ -30,7 +30,7 @@ export async function createLinesFixture({productsPerLine=1,stagesPerLine=1,empt
    ...(linesV7?{inheritRole:false,views:['data','approval'],lines:['A','B','C']}:{}),
    accessOverrides:Object.fromEntries(accessKeys.map(key=>[key,hasGrant(id,key)])),
  }));
- const stageRows=line=>Array.from({length:stagesPerLine},(_,i)=>({code:line+(i?'-S'+i:'-CUT'),name:'切割 · Cắt '+i}));
+ const stageRows=line=>Array.from({length:typeof stagesPerLine==='number'?stagesPerLine:stagesPerLine[line]},(_,i)=>({code:line+(i?'-S'+i:'-CUT'),name:'切割 · Cắt '+i}));
  const catalog=lines=>({products:lines.flatMap(line=>Array.from({length:productsPerLine},(_,i)=>({code:line+(i+1),name:'Synthetic '+line+' '+i,category:'G',line,unit:'pcs',stages:[line+'-CUT']}))),lines:lines.flatMap(line=>[{code:line,name:'Chuyền '+line,stages:stageRows(line)},...(emptyLines?[{code:line+'EMPTY',name:'Empty '+line,stages:[]}]:[])]),categoryGroups:lines.map(line=>({line,name:'G'}))});
  const active={AB:catalog(['A','B']),C:catalog(['C']),PROCESS:Object.fromEntries(['A','B','C'].flatMap(l=>stageRows(l).map(stage=>[stage.code,load('lib/master-stage-link.ts').stageDefaultTemplates(stage.code)])))};
  if(qualityControls)for(const scope of ['AB','C']){

@@ -2,7 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('../scripts/ipqc-ab-import-harness.cjs')();
 const {currentLinesFirstUse} = load('lib/master-current-lines.ts');
-const {createSharedDraft} = load('lib/shared-draft.ts');
+const {createSharedDraft,applyDraftCommand} = load('lib/shared-draft.ts');
+const {projectSharedVersion} = load('lib/versioned-shared-workflow.ts');
+const {beginBasis,recordBegin} = load('lib/workflow-begin.ts');
+const {workflowCommandFingerprint} = load('lib/workflow-wire.ts');
 const {normalizeMasterSnapshot} = load('lib/master-snapshot.ts');
 const {createMasterPageApprovedHistory,legacyMasterPageId} = load('lib/master-page-approved-history.ts');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -91,6 +94,101 @@ test('absent original workflows and exact legacy Begin normalization both prove 
   assert.equal(currentLinesFirstUse(native).versions.length,7);
   native.workflowScopes.PROCESS.active.content['A-S0'][0].equipment.push({id:'non-native'});
   reject(()=>currentLinesFirstUse(native));
+});
+
+async function openProcess({approve=false,identified=true,digest=false,genesis=false}={}) {
+  const root=original(), author={id:'p-author',name:'Process author',admin:false}, reviewer={id:'p-reviewer',name:'Process reviewer',admin:false};
+  const at='2026-11-02T12:00:00.000Z';
+  const initial=root.workflowScopes.PROCESS;
+  initial.revision=genesis?0:32;
+  initial.active.content=normalizeMasterSnapshot(root.active.PROCESS,'PROCESS');
+  initial.working=structuredClone(initial.active.content);
+  initial.receipts={};
+  if (genesis) {initial.saves=[];initial.cases=[];}
+  else {
+    initial.saves.forEach((save,i)=>{save.revision=i;});
+    Object.assign(initial.cases[0],{baseId:'PROCESS-retired',savedId:initial.saves[0].id,actor:author,at});
+  }
+  const control={activeVersionId:initial.active.id,workflow:initial,versions:root.versions.filter(v=>v.scope==='PROCESS')};
+  let sequence=0,id=0;
+  async function command(action,fields={},who=author) {
+    const cmd={generation:control.workflow.generation,operationId:'operation-'+ ++sequence,clientId:'client-process',sequence,action,...fields};
+    const ctx={actor:who,at,activeId:control.activeVersionId,id:()=> 'native-id-'+ ++id,allowed:()=>true,structure(){},validate:()=>[],semantic:x=>x,
+      commandFingerprint:digest?await workflowCommandFingerprint(cmd):undefined};
+    control.workflow=applyDraftCommand(control.workflow,cmd,ctx).state;
+    projectSharedVersion(control,who,at,action==='approve');
+  }
+  if (approve) {
+    await command('apply',{patches:[{op:'set',path:['A-S0',{id:'template-0'},'name'],value:'Approved equipment template'}]});
+    await command('save');
+    await command('submit',{reason:'Native submission',savedId:control.workflow.saved.id,expectedRevision:control.workflow.revision});
+    await command('approve',{caseId:control.workflow.pendingId},reviewer);
+    root.active.PROCESS=structuredClone(control.workflow.active.content);
+  }
+  const basis=beginBasis(control);
+  if (genesis) basis.generation=null;
+  projectSharedVersion(control,author,at);
+  if (identified) recordBegin(control,{operationId:'00000000-0000-4000-8000-000000000002',basis},author.id,false);
+  root.workflowScopes.PROCESS=control.workflow;
+  root.versions=[...root.versions.filter(v=>v.scope!=='PROCESS'),...control.versions.map(v=>({...v,scope:'PROCESS',parentVersionId:v.baseVersionId??v.parentVersionId}))];
+  return root;
+}
+
+void test('untouched native PROCESS drafts survive LINES entry, including old saves and a prior native approval',async()=>{
+  for(const options of [{genesis:true},{},{approve:true},{approve:true,identified:false},{approve:true,identified:false,digest:true}]) {
+    const root=await openProcess(options),flow=root.workflowScopes.PROCESS,draft=root.versions.find(v=>v.scope==='PROCESS'&&v.status==='draft');
+    const bytes=JSON.stringify(root),next=currentLinesFirstUse(root);
+    assert.equal(JSON.stringify(root),bytes);assert.equal(next.workflowScopes.PROCESS,flow);
+    assert.equal(next.versions.find(v=>v.id===draft.id),draft);assert.equal(flow.saved,null);assert.equal(flow.pendingId,null);
+    assert.equal(next.active.PROCESS,root.active.PROCESS);
+    draft.updatedAt='2026-11-03T12:00:00.000Z';
+    assert.equal(currentLinesFirstUse(root).versions.find(v=>v.id===draft.id),draft);
+  }
+});
+
+void test('a matching PROCESS body alone cannot certify an unsaved and unsubmitted draft generation',async()=>{
+  const root=await openProcess(),op='00000000-0000-4000-8000-000000000002';
+  const draft=r=>r.versions.find(v=>v.scope==='PROCESS'&&v.status==='draft');
+  const failures=[
+    (r,f)=>{f.saved={...f.saves[0],content:structuredClone(f.working)};},
+    (r,f)=>{f.pendingId=f.cases[0].id;f.cases[0].status='pending';},
+    (r,f)=>{f.working['A-S0'][0].name='Changed';draft(r).snapshot=structuredClone(f.working);},
+    r=>{draft(r).snapshot['A-S0'][0].name='Uncertain projection';},
+    r=>{draft(r).id='not-current-generation';},r=>{draft(r).revision=String(draft(r).revision);},
+    r=>{draft(r).number--;},r=>{draft(r).number++;},r=>{draft(r).number=String(draft(r).number);},
+    r=>{draft(r).createdAt='';},r=>{draft(r).updatedAt='2026-11-01T12:00:00.000Z';},r=>{draft(r).creatorName=' ';},
+    r=>{draft(r).contentIssues={issues:[]};},r=>{draft(r).reviewComment='reviewed';},
+    r=>{draft(r).parentVersionId='wrong';},r=>{draft(r).baseVersionId='wrong';},
+    r=>{draft(r).history=[{action:'submit'}];},r=>{draft(r).status='pending-test';},
+    r=>{r.versions.push({...draft(r),id:'another-draft'});},
+    (r,f)=>{f.contributors.edited={};},(r,f)=>{f.saves[0].revision=f.revision;},
+    (r,f)=>{f.cases[0].savedId='unproven-save';},(r,f)=>{f.saves[0].generation=f.generation;},
+    (r,f)=>{f.cases[0].baseId=draft(r).id;},r=>{r.workflowScopes.AB.cases[0].linkedProcess={baseVersionId:draft(r).id};},
+    (r,f)=>{delete f.receipts[op];},(r,f)=>{f.receipts[op].fingerprint='unparseable';},
+    (r,f)=>{const x=JSON.parse(f.receipts[op].fingerprint);x.begin.basis.generation=null;f.receipts[op].fingerprint=JSON.stringify(x);},
+    (r,f)=>{f.receipts[op].actorId='foreign-opener';},
+    (r,f)=>{f.receipts[op].result.savedId=f.saves[0].id;},
+    (r,f)=>{f.receipts[op].result.caseId=f.cases[0].id;},
+    (r,f)=>{const x=JSON.parse(f.receipts[op].fingerprint);x.begin.basis.openVersionId=draft(r).id;
+      x.begin.basis.openVersionStatus='draft';x.begin.basis.openVersionRevision=f.revision;
+      f.receipts[op].fingerprint=load('lib/shared-draft.ts').stableDraftJSON(x);f.receipts[op].result.unchanged=true;},
+  ];
+  for(const change of failures){const r=plain(root);change(r,r.workflowScopes.PROCESS);const before=JSON.stringify(r);
+    reject(()=>currentLinesFirstUse(r));assert.equal(JSON.stringify(r),before);}
+  for(const action of ['save','submit','withdraw','return','approve','unknown']){
+    const r=plain(root),f=r.workflowScopes.PROCESS;
+    f.receipts[op].fingerprint=JSON.stringify({action,commandDigestV1:'a'.repeat(64)});
+    reject(()=>currentLinesFirstUse(r));
+  }
+  const raw=await openProcess({identified:false});
+  reject(()=>currentLinesFirstUse(raw));
+  const rotated=await openProcess({approve:true,identified:false});
+  for(const change of [
+    f=>{delete f.receipts['operation-3'];},f=>{f.receipts['operation-4'].actorId='incorrect-reviewer';},
+    f=>{f.receipts['operation-3'].result.revision--;},f=>{f.receipts['operation-3'].result.caseId='unknown';},
+    f=>{f.receipts['operation-3'].fingerprint='{"action":"submit"}';},f=>{f.receipts['operation-4'].fingerprint='{"action":"approve"}';},
+    f=>{f.receipts['operation-4'].fingerprint=JSON.stringify({...JSON.parse(f.receipts['operation-4'].fingerprint),generation:f.generation});},
+  ]){const r=plain(rotated);change(r.workflowScopes.PROCESS);reject(()=>currentLinesFirstUse(r));}
 });
 
 test('an existing current review must agree with its original approved version, reviewer stamp and exact fixed case body',()=>{
