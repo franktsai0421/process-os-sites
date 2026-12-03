@@ -27,7 +27,7 @@ export function abWorkflowAdapter(key:string,initialActiveBasis:'approved'|'lega
     serialize(control){stamp(control);root.scopes[key]=control;return JSON.stringify(root);},
     serializeModel(control){stamp(control);root.scopes[key]=control;return root;},
     context(control,state,base){
-      const catalog=catalogFromMaster(state.values.masterDataControl);
+      const catalog=catalogFromMaster(state.values.masterDataControl,true);
       allowedStages=new Set(catalog.stages.filter(s=>s.line===line).map(s=>s.code));
       if(separator<1||!catalog.groups.some(g=>g.line===line&&g.name===group))throw new DraftConflict('SCOPE_INVALID',422);
       const choices=activeEquipmentIndex(state.values.routineEquipmentControl,parse);
@@ -49,7 +49,7 @@ export function abWorkflowAdapter(key:string,initialActiveBasis:'approved'|'lega
             item.equipmentSnapshot={id:e.id,assetCode:e.assetCode,pieceMark:e.pieceMark,name:e.name||e.nameVi||'',...(e.photoId?{photoId:e.photoId}:{})};
           }
         },
-        validate(content){const active=approvedCodes(control);validateItemCodes(content,active,active,'code',()=>abItemCodePeers(root,key));return[...abDraftIssues(content,catalog,line,group),
+        validate(content){const active=approvedCodes(control);validateItemCodes(content,active,active,'code',()=>abItemCodePeers(root,key));return[...abDraftIssues(content,catalog,line,group,activeAb(control)?.snapshot),
           ...content.errors.filter(e=>!e.deleted&&!e.name.trim()).map(e=>({kind:'missing' as const,path:['errors',{id:e.id},'name'],message:'NAME_REQUIRED'})),
           ...content.items.filter(i=>!i.deleted&&i.equipmentId&&(!choices.has(i.equipmentId)||choices.get(i.equipmentId)?.enabled===false)).map(i=>({kind:'error' as const,path:['items',{id:i.id},'equipmentId'],message:'EQUIPMENT_UNAVAILABLE'}))];}
       };

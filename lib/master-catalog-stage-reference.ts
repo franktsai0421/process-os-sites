@@ -111,14 +111,14 @@ export async function resolveCatalogStage(inputs:Inputs,target:Target,selector:S
   }
   let record:Row|undefined;
   if (inputs.page?.linesDraftLayout==='lines-v1') {
-    const approved=approvedMasterPageCatalog(inputs.page,target.scope);
+    const approved=approvedMasterPageCatalog(inputs.page,target.scope,'full');
     record=unique(candidates(target.slot==='working'?inputs.working:approved.content));
   } else if (inputs.direct) record=unique(candidates(inputs.direct));
   else if (target.slot==='working') {
     if (!inputs.working || !sameDraftValue(inputs.working,inputs.original)) return;
     record=original;
   } else if (inputs.page) {
-    const current=approvedMasterPageCatalog(inputs.page,target.scope).content;
+    const current=approvedMasterPageCatalog(inputs.page,target.scope,'full').content;
     record=unique(candidates(current));
     if (original) {
       // Active links continue to show the current approved row. A pre-cutover

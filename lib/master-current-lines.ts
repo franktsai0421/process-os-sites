@@ -3,6 +3,7 @@ import {approvedVersionEvidence} from './approved-history';
 import type {VersionedControl, NumericVersion} from './versioned-shared-workflow';
 import {masterCatalogRowId} from './master-document-boundary';
 import {cloneDraft, DraftConflict, sameDraftValue, stableDraftJSON} from './shared-draft';
+import {parseBeginIdentity} from './workflow-begin';
 
 type Row = Record<string, unknown>;
 const originalOwners = ['AB', 'C', 'PROCESS'] as const;
@@ -52,7 +53,123 @@ function nativeView(body: Row, owner: Owner): Row {
     lines:rows(body.lines).map(row => normalizedRow('lines', row))};
 }
 
-function proveOriginal(owner: Owner, body: unknown, versions: Row[], flow: unknown, retained: Set<string>): string {
+function receiptIntent(receipt: Row): Row {
+  requireProof(typeof receipt.fingerprint === 'string');
+  let intent: unknown;
+  try { intent=JSON.parse(receipt.fingerprint); } catch { requireProof(false); }
+  requireProof(object(intent) && key(intent.action));
+  if (Object.hasOwn(intent,'commandDigestV1')) {
+    requireProof(Object.keys(intent).length === 2 && typeof intent.commandDigestV1 === 'string' &&
+      /^[0-9a-f]{64}$/.test(intent.commandDigestV1));
+  } else if (intent.action !== 'begin-v1') {
+    requireProof(object(receipt.result) && intent.operationId === receipt.result.operationId &&
+      key(intent.generation) && key(intent.clientId) && Number.isSafeInteger(intent.sequence) && Number(intent.sequence)>0);
+  }
+  return intent;
+}
+function nativeTime(stamp: unknown) {
+  requireProof(typeof stamp === 'string');
+  const value = Date.parse(stamp);
+  requireProof(Number.isFinite(value) && new Date(value).toISOString() === stamp);
+  return value;
+}
+/** A numeric PROCESS draft can be the projection of merely opening the original editor. */
+function proveUntouchedProcessDraft(draft: Row, flow: Row, versions: Row[], flows: Row, currentReview?: Row) {
+  const previousNumber = versions.reduce((max,v)=>{
+    if (v===draft || v.scope!=='PROCESS') return max;
+    requireProof(v.number == null || typeof v.number === 'number' || typeof v.number === 'string');
+    return Math.max(max,Number(v.number)||0);
+  },0);
+  requireProof(draft.status === 'draft' && draft.id === 'shared-'+flow.generation &&
+    draft.baseVersionId === flow.baseId && (!Object.hasOwn(draft,'parentVersionId') || draft.parentVersionId === flow.baseId) &&
+    Number.isSafeInteger(draft.number) && draft.number === previousNumber+1 &&
+    draft.revision === flow.revision && key(draft.creatorId) && typeof draft.creatorName === 'string' && draft.creatorName.trim().length>0 &&
+    nativeTime(draft.updatedAt) >= nativeTime(draft.createdAt) && sameDraftValue(draft.snapshot,flow.working) &&
+    Array.isArray(draft.history) && !draft.history.length &&
+    !['submittedAt','submittedBy','reviewedAt','reviewedBy','reviewComment','contentIssues','linkedCaseId'].some(k=>Object.hasOwn(draft,k)) &&
+    object(flow.contributors) && !Object.keys(flow.contributors).length && object(flow.receipts));
+
+  const refers = (value: unknown) => value === draft.id || value === flow.generation;
+  const linked = (row: Row) => ['id','generation','baseId','baseVersionId','parentVersionId','savedId','linkedCaseId'].some(k=>refers(row[k]));
+  requireProof(!versions.some(version => version !== draft && linked(version)));
+  for (const source of Object.values(flows)) {
+    requireProof(object(source));
+    if (source !== flow) requireProof(!refers(source.generation) && !refers(source.baseId) && !refers(source.pendingId));
+    for (const entry of [...rows(source.saves),...rows(source.cases)]) {
+      requireProof(!linked(entry) && (!Object.hasOwn(entry,'linkedProcess') ||
+        object(entry.linkedProcess) && !linked(entry.linkedProcess)));
+    }
+  }
+
+  // Begin on an empty basis or the preceding approval can prove the generation
+  // boundary. A plain Begin can also adopt an existing numeric legacy draft.
+  let opened = false, genesis = false, approval: Row | undefined;
+  const prior: Row[] = [];
+  for (const [operation,receipt] of Object.entries(flow.receipts)) {
+    requireProof(object(receipt) && key(receipt.actorId) && object(receipt.result));
+    const result = receipt.result;
+    requireProof(result.operationId === operation && key(result.generation) && Number.isSafeInteger(result.revision) &&
+      Number(result.revision) >= 0 && Number(result.revision) <= Number(flow.revision) &&
+      (result.savedId === null || key(result.savedId)) && (result.caseId === null || key(result.caseId)) &&
+      !refers(result.savedId) && !refers(result.caseId));
+    if (result.generation !== flow.generation) {
+      requireProof(Number(result.revision) < Number(flow.revision));
+      prior.push(receipt);
+      continue;
+    }
+    requireProof(result.savedId === null && result.caseId === null && result.revision === flow.revision);
+    const fingerprint = receiptIntent(receipt);
+    if (fingerprint.action === 'begin-v1') {
+      let begin;
+      try { begin = parseBeginIdentity(fingerprint); } catch { requireProof(false); }
+      requireProof(begin && begin.operationId === operation && begin.basis.activeVersionId === flow.baseId &&
+        (begin.basis.generation === flow.generation || begin.basis.generation === null) &&
+        stableDraftJSON(fingerprint) === receipt.fingerprint);
+      if (!begin.basis.openVersionId && result.unchanged === false) {
+        requireProof(!opened && receipt.actorId === draft.creatorId);
+        opened = true;
+        genesis = begin.basis.generation === null;
+      } else requireProof(begin.basis.generation === flow.generation && begin.basis.openVersionId === draft.id && begin.basis.openVersionStatus === 'draft' &&
+        begin.basis.openVersionRevision === draft.revision && result.unchanged === true);
+    } else if (fingerprint.action === 'approve') {
+      // Approval changes generation before recording its receipt.
+      requireProof(!approval && currentReview && object(currentReview.result) && object(currentReview.result.actor) &&
+        currentReview.result.actor.id === receipt.actorId && result.unchanged === false &&
+        (Object.hasOwn(fingerprint,'commandDigestV1') || fingerprint.caseId === currentReview.id));
+      approval = fingerprint;
+    } else {
+      requireProof((fingerprint.action === 'apply' || fingerprint.action === 'restore') && result.unchanged === true &&
+        (Object.hasOwn(fingerprint,'commandDigestV1') || fingerprint.generation === flow.generation));
+    }
+  }
+  const saves = rows(flow.saves), cases = rows(flow.cases);
+  requireProof(opened || approval);
+  if (genesis) requireProof(flow.revision === 0 && !prior.length && !cases.length && !saves.length && !approval);
+  if (approval) {
+    requireProof(currentReview && object(currentReview.actor));
+    const submitter = currentReview.actor.id;
+    const submits = prior.filter(receipt => object(receipt.result) && receipt.actorId === submitter &&
+      receipt.result.revision === Number(flow.revision)-1 && receipt.result.caseId === currentReview.id &&
+      receipt.result.savedId === currentReview.savedId && receipt.result.unchanged === false &&
+      (Object.hasOwn(approval,'commandDigestV1') || approval.generation === receipt.result.generation));
+    requireProof(submits.length === 1);
+    const submit = receiptIntent(submits[0]);
+    requireProof(submit.action === 'submit' && (Object.hasOwn(submit,'commandDigestV1') ||
+      object(submits[0].result) && submit.generation === submits[0].result.generation && submit.savedId === currentReview.savedId));
+  }
+  const olderSaves = new Set<string>();
+  // The writer records pre-Save revisions, which are strictly earlier than a
+  // later clean opening. Read only metadata even for immutable archived bodies.
+  for (const save of saves) {
+    requireProof(key(save.id) && Number.isSafeInteger(save.revision) && Number(save.revision) >= 0 && Number(save.revision) < Number(flow.revision));
+    olderSaves.add(save.id);
+  }
+  for (const review of cases)
+    requireProof(key(review.savedId) && olderSaves.has(review.savedId));
+}
+
+function proveOriginal(owner: Owner, body: unknown, versions: Row[], flows: Row, retained: Set<string>): string {
+  const flow = flows[owner];
   hydrated(body);
   currentBody(body);
   const approved = versions.filter(v => v.scope === owner && v.status === 'approved');
@@ -84,7 +201,8 @@ function proveOriginal(owner: Owner, body: unknown, versions: Row[], flow: unkno
   requireProof(open.length <= 1 && (flow.pendingId === null ? !pending.length :
     pending.length === 1 && pending[0].id === flow.pendingId && open[0]?.id === flow.pendingId));
   if (owner === 'PROCESS') {
-    requireProof(!open.length && !pending.length && flow.saved === null && sameDraftValue(flow.working, live));
+    requireProof(!pending.length && flow.pendingId === null && flow.saved === null && sameDraftValue(flow.working, live));
+    if (open.length) proveUntouchedProcessDraft(open[0],flow,versions,flows,currentReview);
   } else {
     // Legacy catalogs can retain work in their own products/groups. Only live
     // rows whose entire topology is provably unchanged may cross this boundary.
@@ -192,7 +310,7 @@ export function currentLinesFirstUse(input: unknown) {
       !['legacyTopologyHistory','linesHistoryMode','sourceTopologyDigest'].some(k => Object.hasOwn(v,k)));
   }
   const proof = new Map<Owner,string>();
-  for (const owner of originalOwners) proof.set(owner, proveOriginal(owner,active[owner],versions,flows[owner],retained));
+  for (const owner of originalOwners) proof.set(owner, proveOriginal(owner,active[owner],versions,flows,retained));
   const stageCodes = new Set<string>(), productCodes = new Set<string>();
   const snapshot = {AB:partition('AB',active.AB as Row,stageCodes,productCodes),
     C:partition('C',active.C as Row,stageCodes,productCodes)};

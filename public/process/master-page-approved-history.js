@@ -30,7 +30,20 @@
      validateSnapshot:validate,
      renderSnapshot(target,snapshot,isCurrent){
       const fields={products:['產品','Sản phẩm'],categoryGroups:['類別與路線','Nhóm và lộ trình'],part:['來源產線','Chuyền nguồn'],lines:['線別與工段','Chuyền và công đoạn'],stages:['工段','Công đoạn'],code:['代碼','Mã'],name:['名稱','Tên'],line:['線別','Chuyền'],category:['類別','Nhóm'],defaultStages:['預設路線','Lộ trình mặc định'],machine:['機器','Máy'],assetNumber:['資產編號','Mã tài sản'],operators:['人數','Số người'],photos:['歷史圖片','Ảnh lịch sử']};
-      if(page==='LINES'){const note=document.createElement('p');note.textContent=text('各來源核准內容獨立保留；舊單一來源不代表兩邊共同核准。','Giữ riêng từng nguồn đã duyệt; một nguồn cũ không phải phê duyệt chung cả hai chuyền.');target.append(note);host.ProcessCanvasHistory.renderApprovedCollections(target,{lines:Object.entries(snapshot).map(([part,value])=>({part,lines:value.lines}))},{collections:['lines'],fields,mediaURL:photo=>client.mediaURL(photo)},isCurrent);}
+      if(page==='LINES'){
+       const note=document.createElement('p');note.textContent=text('各來源核准內容獨立保留；舊單一來源不代表兩邊共同核准。','Giữ riêng từng nguồn đã duyệt; một nguồn cũ không phải phê duyệt chung cả hai chuyền.');target.append(note);
+       fields.active=['工段狀態','Trạng thái công đoạn'];
+       const lines=Object.entries(snapshot).map(([part,value])=>({part,lines:value.lines.map(line=>{
+        if(!Array.isArray(line.stages))return line;
+        const stages=line.stages.map(stage=>{
+         if(!stage||typeof stage!=='object'||Array.isArray(stage))return stage;
+         const status=stage.active===false?text('已停用','Đã ngừng sử dụng'):stage.active===undefined||stage.active===true?text('啟用中','Đang sử dụng'):text('狀態未確認','Chưa xác minh trạng thái');
+         return {...stage,active:status};
+        });
+        return {...line,stages};
+       })}));
+       host.ProcessCanvasHistory.renderApprovedCollections(target,{lines},{collections:['lines'],fields,mediaURL:photo=>client.mediaURL(photo)},isCurrent);
+      }
       else{if(snapshot.categoryGroups===undefined){const note=document.createElement('p');note.textContent=text('此舊核准來源未另存類別清單，產品保留原類別。','Nguồn cũ không lưu danh sách nhóm riêng; giữ nhóm gốc trong sản phẩm.');target.append(note);}const body={...snapshot,products:snapshot.products.map(row=>({...row,...(row.photoId?{photos:[{id:row.photoId}]}:row.photo?{photos:[{src:row.photo}]}:{})}))};host.ProcessCanvasHistory.renderApprovedCollections(target,body,{collections:['products',...(snapshot.categoryGroups?['categoryGroups']:[])],fields,mediaURL:photo=>client.mediaURL(photo)},isCurrent);}
      }
     });

@@ -4,7 +4,7 @@ const {DatabaseSync}=require('node:sqlite'),{randomUUID,createHash}=require('nod
 const harness=require('./ipqc-ab-import-harness.cjs');
 const {accessKeys}=require('../public/process/access-policy.mjs');
 const plain=value=>JSON.parse(JSON.stringify(value));
-async function fixture(record=false) {
+async function fixture(record=false,{unreferencedA=false}={}) {
  const db=new DatabaseSync(':memory:');
  for(const file of ['drizzle/0000_conscious_skin.sql','drizzle/0001_woozy_roxanne_simpson.sql','drizzle/0002_local_feedback_sessions.sql','drizzle/0003_login_limits.sql'])db.exec(fs.readFileSync(file,'utf8'));
  const objects=new Map();let hook=null,putHook=null,puts=0,runs=0;
@@ -16,6 +16,7 @@ async function fixture(record=false) {
  const part=code=>({lines:[{id:'line-'+code,code,name:code,stages:[{id:'stage-'+code,code:code+'-1',name:'Stage '+code}]}]});
  const topology={AB:part('A'),C:part('C')},catalog={AB:{products:[],categoryGroups:[]},C:{products:[],categoryGroups:[]}};
  const process={'A-1':load('lib/master-stage-link.ts').stageDefaultTemplates('A-1'),'C-1':load('lib/master-stage-link.ts').stageDefaultTemplates('C-1')};
+ if(unreferencedA)delete process['A-1'];
  const root={pageDraftLayout:'page-v1',active:{'AB.catalog':catalog.AB,'C.catalog':catalog.C,LINES:topology,AB:{...catalog.AB,...topology.AB},C:{...catalog.C,...topology.C},PROCESS:process},versions:[],workflowScopes:{},retainedExtension:{original:true}};
  const version=(scope,snapshot)=>({id:'approved-'+scope,scope,status:'approved',number:1,snapshot:plain(snapshot),revision:1,creatorId:'fixture',creatorName:'Synthetic',createdAt:'fixture',updatedAt:'fixture',history:[]});
  for(const scope of ['AB','C','PROCESS','AB.catalog','C.catalog','LINES'])root.versions.push(version(scope,root.active[scope]));
@@ -114,7 +115,7 @@ if(require.main===module)(async()=>{
   }finally{f.close();}
  });
  await check('same-parent original identity restoration uses edit while genuinely new identities still require create',async()=>{
-  const f=await fixture(true);try{
+  const f=await fixture(true,{unreferencedA:true});try{
    const users=JSON.parse(f.values.platformUsers);users.find(user=>user.id==='writer').accessOverrides['lines.create']=false;await f.install({...f.values,platformUsers:JSON.stringify(users)});
    let c=await f.begin('LINES');const path=['AB','lines',{id:'line-A'},'stages',{id:'stage-A'}],original=c.workflow.working.AB.lines[0].stages[0];
    let r=await f.send('LINES',{command:f.save(c,[{patches:[{op:'remove',path}],guards:[{path,value:original}]}])},'reviewer');assert.equal(r.status,200,JSON.stringify(r));c=r.body.control;

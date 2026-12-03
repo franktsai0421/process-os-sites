@@ -10,12 +10,16 @@
     [...(catalog.categoryGroups || []), ...catalog.products.map(p => ({line:p.line || '待補',name:p.category || '待補'}))].forEach(g => groups.set(JSON.stringify([g.line,g.name]), {...g,...groups.get(JSON.stringify([g.line,g.name]))}));
     return [...groups.values()].sort((a,b) => a.line.localeCompare(b.line) || a.name.localeCompare(b.name));
   }
+  // Current choices use the approved topology; a row may retain its own inactive links.
+  function routeAssignable(definitions, route, retained = []) {
+    return route.every(code => definitions.some(stage => stage.code === code && (stage.active !== false || retained.includes(code))));
+  }
   function validProduct(catalog, product, originalCode) {
     if (!product.code || !product.name) return 'required';
     const original=catalog.products.find(p=>p.code===originalCode);
     if (catalog.products.some(p => p !== original && p.code === product.code)) return 'duplicate';
     const line = catalog.lines.find(l => l.code === product.line);
-    if (!line || product.stages.some(code => !line.stages.some(s => s.code === code))) return 'route';
+    if (!line || !routeAssignable(line.stages, product.stages, original?.line === product.line ? original.stages : [])) return 'route';
     return '';
   }
   const sameRoute=(a,b)=>JSON.stringify(a||[])===JSON.stringify(b||[]);
@@ -57,6 +61,12 @@
     const inherited=products.filter(p=>configured?p.routeMode==='group':matching.has(p)&&p.routeMode!=='exception'),following=new Set(inherited);
     const independent=products.filter(p=>!following.has(p));
     return{group,products,configured,removed,stages,inherited,independent,matches,exceptions:products.filter(p=>!matching.has(p)),maximum:maximum.stages,conflicts:maximum.conflicts,candidates:ranked.map(([route,count])=>({stages:JSON.parse(route),count})),tied:!configured&&!removed&&ranked.length>1&&ranked[0][1]===ranked[1][1]};
+  }
+  function assignableGroupRoute(catalog,info,stages,preserveRoutes=false){
+    if(stages===null)return true;
+    const definitions=catalog.lines.find(line=>line.code===info.group.line)?.stages||[];
+    return routeAssignable(definitions,stages,info.group.defaultStages||[]) &&
+      (preserveRoutes||info.inherited.every(product=>routeAssignable(definitions,stages,product.stages)));
   }
   function setGroupRoute(catalog,line,name,stages,preserveRoutes=false){
     const info=groupRoute(catalog,line,name),inherited=new Set(info.inherited.map(p=>p.id||p.code));
@@ -250,6 +260,7 @@
     }
     async function adoptMaximumRoute(line,name){
       const info=groupRoute(routeCatalog(),line,name);
+      if(!assignableGroupRoute(routeCatalog(),info,info.maximum,true)){window.alert(t('最大路線含不可新增的停用工段。','Tuyến đầy đủ chứa công đoạn đã tắt không thể thêm.'));return;}
       if(!confirm(t(`採用最大路線 ${info.maximum.join(' → ')}？保留 ${info.products.length} 個產品原路線；相同者使用預設，不同者保留例外。`,`Dùng tuyến đầy đủ ${info.maximum.join(' → ')}? Giữ tuyến của ${info.products.length} sản phẩm; tuyến trùng dùng mặc định, tuyến khác giữ ngoại lệ.`)))return;
       if(await commit('採用群組最大路線',line+' · '+name,c=>setGroupRoute(c,line,name,info.maximum,true)))redraw();
     }
@@ -258,15 +269,16 @@
       const stages=routeCatalog().lines.find(l=>l.code===line)?.stages||[];
       const body=`<p>${t('核准後依群組預設顯示畫布；未設定預設才採產品最大聯集。產品例外維持各自路線。隱藏工段保留原流程，重新加入可恢復。','Sau khi duyệt, sơ đồ dùng tuyến mặc định của nhóm; nếu chưa đặt, dùng tuyến đầy đủ. Giữ tuyến ngoại lệ. Công đoạn ẩn giữ nội dung và hiện lại khi thêm lại.')}</p>${readonly?routeDiagram(route,line):`<section class="master-route-picker"><div class="master-route-add"><select aria-label="${t('可選工段','Công đoạn có sẵn')}" data-group-stage></select>${small(t('加入工段','Thêm công đoạn'),'data-group-add')}</div><ol data-group-route-list></ol></section>`}<details open><summary>${t('本次沿用產品','Sản phẩm theo mặc định')} · ${info.inherited.length}</summary><p>${info.inherited.map(p=>h(p.code)).join('、')||'—'}</p></details><details><summary>${t('保留獨立設定產品','Giữ sản phẩm cài đặt riêng')} · ${info.independent.length}</summary><p>${info.independent.map(p=>h(p.code)).join('、')||'—'}</p></details>`;
       modal(t('群組製程路線','Tuyến mặc định của nhóm')+' · '+h(line)+' / '+h(name),body,readonly?null:async()=>{
+        if(!assignableGroupRoute(routeCatalog(),info,route))return t('路線含不可新增的停用工段。','Không thể thêm công đoạn đã tắt vào tuyến.');
         const removed=info.inherited.filter(p=>p.stages.some(s=>!route.includes(s)));
         if(removed.length){if(!canDelete())return deletionNote();if(!window.confirmMasterDeletion(t(`移除路線工段將影響 ${removed.length} 個產品：${removed.map(p=>p.code).join('、')}。保留檢查標準、流程與歷史；核准後這些產品不再經過移除的工段。`,`Bỏ công đoạn ảnh hưởng ${removed.length} sản phẩm: ${removed.map(p=>p.code).join(', ')}. Giữ tiêu chuẩn, quy trình và lịch sử; sau khi duyệt sản phẩm không đi qua công đoạn đã bỏ.`)))return t('已取消','Đã hủy');}
         return await commit('修改群組預設路線',`${line} · ${name} · ${route.join(' → ')}`,c=>setGroupRoute(c,line,name,route))?'':t('套用失敗，請核對衝突後重試。','Áp dụng thất bại; kiểm tra xung đột rồi thử lại.');
       },dialog=>{if(readonly)return;const picker=dialog.querySelector('[data-group-stage]');
-        function paint(){const available=stages.filter(s=>!route.includes(s.code));picker.innerHTML=options(available.map(s=>({value:s.code,label:s.code+' · '+s.name})),available[0]?.code);dialog.querySelector('[data-group-add]').disabled=!available.length;
+        function paint(){const available=stages.filter(s=>s.active!==false&&!route.includes(s.code));picker.innerHTML=options(available.map(s=>({value:s.code,label:s.code+' · '+s.name})),available[0]?.code);dialog.querySelector('[data-group-add]').disabled=!available.length;
           dialog.querySelector('[data-group-route-list]').innerHTML=route.map((code,i)=>`<li><span>${h(code)} · ${val(stages.find(s=>s.code===code)?.name)}</span>${small('↑',`data-group-up="${i}" ${!i?'disabled':''} aria-label="${t('向前移','Chuyển lên')} ${h(code)}"`)}${small('↓',`data-group-down="${i}" ${i===route.length-1?'disabled':''} aria-label="${t('向後移','Chuyển xuống')} ${h(code)}"`)}${small('×',`data-group-remove="${i}" aria-label="${t('移除工段','Bỏ công đoạn')} ${h(code)}"`)}</li>`).join('')||`<p>${t('尚無工段','Chưa có công đoạn')}</p>`;
           for(const b of dialog.querySelectorAll('[data-group-up],[data-group-down],[data-group-remove]'))b.onclick=()=>{const i=Number(b.dataset.groupUp??b.dataset.groupDown??b.dataset.groupRemove);if(b.hasAttribute('data-group-remove'))route.splice(i,1);else{const j=i+(b.hasAttribute('data-group-up')?-1:1);[route[i],route[j]]=[route[j],route[i]];}paint();};
         }
-        dialog.querySelector('[data-group-add]').onclick=()=>{if(picker.value&&!route.includes(picker.value))route.push(picker.value);paint();};paint();
+        dialog.querySelector('[data-group-add]').onclick=()=>{if(!route.includes(picker.value)&&stages.some(s=>s.code===picker.value&&s.active!==false))route.push(picker.value);paint();};paint();
       });
     }
     async function removeGroupRoute(line,name){
@@ -279,14 +291,17 @@
       if(!editable()) return;
       const catalog = routeCatalog(), product = copy(original || {code:'',name:'',specification:'',unit:'待補',line:ui.line || catalog.lines[0]?.code,category:ui.category || '待補',stages:[]});
       const initialGroup=groupRoute(catalog,product.line,product.category);
-      let mode=original?(product.routeMode||'exception'):(initialGroup.configured?'group':'exception');
-      let route = mode==='group'?[...initialGroup.stages]:[...product.stages],adoptRoute=null,routeChoice=false;
+      const assignable=(line,stages)=>routeAssignable(catalog.lines.find(row=>row.code===line)?.stages||[],stages,original?.line===line?original.stages:[]);
+      let mode=original?(product.routeMode||'exception'):(initialGroup.configured&&assignable(product.line,initialGroup.stages)?'group':'exception');
+      let route = !original&&mode==='group'?[...initialGroup.stages]:[...product.stages],adoptRoute=null,routeChoice=false;
       const units=[...new Set(['待補','CAI','BO','KG','M','TO','SET','PCS','個','組','件',...catalog.products.map(p=>p.unit||'待補')])];
       modal(original?t('修改產品','Sửa sản phẩm'):t('新增產品','Thêm sản phẩm'), `<div class="master-form-grid">${field(t('產品編號','Mã sản phẩm'),'code',product.code,'required maxlength="100"')}${field(t('產品名稱','Tên sản phẩm'),'name',product.name,'required maxlength="200"')}${select(t('線別','Chuyền'),'line',catalog.lines.map(l=>({value:l.code,label:`${l.code} · ${l.name}`})),product.line)}<label>${t('產品類別','Nhóm sản phẩm')}<select name="category"></select></label>${field(t('規格','Quy cách'),'specification',product.specification)}${select(t('單位','Đơn vị'),'unit',units,product.unit)}</div><section class="master-route-picker"><h3>${t('製程路線','Tuyến quy trình')}</h3><p>${t('按順序加入工段；可調整順序或移除。','Thêm công đoạn theo thứ tự; có thể đổi thứ tự hoặc bỏ.')}</p><div class="master-route-add"><select name="stage-choice" aria-label="${t('可選工段','Công đoạn có sẵn')}"></select>${small(t('加入工段','Thêm công đoạn'),'data-route-add')}</div><ol data-route-list></ol></section>`, async form=>{
         const next={...product,code:form.get('code').trim(),name:form.get('name').trim(),line:form.get('line'),category:form.get('category')||'待補',unit:form.get('unit')||'待補',specification:form.get('specification').trim()||'待補',stages:route};
         const routeChanged=!original||routeChoice||next.line!==product.line||next.category!==product.category||!sameRoute(route,product.stages);
         if(routeChanged)next.routeMode=mode;
         const error=validProduct(catalog,next,original?.code);
+        const group=groupRoute(catalog,next.line,next.category);
+        if(mode==='group'&&(!group.configured||adoptRoute)&&!assignableGroupRoute(catalog,group,route,true))return t('類別預設路線不能新增停用工段。','Không thể thêm công đoạn đã tắt vào tuyến mặc định.');
         const removedStages=(original?.stages||[]).filter(code=>!route.includes(code));
         if(removedStages.length){if(!canDelete())return deletionNote();if(!window.confirmMasterDeletion(`刪除產品 ${original.code} 路線中的工段：${removedStages.join('、')}。\n核准後將更新製程編輯台、產品狀態與產線播放的適用路線。`))return t('已取消路線刪除。','Đã hủy xóa tuyến.');}
         // A purpose-scoped page need not contain the other catalog. The server
@@ -298,14 +313,14 @@
         const lineInput=dialog.querySelector('[name=line]'), cat=dialog.querySelector('[name=category]'), choice=dialog.querySelector('[name=stage-choice]');
         const modeLabel=document.createElement('label');modeLabel.textContent=t('路線設定','Cài đặt tuyến');const modeInput=document.createElement('select');modeInput.name='route-mode';modeLabel.append(modeInput);dialog.querySelector('.master-route-picker').prepend(modeLabel);
         const preset=document.createElement('div');preset.className='master-product-preset';preset.innerHTML=`<strong>${t('預設路線','Tuyến mặc định')}</strong><p data-preset-path></p>${small(t('套用預設路線','Áp dụng tuyến mặc định'),'data-apply-default')}<small data-preset-note></small>`;dialog.querySelector('.master-route-picker').insertBefore(preset,dialog.querySelector('.master-route-picker h3'));
-        function paintMode(){const g=groupRoute(catalog,lineInput.value,cat.value),available=adoptRoute||(!g.removed?g.stages:[]);if(!available.length)mode='exception';modeInput.innerHTML=options([...(available.length?[{value:'group',label:t('使用預設路線','Dùng tuyến mặc định')}]:[]),{value:'exception',label:t('產品例外路線','Tuyến ngoại lệ sản phẩm')}],mode);if(mode==='group')route=[...available];
-          const proposed=g.removed?g.maximum:g.stages;preset.querySelector('[data-preset-path]').textContent=proposed.join(' → ')||t('此類別尚無預設路線，可先在群組設定。','Nhóm chưa có tuyến mặc định; hãy cấu hình ở nhóm.');preset.querySelector('[data-apply-default]').disabled=!proposed.length;
+        function paintMode(){const g=groupRoute(catalog,lineInput.value,cat.value),available=adoptRoute||(!g.removed?g.stages:[]),canFollow=available.length&&assignable(lineInput.value,available);if(!canFollow)mode='exception';modeInput.innerHTML=options([...(canFollow?[{value:'group',label:t('使用預設路線','Dùng tuyến mặc định')}]:[]),{value:'exception',label:t('產品例外路線','Tuyến ngoại lệ sản phẩm')}],mode);if(mode==='group'&&(!original||routeChoice||lineInput.value!==original.line||cat.value!==original.category))route=[...available];
+          const proposed=g.removed?g.maximum:g.stages;preset.querySelector('[data-preset-path]').textContent=proposed.join(' → ')||t('此類別尚無預設路線，可先在群組設定。','Nhóm chưa có tuyến mặc định; hãy cấu hình ở nhóm.');preset.querySelector('[data-apply-default]').disabled=!proposed.length||!assignable(lineInput.value,proposed)||!g.configured&&!assignableGroupRoute(catalog,g,proposed,true);
           preset.querySelector('[data-preset-note]').textContent=g.configured?t('套用只改此表單；按「套用至草稿」才會同步。','Chỉ đổi biểu mẫu; nhấn áp dụng vào bản nháp để đồng bộ.'):t('套用至草稿時同時建立群組預設，保留其他產品原路線。','Khi áp dụng bản nháp sẽ tạo mặc định nhóm và giữ tuyến sản phẩm khác.');
         }
         preset.querySelector('[data-apply-default]').onclick=()=>{routeChoice=true;const g=groupRoute(catalog,lineInput.value,cat.value);adoptRoute=[...(g.removed?g.maximum:g.stages)];mode='group';paintMode();paintRoute();};
         function paintRoute() {
           const stages=catalog.lines.find(l=>l.code===lineInput.value)?.stages||[];
-          const available=stages.filter(s=>!route.includes(s.code));
+          const available=stages.filter(s=>s.active!==false&&!route.includes(s.code));
           choice.innerHTML=options([{value:'',label:t('選擇工段','Chọn công đoạn')},...available.map(s=>({value:s.code,label:`${s.code} · ${s.name}`}))],'');
           dialog.querySelector('[data-route-add]').disabled=!available.length;
           dialog.querySelector('[data-route-list]').innerHTML=route.map((code,index)=>`<li><span><code>${h(code)}</code> ${val(stages.find(s=>s.code===code)?.name)}</span>${small('↑',`data-route-up="${index}" ${index===0?'disabled':''} aria-label="${t('向前移','Chuyển lên')}"`)}${small('↓',`data-route-down="${index}" ${index===route.length-1?'disabled':''} aria-label="${t('向後移','Chuyển xuống')}"`)}${small('×',`data-route-remove="${index}" aria-label="${t('移除工段','Bỏ công đoạn')}"`)}</li>`).join('')||`<p>${t('尚未選擇工段，可先儲存草稿。','Chưa chọn công đoạn; vẫn có thể lưu nháp.')}</p>`;
@@ -317,7 +332,7 @@
         function paintCategories(value) {cat.innerHTML=options([...new Set(['待補',...categoryEntries(catalog).filter(g=>g.line===lineInput.value).map(g=>g.name),...(value?[value]:[])])],value||'待補');}
         lineInput.onchange=()=>{route=[];adoptRoute=null;paintCategories('待補');paintMode();paintRoute();};
         cat.onchange=()=>{adoptRoute=null;const g=groupRoute(catalog,lineInput.value,cat.value);mode=g.configured&&sameRoute(route,g.stages)?'group':'exception';paintMode();paintRoute();};modeInput.onchange=()=>{routeChoice=true;mode=modeInput.value;if(mode==='exception')adoptRoute=null;paintMode();paintRoute();};
-        dialog.querySelector('[data-route-add]').onclick=()=>{if(choice.value&&!route.includes(choice.value))route.push(choice.value);paintRoute();};
+        dialog.querySelector('[data-route-add]').onclick=()=>{if(!route.includes(choice.value)&&catalog.lines.find(row=>row.code===lineInput.value)?.stages.some(s=>s.code===choice.value&&s.active!==false))route.push(choice.value);paintRoute();};
         paintCategories(product.category);paintMode();paintRoute();
       });
     }
@@ -478,5 +493,5 @@
     new MutationObserver(()=>{if(language!==document.documentElement.lang){language=document.documentElement.lang;if(document.querySelector('.master-organized')&&!document.querySelector('#master-edit-dialog'))redraw();}}).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
     return {preserveView,redraw,showVersion:(scope,id)=>{state.masterScope=scope;state.masterSection="products";ui.versions[scope]=id;state.view="data";render();},current,editable,masterView,bindMaster,productRows,syncRows:()=>{},categories:(catalog=current())=>[...new Set(categoryEntries(catalog).map(g=>g.name))]};
   }
-  host.MasterAdminUI={install,categoryEntries,validProduct,groupRoute,setGroupRoute,maximumRoute};
+  host.MasterAdminUI={install,categoryEntries,validProduct,groupRoute,setGroupRoute,maximumRoute,routeAssignable,assignableGroupRoute};
 })(typeof window==='undefined'?globalThis:window);

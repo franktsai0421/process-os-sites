@@ -503,6 +503,11 @@
     return {snapshot:{errors:mergeRows('errors'),items:mergeRows('items')},clashes};
   }
   const product = () => catalog.products.find(p => p.code === productCode);
+  function retainedStages() {
+    const route = new Set(product()?.stages || []);
+    return [...new Set((snapshot()?.errors || []).filter(row => !row.deleted && row.productCode === productCode && !route.has(row.stageCode)).map(row => row.stageCode))];
+  }
+  const canAssignStage = () => !!product()?.stages.includes(stageCode);
   const errorsFor = () => (snapshot()?.errors || []).filter(e => !e.deleted && e.productCode === productCode && e.stageCode === stageCode);
   const itemsFor = () => (snapshot()?.items || []).filter(i => !i.deleted && i.errorId === errorId);
   const chosenError = () => (snapshot()?.errors || []).find(e => e.id === errorId && !e.deleted);
@@ -523,7 +528,7 @@
     if (!catalog.products.some(p => p.code === productCode))
       productCode = data?.errors.find(e => !e.deleted)?.productCode || catalog.products[0]?.code || '';
     const routes = product()?.stages || [];
-    if (!routes.includes(stageCode)) stageCode = routes.find(code => data?.errors.some(e => !e.deleted && e.productCode === productCode && e.stageCode === code)) || routes[0] || '';
+    if (!routes.includes(stageCode) && !retainedStages().includes(stageCode)) stageCode = routes.find(code => data?.errors.some(e => !e.deleted && e.productCode === productCode && e.stageCode === code)) || routes[0] || '';
     if (!errorsFor().some(e => e.id === errorId)) errorId = errorsFor()[0]?.id || '';
   }
   // The entry response uses the established workflow wire format. Only these C
@@ -926,7 +931,7 @@
   function mainHTML() {
     if(readAccessBlocked())return readBlockedHTML();
     syncSelection(); const v = version(), data = snapshot(), pending = pendingItems();
-    const selectedError = chosenError();
+    const selectedError = chosenError(), outside = retainedStages();
     return `<section class="ipqcc-page" id="ipqcc-page" data-i18n-skip="true">
       ${ownsQuarantinedDraft()?`<p class="ipqcc-message" role="status">${t('Sau khi đọc lại thành công, hiển thị dữ liệu máy chủ; nội dung chưa áp dụng không tự động được đưa trở lại.','重新讀取成功後顯示伺服器資料；未套用輸入不會自動帶回。')}</p>`:''}
       ${readRecoveryNeeded?`<div class="ipqcc-message" role="alert">${t('Trạng thái quyền đã thay đổi; cần đọc lại để tiếp tục. Không tự động gửi lại.','權限讀取狀態已改變，請重新讀取後繼續；不會自動重送。')} <button type="button" id="ipqcc-read-retry" class="button ghost">${t('Đọc lại dữ liệu và quyền','重新讀取資料與權限')}</button></div>`:''}
@@ -949,9 +954,10 @@
       `<div class="ipqcc-layout"><aside class="ipqcc-products"><label for="ipqcc-search">${t('Tìm mã hoặc tên sản phẩm','搜尋產品代碼或名稱')}</label>
         <input id="ipqcc-search" type="search" value="${h(search)}" autocomplete="off" placeholder="${t('Tìm mã hoặc tên sản phẩm','搜尋產品代碼或名稱')}"><div id="ipqcc-product-results">${productRows()}</div></aside>
         <div class="ipqcc-work"><div class="ipqcc-product-head"><div><h3><code>${h(productCode)}</code> <span data-i18n-skip="true">${h(product()?.name || '')}</span></h3><p>${t('Tuyến công đoạn hiện hành','現行工段路線')}</p></div><div class="ipqcc-stages">${(product()?.stages || []).map(code => `<button type="button" data-ipqcc-stage="${h(code)}" class="${code===stageCode?'selected':''}">${h(code)} <small>${h(catalog.stages.find(s=>s.code===code)?.name || '')}</small></button>`).join('')}</div></div>
-          <div class="ipqcc-columns"><section class="ipqcc-card"><header><h3>${t('Mã lỗi','錯誤代碼')} <small>${errorsFor().length}</small></h3>${editing() && stageCode ? `<button class="button ghost" data-ipqcc-add="error">＋ ${t('Thêm mã lỗi','新增錯誤代碼')}</button>`:''}</header>
+          ${outside.length?`<details class="ipqcc-retained-stages" ${outside.includes(stageCode)?'open':''}><summary>${t('Tiêu chuẩn ngoài tuyến hiện tại','路線外既有標準')}</summary>${outside.map(code=>`<button type="button" data-ipqcc-retained-stage="${h(code)}" aria-pressed="${code===stageCode}">${h(code)}</button>`).join('')}</details>`:''}
+          <div class="ipqcc-columns"><section class="ipqcc-card"><header><h3>${t('Mã lỗi','錯誤代碼')} <small>${errorsFor().length}</small></h3>${editing() && canAssignStage() ? `<button class="button ghost" data-ipqcc-add="error">＋ ${t('Thêm mã lỗi','新增錯誤代碼')}</button>`:''}</header>
             <div class="ipqcc-error-list">${errorsFor().map(e => `<article class="ipqcc-error ${e.id===errorId?'selected':''}" data-ipqcc-error="${h(e.id)}"><div><code>${h(e.code)}</code><strong data-i18n-skip="true">${h(e.name || t('Chờ bổ sung','待補'))}</strong><small>${(data?.items || []).filter(i=>!i.deleted&&i.errorId===e.id).length} ${t('hạng mục','項目')}</small></div><div class="ipqcc-row-actions"><button type="button" data-ipqcc-view-error="${h(e.id)}">${t('Xem','查看')}</button>${editing()?`<button type="button" data-ipqcc-edit-error="${h(e.id)}">${t('Sửa','修改')}</button><button type="button" data-ipqcc-delete-error="${h(e.id)}">${t('Xóa','刪除')}</button>`:''}</div></article>`).join('') || `<p class="ipqcc-empty">${t('Chưa có mã lỗi trong công đoạn này','此工段尚無錯誤代碼')}</p>`}</div></section>
-          <section class="ipqcc-card"><header><h3>${t('Hạng mục kiểm tra','檢查項目')} <small>${itemsFor().length}</small></h3>${editing()&&selectedError?`<button class="button ghost" data-ipqcc-add="item">＋ ${t('Thêm hạng mục','新增檢查項目')}</button>`:''}</header>
+          <section class="ipqcc-card"><header><h3>${t('Hạng mục kiểm tra','檢查項目')} <small>${itemsFor().length}</small></h3>${editing()&&canAssignStage()&&selectedError?`<button class="button ghost" data-ipqcc-add="item">＋ ${t('Thêm hạng mục','新增檢查項目')}</button>`:''}</header>
             ${selectedError ? (itemsFor().map(i => `<details class="ipqcc-item"><summary><code>${h(i.code)}</code>${equipmentListPreview(i)}<span class="ipqcc-list-standard" data-i18n-skip="true">${h(i.standard || t('Chờ bổ sung','待補'))}</span>${i.mediaItems?.[0]?`<button type="button" class="ipqcc-cover" data-ipqcc-view="${h(i.id)}" data-index="0"><img decoding="async" loading="lazy" src="${h(photoUrl(i.mediaItems[0]))}" alt="${h(i.mediaItems[0].note||i.mediaItems[0].name)}"></button>`:''}<span class="ipqcc-status ${i.standardEnabled?'on':'off'}">${i.standardEnabled?t('Đang dùng','啟用'):t('Tạm ngưng','停用')}</span><span class="ipqcc-row-actions"><button type="button" data-ipqcc-view-item="${h(i.id)}">${t('Xem','查看')}</button>${editing()?`<button type="button" data-ipqcc-edit-item="${h(i.id)}">${t('Sửa','修改')}</button><button type="button" data-ipqcc-delete-item="${h(i.id)}">${t('Xóa','刪除')}</button>`:''}</span><span class="process-ipqc-frequency">${t('Tần suất kiểm tra','檢查頻率')}: ${h(ruleSummary(i.rule,i.frequency))}</span>${window.ProcessIPQC.referenceMarkup('C','C',i.id)}</summary>
               <div class="ipqcc-item-body"><p><b>${t('Tiêu chuẩn kiểm tra','檢查標準')}</b><span data-i18n-skip="true">${formatted(h(i.standard))}</span></p>${instructionHTML(i)}
               <p><b>${t('Dụng cụ / thiết bị','工具／設備')}</b><span data-i18n-skip="true">${formatted(h(i.tool))}</span></p>${equipmentDetailHTML(i)}<p><b>${t('Phương pháp','方法')}</b><span data-i18n-skip="true">${formatted(h(i.method))}</span></p><p><b>CPK</b>${i.cpkEnabled?t('Bật','啟用'):t('Không','關閉')}</p>
@@ -999,7 +1005,7 @@
   }
   function startEditor(kind, existing = null, readonly = false) {
     if(errorRecoveryPending){errorRecoveryMessage='RECEIPT_REQUIRED';paintErrorRecovery();return;}
-    if (!editing() && !readonly) return;
+    if (!editing() && !readonly || !existing && !canAssignStage()) return;
     message='';errorRecoveryRevision++;
     const fields = existing ? copy(existing) : {};
     if (kind === 'item' && !existing) {
@@ -1283,7 +1289,11 @@
       if(button.dataset.ipqccCoverage){discardUnsentScope();search='';productCode=button.dataset.ipqccCoverage;stageCode=button.dataset.stage;errorId='';draw();return;}
       if(button.dataset.ipqccProduct){retainProductDraft(button.dataset.ipqccProduct);draw();return;}
       if(button.dataset.ipqccFixItem){locateWorkingEditor('item',button.dataset.ipqccFixItem);return;}
-      if(button.dataset.ipqccStage){discardUnsentScope();stageCode=button.dataset.ipqccStage;errorId='';draw();return;}
+      if(button.dataset.ipqccStage || button.dataset.ipqccRetainedStage){
+        const selected=button.dataset.ipqccStage||button.dataset.ipqccRetainedStage;
+        if(!(button.dataset.ipqccStage?product()?.stages||[]:retainedStages()).includes(selected))return;
+        discardUnsentScope();stageCode=selected;errorId='';draw();return;
+      }
       if(button.dataset.ipqccError){errorId=button.dataset.ipqccError;draw();return;}
       if(button.dataset.ipqccAdd){startEditor(button.dataset.ipqccAdd);return;}
       if(button.dataset.ipqccViewError){startEditor('error',snapshot().errors.find(e=>e.id===button.dataset.ipqccViewError),true);return;}

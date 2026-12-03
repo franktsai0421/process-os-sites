@@ -16,13 +16,13 @@ async function removedLine(f){let control=await f.begin('LINES');const line=copy
    }finally{f.close();}
   });
   await check(mode+' restored parent with new child still requires create',async()=>{
-   const f=await fixture(record);try{const users=JSON.parse(f.values.platformUsers);users.find(user=>user.id==='writer').accessOverrides['lines.create']=false;await f.install({...f.values,platformUsers:JSON.stringify(users)});
+   const f=await fixture(record,{unreferencedA:true});try{const users=JSON.parse(f.values.platformUsers);users.find(user=>user.id==='writer').accessOverrides['lines.create']=false;await f.install({...f.values,platformUsers:JSON.stringify(users)});
     const {control,line}=await removedLine(f),before=JSON.stringify(await f.readRoot()),restored={...line,stages:[{id:'brand-new-stage',code:'A-NEW',name:'New child'}]};
     const r=await f.send('LINES',{command:f.save(control,[{patches:[{op:'insert',path:['AB','lines'],value:restored}],guards:[]}])});assert.equal(r.status,403,'new descendant must require create: '+JSON.stringify(r.body));assert.equal(JSON.stringify(await f.readRoot()),before);
    }finally{f.close();}
   });
   await check(mode+' same-parent original subtree restoration remains available under edit',async()=>{
-   const f=await fixture(record);try{const users=JSON.parse(f.values.platformUsers);users.find(user=>user.id==='writer').accessOverrides['lines.create']=false;await f.install({...f.values,platformUsers:JSON.stringify(users)});
+   const f=await fixture(record,{unreferencedA:true});try{const users=JSON.parse(f.values.platformUsers);users.find(user=>user.id==='writer').accessOverrides['lines.create']=false;await f.install({...f.values,platformUsers:JSON.stringify(users)});
     const {control,line}=await removedLine(f);line.stages[0].name='Retained local child edit';const r=await f.send('LINES',{command:f.save(control,[{patches:[{op:'insert',path:['AB','lines'],value:line}],guards:[]}])});assert.equal(r.status,200,JSON.stringify(r));const working=r.body.control.workflow.working.AB.lines[0];assert.equal(working.id,line.id);assert.equal(working.stages[0].id,line.stages[0].id);assert.equal(working.stages[0].name,'Retained local child edit');
    }finally{f.close();}
   });

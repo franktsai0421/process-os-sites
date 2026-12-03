@@ -42,11 +42,11 @@ function checkEquipment(snapshot: IpqcSnapshot, previous: IpqcSnapshot, values: 
       spec: typeof selected.spec === 'string' ? selected.spec : '', ...(selected.photoId ? { photoId: selected.photoId } : {}) };
   }
 }
-const catalog = (values: Record<string, string>) => {
-  const c = ipqcCMasterSource(values.masterDataControl);
+const catalog = (values: Record<string, string>,validation=false) => {
+  const c = ipqcCMasterSource(values.masterDataControl,validation);
   return {
     products: (c?.products || []).map(p => ({ code: String(p.code), name: String(p.name || ''),
-      category: String(p.category || ''), stages: Array.isArray(p.stages) ? p.stages : [] })),
+      category: String(p.category || ''), stages: Array.isArray(p.stages) ? p.stages : [],...(validation?{inactiveStages:p.inactiveStages}:{}) })),
     stages: (c?.lines || []).flatMap(l => l.stages || []).map(s => ({ code: s.code, name: s.name })),
   };
 };
@@ -145,7 +145,7 @@ export async function POST(request: Request) {
       return reply({ error: '此範圍已使用 V3 共用草稿，舊版整份寫入已停止；請保留未同步輸入並使用共用草稿入口', code:'WORKFLOW_V3_REQUIRED' },409);
     const current = openIpqc(control);
     const active = activeIpqc(control);
-    const data = catalog(state.values);
+    const data = catalog(state.values,true);
     const route = new Map<string, Set<string>>(data.products.map(p => [p.code, new Set<string>(p.stages)]));
     const at = new Date().toISOString();
     let version = current;

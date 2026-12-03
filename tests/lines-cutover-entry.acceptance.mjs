@@ -1,121 +1,190 @@
-// Full compiled SPA, real author/reviewer sessions, fresh synthetic D1/R2 per test.
+// Compiled SPA, original platform login and independent sessions on disposable D1/R2.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {createLinesFixture} from './lines-native-fixture.mjs';
+import {nativeUI,catalogChoices,processChoices,letters} from './lines-cutover-owners.acceptance.mjs';
 
-const entry = '/process/?system=process&view=data&dataTab=';
-const names = {
-  begin:['開啟草稿','Mở bản nháp'], save:['存取草稿','Lưu bản nháp'],
-  submit:['送審','Gửi duyệt'], withdraw:['撤回','Rút lại'], approve:['核准','Duyệt'],
-  stage:['工段名稱','Tên công đoạn'], code:['工段代碼','Mã công đoạn'],
-  add:['新增工段','Thêm công đoạn'], filter:['篩選線別','Lọc chuyền'],
-};
-for (const [width, lang, adopted] of [[1365,'zh',false],[1365,'zh',true],[390,'vi',true]]) {
-  test(`line-admin ${width} ${lang} ${adopted?'page-v1':'legacy'}`,async t=>{
-    const {fixture,password}=await createLinesFixture({adopted,stagesPerLine:2,historyVersions:1});
+const plan=[[1365,'zh',false],[1365,'zh',true],[390,'vi','lines-only']];
+for(const [width,lang,adopted] of plan){
+  const layout=adopted===true?'page-v1':adopted||'legacy';
+  void test('signed original line-admin '+layout+' '+width+' '+lang,async t=>{
+    const {fixture,password}=await createLinesFixture({adopted,stagesPerLine:2,historyVersions:1,linesV7:true});
     t.after(()=>fixture.close());
     const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
     t.after(()=>browser.close());
-    const errors=[],origin=fixture.url.origin;
-    async function login(id,tab) {
-      const context=await browser.newContext({viewport:{width,height:844},isMobile:width===390,hasTouch:width===390,serviceWorkers:'block'});
-      await context.addInitScript(value=>localStorage.setItem('processUILanguage',value),lang);
-      await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
-      const page=await context.newPage();
-      page.setDefaultTimeout(12000);
-      page.on('pageerror',error=>errors.push(error.message));
-      page.on('dialog',dialog=>dialog.accept(dialog.type()==='prompt'?'Synthetic change':undefined));
-      await page.goto(origin+'/login?system=process&view=data&dataTab='+tab);
-      await page.locator('#id').fill(id);
-      await page.locator('#password').fill(password);
-      await page.locator('.site-entry-submit').click();
-      return page;
-    }
-    const title=name=>names[name]?.[lang==='vi'?1:0]||name;
-    const button=(p,name)=>p.locator('#data-content').getByRole('button',{name:title(name),exact:true});
-    const idle=(p,scope='LINES')=>p.locator('[data-master-page="'+scope+'"][aria-busy="false"] [data-page-dirty]').waitFor();
-    const click=async(p,name)=>{await button(p,name).click();await idle(p);assert.equal(await p.locator('#data-content [role=alert]').allTextContents().then(v=>v.join(' ')), '');};
-    const writer=await login('staff',adopted?'AB':'line-admin');
+    const ui=nativeUI({fixture,password,browser,width,lang}),{login,idle,owner,operation,stage,navigate,queue,select}=ui;
+    const w=await login('staff',adopted?'AB':'line-admin');
     if(!adopted){
-      await writer.locator('[data-lines-readonly]').waitFor();
-      assert.equal(await button(writer,'begin').count(),0);
-      const r=await writer.request.get(origin+'/api/master/pages?scope=LINES');
-      assert.equal(r.status(),409);assert.equal((await r.json()).error,'MASTER_PAGE_CUTOVER_REQUIRED');
+      await w.locator('[data-lines-readonly]').waitFor();
+      assert.equal(await ui.button(w,'begin').count(),0);
+      assert.equal((await ui.get(w,'master/pages?scope=LINES',409)).error,'MASTER_PAGE_CUTOVER_REQUIRED');
       return;
     }
-    await idle(writer,'AB');
-    await writer.locator('.master-tabs [data-tab="line-admin"]').click();
-    await idle(writer);
-    const reader=await login('reader','line-admin');
-    await idle(reader);assert(await button(reader,'begin').isDisabled());
-    const reviewer=await login('reviewer','line-admin');await idle(reviewer);
-    const original=await reviewer.request.get(origin+'/api/master/workflow?scope=AB&legacyVersionId=legacy-AB-0');
-    assert.equal(original.status(),200);
-    const source=(await original.json()).legacyVersion;
-    await click(writer,'begin');
-    assert.equal(await writer.getByRole('button',{name:/^(新增線別|Thêm chuyền)$/}).count(),0);
-    for(const part of ['AB','C']){
-      await click(writer,part);
-      for(const [i,line] of (part==='AB'?['A','B']:['C']).entries()){
-        await button(writer,'add').nth(i).click();await idle(writer);
-        const cells=writer.locator('#data-content table table').nth(i);
-        await cells.getByLabel(title('code'),{exact:true}).last().fill(line+'-NEW');
-        await cells.getByLabel(title('stage'),{exact:true}).last().fill(line+' approved stage');
+    const mixed=adopted==='lines-only';
+    if(mixed)await w.locator('#master-product-search').waitFor();else await idle(w,'AB');
+    await w.locator('.master-tabs [data-tab="line-admin"]').click();await idle(w);
+    const r=await login('reviewer','line-admin'),viewer=await login('reader','line-admin'),limited=await login('lines-only','line-admin');
+    await idle(r);
+    const restricted=viewer.locator('[data-lines-readonly], [data-master-page="LINES"]');await restricted.first().waitFor();
+    if(await ui.button(viewer,'begin').count())assert.equal(await ui.button(viewer,'begin').isEnabled(),false);
+    await idle(limited);
+    const old=(await ui.get(r,'master/workflow?scope=AB&legacyVersionId=legacy-AB-0')).legacyVersion;
+    const selection=w.locator('[data-lines-select]');
+    assert.deepEqual(await selection.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),letters);
+    const pointer=()=>fixture.db.prepare('SELECT revision,"values" FROM shared_state WHERE id=1').first();
+    const init=await pointer(),readCount=ui.reads.length;
+    for(const l of letters){
+      const row=await stage(limited,l,l+'-CUT');
+      const detailRequest=limited.waitForResponse(res=>{const url=new URL(res.url());return url.pathname==='/api/master/stage-usage'&&url.searchParams.has('stageId');});
+      await row.locator('[data-lines-action=references]').click();
+      const res=await detailRequest;assert.equal(res.status(),200);const proof=await res.json();
+      assert.equal(proof.inUse,true);assert.equal(proof.details.hidden,true);assert.deepEqual(proof.details.references,[]);
+      const warning=limited.locator('[data-lines-references][data-stage-in-use]');await warning.waitFor();
+      assert.equal(await warning.locator('a').count(),0);
+      assert.equal(await row.locator('[data-lines-action=delete]').isEnabled(),false);
+      assert(!/無引用|Không có tham chiếu/.test(await warning.innerText()));
+    }
+    for(const l of letters){await select(w,l);assert.equal(await ui.rows(w).count(),2);}
+    ui.assertNoHistory(readCount,'staff','changing active line');
+    assert.deepEqual(await pointer(),init);
+    await operation(w,'begin');
+    assert.equal(await w.getByRole('button',{name:/^(新增線別|Thêm chuyền)$/}).count(),0);
+
+    const retainedLinks=[];
+    for(const l of letters){
+      const cut=await stage(w,l,l+'-CUT');
+      await cut.locator('[data-lines-action=references]').click();
+      const warning=w.locator('[data-lines-references][data-stage-in-use]');
+      const link=warning.locator('a').first();await link.waitFor();
+      retainedLinks.push(await link.getAttribute('href'));
+      assert.equal(await cut.locator('[data-lines-action=delete]').isEnabled(),false);
+      if(l==='B'){
+        const empty=await stage(w,'B','B-S1');
+        const proof=w.waitForResponse(res=>{const u=new URL(res.url());return u.pathname==='/api/master/stage-usage'&&u.searchParams.get('code')==='B-S1';});
+        await empty.locator('[data-lines-action=references]').click();
+        const response=await proof;assert.equal(response.status(),200);const detail=await response.json();
+        assert.ok(detail.inUse);assert.ok(detail.details.references.some(row=>row.kind==='process-stage'&&row.stage==='B-S1'));
+        await warning.getByText(lang==='vi'?/chưa có mẫu/:/尚無範本/).first().waitFor();
+        assert.equal(await empty.locator('[data-lines-action=delete]').isEnabled(),false);
+      }
+      await cut.locator('[data-lines-stage-name]').fill('Native '+l+' renamed');
+      const hidden=await stage(w,l,l+'-S1');
+      await hidden.locator('[data-lines-action=disable]').click();
+      await w.locator('[data-lines-action=add]').click();
+      const add=w.locator('[data-lines-add]');
+      await add.locator('[data-lines-add-field=code]').fill(l+'-NEW');
+      await add.locator('[data-lines-add-field=name]').fill('Native '+l+' new');
+      await add.locator('[data-lines-action=confirm-add]').click();await add.waitFor({state:'detached'});
+      await idle(w);
+    }
+    await operation(w,'save');
+    const saved=await owner(w);assert.ok(saved.workflow.saved.id);
+    await w.reload();await idle(w);
+    for(const l of letters){
+      const part=l==='C'?'C':'AB', content=saved.workflow.saved.content[part].lines.find(row=>row.code===l);
+      const chosen=await stage(w,l,l+'-CUT');
+      assert.equal(await chosen.locator('[data-lines-stage-name]').inputValue(),'Native '+l+' renamed');
+      assert.equal(await chosen.getAttribute('data-lines-stage-id'),content.stages.find(s=>s.code===l+'-CUT').id);
+      assert.equal(await (await stage(w,l,l+'-S1')).locator('[data-lines-action=restore]').count(),1);
+    }
+    // Use another holder of existing catalog edit rights to open the real
+    // product forms; ordinary form opening and cancelling must not save them.
+    const consumer=await login('staff','AB');
+    await catalogChoices(ui,consumer,mixed,l=>[l+'-S1']);
+    await processChoices(ui,consumer);
+    await operation(w,'submit');
+    const initial=await owner(r),id=initial.workflow.pendingId;assert.ok(id);
+    assert.equal(await ui.button(w,'save').isEnabled(),false);
+    assert.equal(await ui.button(w,'approve').isEnabled(),false);
+    await queue(r,id); // Fixed payload and history are requested only after explicit queue detail.
+    for(const l of letters){
+      const diff=r.locator('.master-diff-scroll');
+      await diff.getByText(l+'-NEW',{exact:false}).first().waitFor();
+      const disable=diff.locator('tr').filter({hasText:l+'-S1'});
+      assert.equal(await disable.count(),1);assert.match(await disable.innerText(),lang==='vi'?/Ngừng sử dụng|Đã ngừng|Đã tắt/:/已停用/);
+    }
+    await catalogChoices(ui,consumer,mixed,l=>[l+'-S1']);
+    await queue(w,id,'withdraw');
+    await navigate(w,'line-admin');await idle(w);await operation(w,'submit');
+    const submitted=await owner(r);assert.notEqual(submitted.workflow.pendingId,id);
+    await queue(r,submitted.workflow.pendingId,'approve');
+    const after=await owner(w),approved=after.versions.find(v=>v.id===after.activeVersionId);
+    assert.equal(after.workflow.pendingId,null);
+    for(const l of letters){
+      const data=approved.snapshot[l==='C'?'C':'AB'].lines.find(row=>row.code===l).stages;
+      assert.equal(data.find(s=>s.code===l+'-S1').active,false);
+      assert.equal(data.find(s=>s.code===l+'-CUT').name,'Native '+l+' renamed');
+      assert.ok(data.find(s=>s.code===l+'-NEW'));
+    }
+    const approvedCase=(await ui.get(r,'master/pages?scope=LINES&caseId='+encodeURIComponent(submitted.workflow.pendingId))).reviewCase;
+    assert.equal(approvedCase.actor.id,'staff');assert.equal(approvedCase.result.actor.id,'reviewer');
+    assert.equal(approvedCase.result.selfReview,false);
+    await catalogChoices(ui,consumer,mixed,l=>[l+'-NEW']);
+    await processChoices(ui,consumer,{changed:true,create:true});
+    const original=(await ui.get(r,'master/workflow?scope=AB&legacyVersionId=legacy-AB-0')).legacyVersion;
+    assert.deepEqual(original,old);
+    const processFlow=(await ui.get(r,'master/workflow?scope=PROCESS&caseMetadata=1')).control.workflow;
+    for(const l of letters)for(const body of [processFlow.active.content,processFlow.working,processFlow.saved.content]){
+      assert.equal(Object.hasOwn(body,l+'-NEW'),false,'truly unused stage must have no PROCESS slot at all');
+    }
+    await navigate(w,'line-admin');await idle(w);await operation(w,'begin');
+    for(const l of letters){
+      const hidden=await stage(w,l,l+'-S1');
+      if(l==='C'){
+        // Reusing a disabled code must restore the original stable ID.
+        await w.locator('[data-lines-action=add]').click();
+        const add=w.locator('[data-lines-add]');
+        await add.locator('[data-lines-add-field=code]').fill('C-S1');
+        await add.locator('[data-lines-add-field=name]').fill('Restored C S1');
+        await add.locator('[data-lines-action=confirm-add]').click();
+        await add.waitFor({state:'detached'});await idle(w);
+        assert.equal(await (await stage(w,'C','C-S1')).getAttribute('data-lines-stage-id'),
+          approved.snapshot.C.lines[0].stages.find(s=>s.code==='C-S1').id);
+      }else await hidden.locator('[data-lines-action=restore]').click();
+      const unreferenced=await stage(w,l,l+'-NEW');
+      const prompts=ui.deletionPrompts.length,removedId=await unreferenced.getAttribute('data-lines-stage-id');
+      await unreferenced.locator('[data-lines-action=delete]').click();
+      await w.locator('[data-lines-stage-id="'+removedId+'"]').waitFor({state:'detached'});
+      assert.deepEqual(ui.deletionPrompts.slice(prompts),[1,2].map(step=>({id:'staff',lang,step})));
+
+    }
+    const mutations=ui.writes.length;
+    await operation(w,'submit'); // Dirty single-click submit first saves the exact input.
+    assert.equal(ui.writes.slice(mutations).filter(x=>x.path==='/api/master/pages').length,2);
+    const restored=await owner(r);await queue(r,restored.workflow.pendingId,'approve');
+    await catalogChoices(ui,consumer,mixed,l=>[l+'-S1']);
+    if(!mixed){
+      await navigate(consumer,'AB');await idle(consumer,'AB');
+      await ui.button(consumer,'begin').click();await idle(consumer,'AB');
+      const productLine=consumer.getByLabel(lang==='vi'?'Chuyền':'線別',{exact:true}).first();
+      for(const line of ['B','A']){
+        await productLine.selectOption(line);
+        const picker=consumer.locator('#data-content select[aria-label*="A1"]');
+        assert.deepEqual(await picker.locator('option').evaluateAll(options=>options.map(o=>o.value)),[line+'-CUT',line+'-S1']);
       }
     }
-    await click(writer,'save');
-    await writer.reload();await idle(writer);
-    assert.equal(await writer.getByLabel(title('code'),{exact:true}).nth(2).inputValue(),'A-NEW');
-    const effective=async(approved)=>{
-      for(const [tab,lines] of [['AB',['A','B']],['C',['C']]]){
-        await reader.goto(origin+entry+tab);await idle(reader,tab);
-        for(const line of lines){
-          await reader.getByLabel(title('filter'),{exact:true}).selectOption(line);
-          const select=reader.locator('#data-content select[aria-label*="'+line+'1"]');
-          assert.deepEqual(await select.locator('option').evaluateAll(options=>options.map(o=>o.value)),
-            [line+'-S1',...(approved?[line+'-NEW']:[])]);
-        }
-      }
-    };
-    await effective(false);
-    await click(writer,'submit');
-    assert(await button(writer,'save').isDisabled());assert(await button(writer,'approve').isDisabled());
-    await effective(false);
-    await click(writer,'withdraw');await click(writer,'submit');
-    if(width===390){
-      await reviewer.reload();await idle(reviewer);await click(reviewer,'approve');
-    } else {
-      await reviewer.goto(origin+'/process/?system=process&view=approval&approvalTab=master');
-      const record=reviewer.locator('#master-unified-review [data-master-review*="LINES"]');
-      await record.click();
-      await reviewer.locator('#master-case-diff').click();
-      await reviewer.locator('.master-diff-scroll').getByText(/B-NEW/).first().waitFor();
-      const reviewAction=async action=>{
-        await reviewer.locator('[data-review-action="'+action+'"]').click();
-        const confirm=reviewer.locator('.vd-confirm');
-        await confirm.locator('textarea').fill('Independent synthetic review');
-        for(const box of await confirm.locator('input[type=checkbox]').all()) await box.check();
-        await confirm.locator('[type=submit]').click();
-        await record.waitFor({state:'detached'});
-      };
-      await reviewAction('withdraw');
-      await writer.reload();await idle(writer);await click(writer,'submit');
-      await reviewer.reload();await record.click();await reviewAction('approve');
+    for(const [i,href] of retainedLinks.entries()){
+      const l=letters[i];
+      const detail=await consumer.context().newPage();
+      await detail.goto(ui.origin+href);
+      const record=detail.locator('#master-reference-record[open] dl');
+      await record.waitFor();
+      assert.ok((await record.innerText()).includes(l+'-CUT'));
+      assert.ok((await record.innerText()).includes(l+'1'));
+      await detail.close();
     }
-    await effective(true);
-    await writer.goto(origin+entry+'AB');await idle(writer,'AB');
-    await button(writer,'begin').click();await idle(writer,'AB');
-    const productLine=writer.getByLabel(lang==='vi'?'Chuyền':'線別',{exact:true}).first();
-    for(const line of ['B','A']){
-      await productLine.selectOption(line);
-      const picker=writer.locator('#data-content select[aria-label*="A1"]');
-      assert.deepEqual(await picker.locator('option').evaluateAll(options=>options.map(o=>o.value)),
-        [line+'-CUT',line+'-S1',line+'-NEW']);
+    const final=await owner(w);
+    for(const l of letters){
+      const data=final.workflow.active.content[l==='C'?'C':'AB'].lines.find(row=>row.code===l).stages;
+      assert.equal(data.find(s=>s.code===l+'-S1').active===false,false);
+      assert.equal(data.some(s=>s.code===l+'-NEW'),false);
     }
-    const originalAfter=await reviewer.request.get(origin+'/api/master/workflow?scope=AB&legacyVersionId=legacy-AB-0');
-    assert.deepEqual((await originalAfter.json()).legacyVersion,source);
-    assert(await reviewer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    assert.deepEqual(errors,[]);
+    assert.equal(await w.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+    assert.deepEqual(ui.errors,[]);assert.deepEqual(ui.external,[]);
   });
 }
+
+import {unchangedProcessBrowser,conflictingProcessBrowser} from './lines-cutover-process-open.mjs';
+void test('first LINES Begin retains the unchanged original open PROCESS draft through review',unchangedProcessBrowser);
+void test('original LINES entry protects modified, saved and pending original PROCESS work',conflictingProcessBrowser);

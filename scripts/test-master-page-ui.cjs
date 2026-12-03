@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const fixture=require('./test-master-page-runtime.cjs');
 async function until(predicate){const deadline=Date.now()+15000;while(Date.now()<deadline){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,2));}throw Error('SYNTHETIC_UI_DID_NOT_SETTLE');}
 (async()=>{
- const {canvasDOM}=await import('./login-reentry-dom.mjs'),dom=canvasDOM(),f=await fixture(true),posts=[],storage=new Map();let lost=false,block=false;
+ const {canvasDOM}=await import('./login-reentry-dom.mjs'),dom=canvasDOM(),f=await fixture(true,{unreferencedA:true}),posts=[],storage=new Map();let lost=false,block=false;
  // This bounded DOM port must implement the browser sibling insertion used by
  // the live progress/Stop control, outside the readonly page root.
  dom.Node.prototype.before=function(node){const parent=this.parentElement;if(!parent)return;node.remove();node.parentElement=parent;parent.children.splice(parent.children.indexOf(this),0,node);};
@@ -15,12 +15,13 @@ async function until(predicate){const deadline=Date.now()+15000;while(Date.now()
  const root=dom.document.createElement('main');root.dataset.activeTab='line-admin';dom.document.body.append(root);const api=c.ProcessMasterPages.mount(root,{page:'LINES'});
  const button=text=>[...root.querySelectorAll('button')].find(node=>node.textContent===text),input=label=>[...root.querySelectorAll('input')].find(node=>node.getAttribute('aria-label')===label);
  async function idle(){await until(()=>!api.busy());}async function click(text){const target=button(text);assert(target,text);assert.equal(target.disabled,false,text);target.click();await idle();}
+ function chooseLine(line){const select=[...root.querySelectorAll('select')].find(node=>Object.hasOwn(node.dataset,'linesSelect'));assert(select);select.value=line;select.onchange();}
  function fill(label,value){const target=input(label);assert(target,label);assert.equal(target.disabled,false,label);target.value=value;target.oninput();}
  async function peer(batches){const control=(await f.send('LINES')).body.control,r=await f.send('LINES',{command:f.save(control,batches)},'reviewer');assert.equal(r.status,200,JSON.stringify(r));}
  async function choice(label){await until(()=>!!dom.document.querySelector('dialog'));const target=[...dom.document.querySelector('dialog').querySelectorAll('button')].find(node=>node.textContent===label);assert(target,label);target.click();await idle();}
  try{
   await idle();const waitPanel=dom.document.body.children.find(node=>node.dataset.masterRequestWait==='true');assert(waitPanel,'real progress control mounted');assert.equal(waitPanel.parentElement,root.parentElement);assert(dom.document.body.children.indexOf(waitPanel)<dom.document.body.children.indexOf(root),'Stop remains outside readonly page root');assert(waitPanel.querySelectorAll('button').some(node=>node.textContent==='停止等候'));await click('開啟草稿');let count=posts.length;
-  fill('線別名稱','Local A');await click('C');fill('線別名稱','Local C');await click('AB');assert.equal(input('線別名稱').value,'Local A');assert.equal(posts.length,count);await click('存取草稿');
+  fill('線別名稱','Local A');chooseLine('C');fill('線別名稱','Local C');chooseLine('A');assert.equal(input('線別名稱').value,'Local A');assert.equal(posts.length,count);await click('存取草稿');
   let current=await f.readRoot();assert.equal(current.workflowScopes.LINES.saved.content.AB.lines[0].name,'Local A');assert.equal(current.workflowScopes.LINES.saved.content.C.lines[0].name,'Local C');assert.equal(current.active.AB.lines[0].name,'A');
   const path=['AB','lines',{id:'line-A'},'name'],other=['C','lines',{id:'line-C'},'stages',{id:'stage-C'},'name'];
   fill('線別名稱','Mine A');await peer([{patches:[{op:'set',path,value:'Peer A'},{op:'set',path:other,value:'Peer untouched'}],guards:[{path,value:'Local A'},{path:other,value:'Stage C'}]}]);button('存取草稿').click();await choice('用我的');current=await f.readRoot();assert.equal(current.workflowScopes.LINES.working.AB.lines[0].name,'Mine A');assert.equal(current.workflowScopes.LINES.working.C.lines[0].stages[0].name,'Peer untouched');

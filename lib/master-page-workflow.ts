@@ -1,8 +1,10 @@
 import {env} from 'cloudflare:workers';
 import {can,readSharedStateRow} from './process-state';
 import {currentLinesFirstUse} from './master-current-lines';
+import {stageCodeHistory,stageIdentity} from './master-stage-code-history';
 import {prepareLinesOwnerWrite,prepareCurrentLinesFirstUse} from './state-records';
-import {removedMasterStages,stageReferences} from './master-stage-references';
+import {checkNewStageReferences,inactiveMasterStages} from './master-stage-availability';
+import {displacedStageCodes,stageReferences} from './master-stage-references';
 import {approvedMasterPageSource,approvedMasterPageCatalog,isLinesOnlyMaster} from './master-approved-pages';
 import {createMasterPageApprovedHistory} from './master-page-approved-history';
 import { applyDraftCommand, cloneDraft, DraftConflict, sameDraftValue, stableDraftJSON,
@@ -39,7 +41,8 @@ function admitPatch(page:Page,patch:DraftPatch) {
   if(page!=='LINES'&&(typeof collection!=='string'||!['products','categoryGroups'].includes(collection)))throw new DraftConflict('MASTER_PAGE_OWNERSHIP_VIOLATION',422);
   const nested=page==='LINES'&&path[prefix+2]==='stages',base=prefix+(nested?3:1);
   if(patch.op==='set'){
-    const fields=page==='LINES'?(nested?['code','name','machine','assetNumber','operators']:['code','name']):collection==='products'?['code','name','nameVi','category','line','unit','specification','stages','routeMode']:['line','name','defaultStages'];
+    const fields=page==='LINES'?(nested?['code','name','machine','assetNumber','operators','active']:['code','name']):collection==='products'?['code','name','nameVi','category','line','unit','specification','stages','routeMode']:['line','name','defaultStages'];
+    if(page==='LINES' && path.at(-1)==='active' && typeof patch.value!=='boolean')throw new DraftConflict('STAGE_ACTIVE_INVALID',422);
     if(path.length!==base+2||typeof path[base]!=='object'||typeof path.at(-1)!=='string'||!fields.includes(path.at(-1) as string))throw new DraftConflict('UNSUPPORTED_CATALOG_PATCH',422);
   }else if(patch.op==='remove'){
     if(path.length!==base+1||typeof path.at(-1)!=='object')throw new DraftConflict('ENTITY_REMOVAL_REQUIRED',422);
@@ -52,7 +55,9 @@ function reservedEntity(source:SharedDraft<Snapshot>,path:DraftPath,id:string) {
       else current=Array.isArray(current)?current.find(row=>row?.id===step.id):undefined;}
     return Array.isArray(current)&&current.filter(row=>row?.id===id).length===1;
   };
-  return [source.active.content,...source.saves.map(save=>save.content)].some(find);
+  if(find(source.active.content))return true;
+  if(path.at(-1)==='stages' && source.cases.some(review=>review.status==='approved' && find(review.before) && !find(review.content)))return false;
+  return source.saves.some(save=>find(save.content));
 }
 function insertedSubtree(page:Page,path:DraftPath,value:{id:string;[key:string]:unknown}) {
   const nodes=[{path,value}];
@@ -118,6 +123,7 @@ function atomicSave(page:Page,flow:SharedDraft<Snapshot>, command:Parameters<typ
 export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):WorkflowAdapter<Snapshot,Control> {
   let root:Root,firstUse=false,firstOperation:string|undefined;
   const scope=owner(page);
+  let histories:ReturnType<typeof stageCodeHistory>|undefined;
   function originalIdentityExists(id:string){
     return root.versions.some(version=>version.id===id)||Object.values(root.workflowScopes||{}).some(flow=>
       flow.generation===id||Object.hasOwn(flow.receipts,id)||flow.saves.some(save=>save.id===id)||flow.cases.some(review=>review.id===id)||
@@ -171,21 +177,22 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
       if(!row)return null;
       return prepareLinesOwnerWrite(env.STATE_ARCHIVE,row,model=>{
         if(!command||command.action==='withdraw'||command.action==='return')return false;
+        const current=model as Root,flow=current.workflowScopes?.LINES;
+        const approved=current.active?.LINES;
         if(command.action==='save'){
+          if(!approved||!flow||scopes.some(part=>displacedStageCodes(approved[part],flow.working[part]).length))return true;
           const edits=command.input?.batches;
           // Consult the same batches that atomicSave applies. Unknown inputs
           // use the full reference reader before ordinary validation rejects them.
           return !Array.isArray(edits)||edits.some(batch=>!Array.isArray(batch?.patches)||batch.patches.some((patch:DraftPatch)=>
             !patch||!Array.isArray(patch.path)||patch.op==='remove'||patch.op==='set'&&patch.path.at(-1)==='code'));
         }
-        const current=model as Root,flow=current.workflowScopes?.LINES;
         const review=command.action==='approve'&&Array.isArray(flow?.cases)?flow.cases.find(item=>item?.id===command.caseId):undefined;
         const target=command.action==='submit'?flow?.saved?.content:review?.content;
         // Selection alone confers no approval. The signed phase below will
         // validate this exact active slot against its version and workflow.
-        const approved=current.active?.LINES;
         if(!target||!approved)return true;
-        return scopes.some(part=>removedMasterStages(approved[part],target[part]).length>0);
+        return scopes.some(part=>displacedStageCodes(approved[part],target[part]).length>0);
       });
     },
     needsReferenceHistory:()=>true,needsFullHistory:()=>true,
@@ -203,7 +210,7 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
       if (root.pageDraftLayout !== 'page-v1' && !(linesOnly&&page==='LINES')) throw new DraftConflict('MASTER_PAGE_CUTOVER_REQUIRED',409);
       if (!root.active || !Array.isArray(root.versions)) throw new DraftConflict('MASTER_EXISTING_DATA_INVALID',422);
       if(linesOnly){
-        for(const part of scopes)approvedMasterPageCatalog(root,part);
+        for(const part of scopes)approvedMasterPageCatalog(root,part,'full');
       }else for (const target of ['AB','C','LINES'] as const) snapshot(root,target);
       if(!linesOnly&&(['AB','C'].some(scope=>root.workflowScopes?.[scope]?.pendingId||root.workflowScopes?.[scope]?.cases.some(review=>review.status==='pending'))||root.versions.some(version=>['AB','C'].includes(version.scope)&&['pending','pending-test'].includes(version.status))))
         throw new DraftConflict('MASTER_LEGACY_PENDING_REQUIRES_RESOLUTION',409);
@@ -253,9 +260,10 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
       }
       const topology=snapshot(root,'LINES'),linesOnly=isLinesOnlyMaster(root);
       const catalogForValidation=(part:'AB'|'C')=>linesOnly
-        ? normalizeMasterSnapshot(approvedMasterPageCatalog(root,part).content,part)
+        ? normalizeMasterSnapshot(approvedMasterPageCatalog(root,part,'full').content,part)
         : snapshot(root,part);
       const companions={AB:catalogForValidation('AB'),C:catalogForValidation('C')};
+      const inactive=page==='LINES'?new Set<string>():inactiveMasterStages((topology[page] as Snapshot).lines);
       // Reuse established catalog/source/reference checks with approved
       // companion content. Validation copies never enter persistence or receipts.
       const validators=scopes.map(part => {
@@ -287,30 +295,42 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
           ? {...companions[part],lines:(content[part] as Snapshot).lines}
           : {...content,lines:(topology[part] as Snapshot).lines}};
       });
+      const checkBindings=(before:Snapshot,after:Snapshot)=>{
+        if(page!=='LINES'){checkNewStageReferences(page,before,after,inactive);return;}
+        const removed=scopes.flatMap(part=>displacedStageCodes(before[part],after[part]));
+        if(removed.length){
+          const impact=stageReferences(state.values,removed,undefined,root);
+          if(impact.total)throw new DraftConflict('STAGE_IN_USE',409,impact);
+        }
+      };
+      histories=page==='LINES'?stageCodeHistory(root,control,state.recordStorage):undefined;
       const validateStructure=(after:Snapshot,before:Snapshot) => {
         assertMasterPageContent(page,after); assertMasterPageContent(page,before);
+        checkBindings(before,after);
         if (page === 'LINES') {
-          if(linesOnly){
-            // The catalog validators below operate on temporary active views.
-            // Original catalog drafts, pending cases and PROCESS references
-            // remain protected independently of their visible projections.
-            const removed=scopes.flatMap(part=>removedMasterStages(before[part],after[part]));
-            const impact=stageReferences(state.values,removed,undefined,root);
-            if(impact.total)throw new DraftConflict('STAGE_IN_USE',409,impact);
-          }
           const codes=new Set<string>(),stageCodes=new Set<string>();
+          const changedCodes=new Set<string>(),normalized=new Set<string>(),duplicates=new Set<string>();
           for (const part of scopes) for (const line of array((after[part] as Snapshot).lines)) {
             const prior=array((before[part] as Snapshot).lines).find(row=>row.id === line.id);
             if (typeof line.code !== 'string' || codes.has(line.code) || (!prior || prior.code !== line.code) && !/^[A-Za-z0-9_-]+$/.test(line.code)) throw new DraftConflict('LINE_CODE_INVALID',422);
             if (typeof line.name !== 'string' || (!prior || prior.name !== line.name) && !line.name.trim()) throw new DraftConflict('NAME_REQUIRED',422);
             codes.add(line.code);
             for (const stage of array(line.stages)) {
+              if(Object.hasOwn(stage,'active') && typeof stage.active!=='boolean')throw new DraftConflict('STAGE_ACTIVE_INVALID',422);
               const old=prior && array(prior.stages).find(row=>row.id === stage.id);
               if (typeof stage.code !== 'string' || stageCodes.has(stage.code) || (!old || old.code !== stage.code) && !/^[A-Za-z0-9_-]+$/.test(stage.code)) throw new DraftConflict('STAGE_CODE_INVALID',422);
               if (typeof stage.name !== 'string' || (!old || old.name !== stage.name) && !stage.name.trim()) throw new DraftConflict('NAME_REQUIRED',422);
-              stageCodes.add(stage.code);
+              const key=stage.code.trim().toUpperCase();
+              if(!old||old.code!==stage.code){
+                const owners=histories!.codes().get(key);
+                if(owners && (owners.size!==1 || !owners.has(stageIdentity(part,line,stage))))throw new DraftConflict('STAGE_CODE_RESERVED',409);
+                changedCodes.add(key);
+              }
+              if(normalized.has(key))duplicates.add(key);
+              normalized.add(key);stageCodes.add(stage.code);
             }
           }
+          if([...changedCodes].some(key=>duplicates.has(key)))throw new DraftConflict('STAGE_CODE_INVALID',422);
         }
         for (const {part,ctx,combine} of validators) if (page === 'LINES' || part === page) ctx.structure(combine(after),combine(before));
       };
@@ -318,6 +338,8 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
         allowed:permission=>permission === 'save' ? base.allowed('save') || base.allowed('edit') : base.allowed(permission),
         semantic:content=>page === 'LINES' ? content : validators.find(row=>row.part === page)!.ctx.semantic({...content,lines:[]}),
         structure:validateStructure,
+        checkSave:proposed=>checkBindings(control.workflow!.active.content,proposed),
+        ...(page!=='LINES'?{checkApproval:checkBindings}:{}),
         validate(content) {
           validateStructure(content,snapshot(root,page));
           const issues=page === 'LINES' ? [] : validators.find(row=>row.part === page)!.ctx.validate(validators.find(row=>row.part === page)!.combine(content));
@@ -339,8 +361,15 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
       if (!already && command.action === 'approve' && flow.cases.some(review=>review.id===command.caseId&&Object.hasOwn(review,'linkedProcess')))
         throw new DraftConflict('MASTER_LEGACY_LINK_REQUIRES_WITHDRAWAL',409);
       if (!already && command.action === 'save') context.structure(flow.working,flow.working);
-      const result=command.action === 'save' ? atomicSave(page,flow,command,{...context,commandFingerprint:context.commandFingerprint||stableDraftJSON(command)}) : applyDraftCommand(flow,command,context);
-      return result;
+      const execute=()=>command.action === 'save' ? atomicSave(page,flow,command,{...context,commandFingerprint:context.commandFingerprint||stableDraftJSON(command)}) : applyDraftCommand(flow,command,context);
+      // The pure draft kernel can request verified, deferred original approvals
+      // only after normal permissions, CAS/field guards and a real code change.
+      // Retry the same in-memory operation before any serialization or writes.
+      try{return execute();}
+      catch(error){
+        if(histories && error===histories.needsBodies)return histories.prepare().then(execute);
+        throw error;
+      }
     },
   };
 }

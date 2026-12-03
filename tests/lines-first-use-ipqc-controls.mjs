@@ -66,30 +66,43 @@ export async function checkIpqcStageControls({page, origin, expected, full = fal
     assert.deepEqual((await options(lines)).map(o=>o.code), ['A','B']);
     for (const line of ['A','B']) {
       const group = full ? 'ALL' : 'G', id = errorId(line, full);
-      await lines.selectOption(line);
-      await groups.selectOption(group);
-      assert.deepEqual(await options(stages), expected[line].map(s=>({code:s.code,label:s.code + ' · ' + s.name})));
+      // A real scope change refreshes its permission receipt asynchronously. Selecting a
+      // stage before that receipt has been accepted would interrupt the scope change.
+      const create = page.locator('#ipqcab-add-error');
+      await create.waitFor();
+      if (await lines.inputValue() !== line) {
+        await lines.selectOption(line);
+        await create.waitFor();
+      }
+      if (await groups.inputValue() !== group) {
+        await groups.selectOption(group);
+        await create.waitFor();
+      }
+      const displayed = await options(stages);
+      assert.deepEqual(displayed, expected[line].map(s=>({code:s.code,label:s.code + ' · ' + s.name})));
       for (const stage of expected[line]) {
-        await stages.selectOption(stage.code);
+        if (await stages.inputValue() !== stage.code) await stages.selectOption(stage.code);
         await page.locator('#ipqcab-add-error').click();
         assert.equal(await page.locator('#ab-error-name').isEditable(), true);
         assert.equal(await stages.inputValue(), stage.code);
         assert.equal(await page.locator('#ab-error-name').inputValue(), '');
         await page.locator('[data-ab-close]').first().click();
       }
-      await stages.selectOption(line + '-CUT');
+      if (await stages.inputValue() !== line + '-CUT') await stages.selectOption(line + '-CUT');
       await page.locator('[data-ab-edit-error="' + id + '"]').click();
       assert.equal(await page.locator('#ab-error-name').isEditable(), true);
       assert.equal(await page.locator('#ab-error-name').inputValue(), errorName(id));
       assert.equal(await stages.inputValue(), line + '-CUT');
       await page.locator('[data-ab-close]').first().click();
-      observed[line] = {group, selected: await stages.inputValue(), errorId:id, stages:expected[line]};
+      observed[line] = {group, selected: await stages.inputValue(), errorId:id,
+        stages:displayed.map(({code,label})=>({code,name:label.slice((code + ' · ').length)}))};
     }
     await visit('c');
     const product = full ? 'C-FULL' : 'C1', id = errorId('C',full);
     await page.locator('[data-ipqcc-product="' + product + '"]').click();
     const cards = page.locator('[data-ipqcc-stage]');
-    assert.deepEqual(await cards.evaluateAll(nodes=>nodes.map(n => ({code:n.dataset.ipqccStage,name:n.querySelector('small').textContent}))), expected.C);
+    const displayedC = await cards.evaluateAll(nodes=>nodes.map(n => ({code:n.dataset.ipqccStage,name:n.querySelector('small').textContent})));
+    assert.deepEqual(displayedC, expected.C);
     const editor = page.locator('#ipqcc-editor');
     async function context(stage) {
       assert.deepEqual(await editor.locator('.ipqcc-editor-context code').allTextContents(), [product,stage.code]);
@@ -109,7 +122,7 @@ export async function checkIpqcStageControls({page, origin, expected, full = fal
     await context(original);
     assert.equal(await editor.locator('[name="name"]').inputValue(), errorName(id));
     await page.locator('#ipqcc-close').click();
-    observed.C = {product, selected: original.code, errorId:id, stages:expected.C};
+    observed.C = {product, selected: original.code, errorId:id, stages:displayedC};
     assert.deepEqual(writes, [], 'opening and canceling forms must not send any quality write');
     return observed;
   } finally { page.off('request', track); }

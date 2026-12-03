@@ -155,20 +155,24 @@ export function checkedIpqcSnapshot(version: IpqcVersion, raw: unknown, activeEr
 }
 
 export function submitIpqcIssues(version: IpqcVersion, base: IpqcVersion | undefined,
-  products: Array<{ code: string; stages: string[] }>) {
+  products: Array<{ code: string; stages: string[];inactiveStages?:string[] }>) {
   const issues: DraftIssue[] = [];
   const add=(collection:string,id:string,field:string,code:string,message:string,advisory=false)=>issues.push({kind:advisory?'missing':'error',code,path:[collection,{id},field],message});
   const routes = new Map(products.map(p => [p.code, new Set(p.stages || [])]));
+  const inactiveRoutes=new Map(products.filter(p=>p.inactiveStages?.length).map(p=>[p.code,new Set(p.inactiveStages)]));
+  type Link={id:string;productCode:string;stageCode:string;deleted?:boolean;errorId?:string};
+  const retained=(row:Link,prior:Link[]|undefined)=>inactiveRoutes.get(row.productCode)?.has(row.stageCode) &&
+    prior?.some(old=>!old.deleted && old.id===row.id && old.productCode===row.productCode && old.stageCode===row.stageCode && old.errorId===row.errorId);
   const priorErrors = new Map(base?.snapshot.errors.map(e => [e.id, JSON.stringify(e)]) || []);
   const priorItems = new Map(base?.snapshot.items.map(i => [i.id, JSON.stringify(i)]) || []);
   for (const error of version.snapshot.errors) {
     if (error.deleted) continue;
     if (priorErrors.get(error.id)!==JSON.stringify(error)&&!error.name.trim())add('errors',error.id,'name','NAME_REQUIRED',`${error.code}: 錯誤名稱待補`,true);
-    if (!routes.get(error.productCode)?.has(error.stageCode))add('errors',error.id,'productCode','PRODUCT_ROUTE_INVALID',`${error.code}: 產品已不在 C 線此工段路線`);
+    if (!routes.get(error.productCode)?.has(error.stageCode) && !retained(error,base?.snapshot.errors))add('errors',error.id,'productCode','PRODUCT_ROUTE_INVALID',`${error.code}: 產品已不在 C 線此工段路線`);
   }
   for (const item of version.snapshot.items) {
     if (item.deleted) continue;
-    if (!routes.get(item.productCode)?.has(item.stageCode))add('items',item.id,'productCode','PRODUCT_ROUTE_INVALID',`${item.code}: 產品已不在 C 線此工段路線`);
+    if (!routes.get(item.productCode)?.has(item.stageCode) && !retained(item,base?.snapshot.items))add('items',item.id,'productCode','PRODUCT_ROUTE_INVALID',`${item.code}: 產品已不在 C 線此工段路線`);
     if (!item.description.trim())add('items',item.id,'description','IPQC_METHOD_MISSING',`${item.code}: 檢查方式敘述未填`,true);
     if ((!item.rule&&!item.frequency.trim()||item.rule?.cadence==='none')&&!item.notApplicable)add('items',item.id,'rule','IPQC_FREQUENCY_MISSING',`${item.code}: 檢查頻率未設定`,true);
     if (priorItems.get(item.id)!==JSON.stringify(item)&&!item.sourceRow && (!item.standard.trim() && !(item.notApplicable && item.notApplicableReason?.trim())))

@@ -10,12 +10,18 @@
   const client=host.createSharedDraftClient({endpoint:'/api/master/pages?scope='+page+'&caseMetadata=1',actorId:actor.id,durableBegin:true,allowUnknownDeparture:true,guardAccessResults:true,legacyArchive:true,headers:()=>host.ProcessSync?.platformHeaders?.()||{'Content-Type':'application/json'}});
   let container,control,permissions={},base,mine,generation,busy=false,error='',progress='',part='AB',filter='',readSequence=0,choiceDialog,choiceCancel,pendingImportFile,importApplied=false,lineFilter='',categoryFilter='',viewEpoch=0,actionEpoch=0;
   let approvedFallback,readOnlyReason;
+  let selectedLine='A',lineRevision,usageLookup,usageDetail,focusStage;
+  if(page==='LINES'){try{const last=host.sessionStorage?.getItem('processLinesSelected');if(['A','B','C'].includes(last))selectedLine=last;}catch{}part=selectedLine==='C'?'C':'AB';}
+  function resetUsage(){
+   usageLookup?.abort.abort();usageLookup=undefined;usageDetail=undefined;
+  }
+
   const history=host.ProcessMasterPageHistory?.create({page,client,owner,control:()=>control,busy:()=>busy,dirty:()=>dirty(),dialog:()=>choiceDialog,permissions:value=>{permissions={...permissions,...value};},render:()=>render()});
   const displayCurrent=()=>history?.mutable()!==false;
   const flow=()=>control?.workflow,dirty=()=>mine!==undefined&&(!same(mine,base)||!!pendingImportFile);
   const current=()=>flow()?.working||control?.versions.find(version=>version.id===control.activeVersionId)?.snapshot;
   const assertOwner=()=>{if(actionEpoch!==viewEpoch||!owner()||!container?.isConnected||container.dataset.activeTab!==(page==='LINES'?'line-admin':page))throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');};
-  function adopt(result,reset=false){assertOwner();history?.assertMutable();if(!result.control||result.control.page!==page)throw Error('MASTER_PAGE_OWNER_MISMATCH');history?.retire();control=result.control;permissions=result.permissions||permissions;
+  function adopt(result,reset=false){assertOwner();history?.assertMutable();if(!result.control||result.control.page!==page)throw Error('MASTER_PAGE_OWNER_MISMATCH');history?.retire();if(page==='LINES'){resetUsage();lineRevision=result.revision;}control=result.control;permissions=result.permissions||permissions;
    if(reset||mine===undefined){base=copy(current());mine=copy(base);generation=flow()?.generation;pendingImportFile=undefined;importApplied=false;}}
   async function read(reset=false){
    history?.assertMutable();const ticket=history?.stamp(),sequence=++readSequence;
@@ -38,17 +44,16 @@
   function canEdit(){return displayCurrent()&&!!flow()&&!flow().pendingId&&permissions.edit===true&&!busy&&!client.hasUnknown();}
   function reportProgress(value){progress=value;const status=container?.querySelector('[data-page-progress]');if(status)status.textContent=progress;}
   function button(parent,label,action,enabled=true){const result=node('button',label,parent);result.type='button';result.className='button ghost';result.disabled=!enabled;result.onclick=()=>void act(action,label);return result;}
-  function showStageReferences(details){
-   const alert=container?.querySelector('[data-stage-in-use]');
+  function showStageReferences(details,alert=container?.querySelector('[data-stage-in-use]')){
    if(!alert||!owner())return;
-   const labels={'product-route':t('產品路線','Tuyến sản phẩm'),'group-route':t('類別路線','Tuyến nhóm'),operation:t('製程作業','Thao tác quy trình')};
+   const labels={'product-route':t('產品路線','Tuyến sản phẩm'),'group-route':t('類別路線','Tuyến nhóm'),operation:t('製程作業','Thao tác quy trình'),'process-stage':t('製程資料工段（尚無範本）','Công đoạn trong dữ liệu quy trình (chưa có mẫu)'),'process-template':t('製程範本','Mẫu quy trình')};
    const rows=Array.isArray(details?.references)?details.references:[];
    const items=new Map();
    for(const row of rows){
     if(!row||!Object.hasOwn(labels,row.kind)||typeof row.stage!=='string'||typeof row.id!=='string'||row.module==='current')continue;
     const source=typeof row.source==='string'?row.source:'';
     const slot=source.startsWith('master:active:')?t('現行核准版','Bản đang áp dụng'):
-     source.startsWith('master:working:')?t('共用草稿','Bản nháp chung'):source.startsWith('master:saved:')?t('已儲存草稿','Bản nháp đã lưu'):'';
+     source.startsWith('master:working:')?t('共用草稿','Bản nháp chung'):source.startsWith('master:saved:')?t('已儲存草稿','Bản nháp đã lưu'):source.startsWith('master:pending:')?t('待審版本','Bản chờ duyệt'):'';
     const key=JSON.stringify([row.stage,row.kind,row.recordId||row.id,slot||source,row.module?.replace(/\.catalog$/,'')]);
     let item=items.get(key);
     if(!item){item=node('p',[slot,labels[row.kind]+' '+row.id,t('工段 ','Công đoạn ')+row.stage].filter(Boolean).join(' · '),alert);items.set(key,item);}
@@ -76,15 +81,26 @@
   }
   function change(row,key,input){input.disabled=!canEdit();input.value=Array.isArray(row[key])?row[key].join(', '):row[key]??'';input.oninput=()=>{if(!canEdit()||!owner())return;row[key]=Array.isArray(row[key])?input.value.split(',').map(value=>value.trim()).filter(Boolean):input.value;showDirty();};}
   function field(parent,label,row,key,type='text'){const cell=node('td',undefined,parent),input=node('input',undefined,cell);input.type=type;input.setAttribute('aria-label',label);change(row,key,input);return input;}
-  function showDirty(){const status=container?.querySelector('[data-page-dirty]');if(status)status.textContent=dirty()?t('本機尚未存取','Thay đổi chưa lưu'):t('沒有本機修改','Không có thay đổi cục bộ');const discard=container?.querySelector('[data-page-discard]');if(discard)discard.disabled=!canEdit()||!dirty();const submit=container?.querySelector('[data-page-submit]');if(submit)submit.disabled=busy||!flow()?.saved||!!flow().pendingId||permissions.submit!==true||dirty()||client.hasUnknown();}
+  function showDirty(){const status=container?.querySelector('[data-page-dirty]');if(status)status.textContent=dirty()?t('本機尚未存取','Thay đổi chưa lưu'):t('沒有本機修改','Không có thay đổi cục bộ');const discard=container?.querySelector('[data-page-discard]');if(discard)discard.disabled=!canEdit()||!dirty();const submit=container?.querySelector('[data-page-submit]');if(submit)submit.disabled=!canSubmit();}
+  function canSubmit(){
+   if(busy||!flow()||flow().pendingId||permissions.submit!==true||client.hasUnknown())return false;
+   return dirty()?page==='LINES'&&canEdit()&&permissions.save===true:!!flow().saved;
+  }
   function table(parent,labels){const wrap=node('div',undefined,parent);wrap.className='table-wrap';wrap.style.overflowX='auto';const result=node('table',undefined,wrap),head=node('tr',undefined,node('thead',undefined,result));for(const label of labels)node('th',label,head);return node('tbody',undefined,result);}
-  function confirmRemoval(message){if(permissions.delete!==true)throw Error('FORBIDDEN');return (host.confirmMasterDeletion||host.confirm)(message);}
+  function confirmRemoval(message){
+   if(permissions.delete!==true)throw Error('FORBIDDEN');
+   if(page==='LINES'){
+    if(!host.confirmMasterDeletion)throw Error(t('請重新載入以確認刪除。','Hãy tải lại để xác nhận xóa.'));
+    return host.confirmMasterDeletion(message,document.documentElement.lang);
+   }
+   return (host.confirmMasterDeletion||host.confirm)(message);
+  }
   function reorder(parent,rows,row,label){const index=rows.indexOf(row);for(const [offset,caption]of [[-1,t('向前移','Chuyển lên')],[1,t('向後移','Chuyển xuống')]])button(parent,caption+' · '+label,()=>{[rows[index],rows[index+offset]]=[rows[index+offset],rows[index]];},canEdit()&&index+offset>=0&&index+offset<rows.length);}
   function routePicker(parent,route,definitions,apply,label){const wrap=node('div',undefined,parent),list=node('ol',undefined,wrap);wrap.setAttribute('aria-label',label);
    for(let index=0;index<route.length;index++){const item=node('li',route[index]+' · '+(definitions.find(row=>row.code===route[index])?.name||''),list);for(const [delta,caption]of [[-1,'↑'],[1,'↓']])button(item,caption,()=>{const next=[...route];[next[index],next[index+delta]]=[next[index+delta],next[index]];apply(next);},canEdit()&&index+delta>=0&&index+delta<route.length);button(item,t('移除工段','Bỏ công đoạn'),()=>{const next=route.filter((_,i)=>i!==index);if(confirmRemoval(t('刪除路線中的工段？既有流程與歷史保留，核准後才更新適用路線。','Bỏ công đoạn khỏi tuyến? Giữ quy trình và lịch sử; chỉ có hiệu lực sau duyệt.')))apply(next);},canEdit()&&permissions.delete===true);}
-   const select=node('select',undefined,wrap);select.setAttribute('aria-label',label+' · '+t('可選工段','Công đoạn có sẵn'));const available=definitions.filter(row=>!route.includes(row.code));for(const stage of available){const option=node('option',stage.code+' · '+stage.name,select);option.value=stage.code;}select.disabled=!canEdit();button(wrap,t('加入工段','Thêm công đoạn'),()=>{if(available.some(row=>row.code===select.value))apply([...route,select.value]);},canEdit()&&!!available.length);
+   const select=node('select',undefined,wrap);select.setAttribute('aria-label',label+' · '+t('可選工段','Công đoạn có sẵn'));const available=definitions.filter(row=>row.active!==false&&!route.includes(row.code));for(const stage of available){const option=node('option',stage.code+' · '+stage.name,select);option.value=stage.code;}select.disabled=!canEdit();button(wrap,t('加入工段','Thêm công đoạn'),()=>{if(available.some(row=>row.code===select.value))apply([...route,select.value]);},canEdit()&&!!available.length);
   }
-  function groupRoute(group,stages,preserve=false){const before=copy(mine),catalog={...copy(mine),lines:control.references.lines};host.MasterAdminUI.setGroupRoute(catalog,group.line,group.name,stages,preserve);for(const row of catalog.categoryGroups)if(!row.id)row.id=crypto.randomUUID();const order=new Map(mine.categoryGroups.map((row,index)=>[row.id,index]));catalog.categoryGroups.sort((a,b)=>(order.get(a.id)??order.size)-(order.get(b.id)??order.size));const next={products:catalog.products,categoryGroups:catalog.categoryGroups};if(host.MasterPageTransfer.requirements(before,next,page).delete&&!confirmRemoval(t('刪除或移除群組預設路線的工段？產品例外及既有流程、歷史保留。','Bỏ công đoạn hoặc tuyến mặc định? Giữ tuyến ngoại lệ, quy trình và lịch sử.')))return;mine=next;}
+  function groupRoute(group,stages,preserve=false){const before=copy(mine),catalog={...copy(mine),lines:control.references.lines};if(!host.MasterAdminUI.assignableGroupRoute(catalog,host.MasterAdminUI.groupRoute(catalog,group.line,group.name),stages,preserve))throw Error(t('無法新增未核准或停用的工段。','Không thể thêm công đoạn chưa duyệt hoặc đã tắt.'));host.MasterAdminUI.setGroupRoute(catalog,group.line,group.name,stages,preserve);for(const row of catalog.categoryGroups)if(!row.id)row.id=crypto.randomUUID();const order=new Map(mine.categoryGroups.map((row,index)=>[row.id,index]));catalog.categoryGroups.sort((a,b)=>(order.get(a.id)??order.size)-(order.get(b.id)??order.size));const next={products:catalog.products,categoryGroups:catalog.categoryGroups};if(host.MasterPageTransfer.requirements(before,next,page).delete&&!confirmRemoval(t('刪除或移除群組預設路線的工段？產品例外及既有流程、歷史保留。','Bỏ công đoạn hoặc tuyến mặc định? Giữ tuyến ngoại lệ, quy trình và lịch sử.')))return;mine=next;}
   function transferToolbar(parent){
    const bar=node('div',undefined,parent);bar.className='actions';const file=node('input',undefined,bar);file.type='file';file.accept='.xlsx,.xls';file.setAttribute('aria-label',t('匯入 Excel','Nhập Excel'));file.disabled=!canEdit()||permissions.import!==true;
    file.onchange=()=>{if(!canEdit()||permissions.import!==true||!file.files?.[0])return;pendingImportFile=file.files[0];importApplied=false;void act(()=>importFile(pendingImportFile));};
@@ -102,15 +118,186 @@
    if(!token())throw Error('IMPORT_CONTEXT_CHANGED');mine=next;importApplied=true;
   }
   async function exportFile(){const original=JSON.stringify(mine),target=container,historyTicket=history?.stamp(),token=()=>displayCurrent()&&(!history||history.current(historyTicket))&&owner()&&container===target&&target?.isConnected&&target.dataset.activeTab===(page==='LINES'?'line-admin':page)&&JSON.stringify(mine)===original;await transferAccess('export',token);const snapshot=copy(mine),book=host.MasterPageTransfer.workbook(snapshot,page,control.references.lines||[]);if(!token())throw Error('IMPORT_CONTEXT_CHANGED');host.XLSX.writeFile(book,(page==='LINES'?'LINES':page+'_catalog')+'_'+new Date().toISOString().slice(0,10)+'.xlsx');}
-  function lines(parent){const tabs=node('div',undefined,parent);for(const scope of ['AB','C'])button(tabs,scope,()=>{part=scope;},!busy);
-   const rows=mine[part].lines,body=table(parent,[t('線別代碼','Mã chuyền'),t('名稱','Tên'),t('操作','Thao tác')]);
-   for(const line of rows){const row=node('tr',undefined,body);field(row,t('線別代碼','Mã chuyền'),line,'code');field(row,t('線別名稱','Tên chuyền'),line,'name');const actions=node('td',undefined,row);
-    reorder(actions,rows,line,line.code);button(actions,t('刪除線別','Xóa chuyền'),()=>{if(confirmRemoval(t('刪除空線別？核准後才套用。','Xóa chuyền trống? Chỉ áp dụng sau duyệt.')))rows.splice(rows.indexOf(line),1);},canEdit()&&permissions.delete===true&&!line.stages.length&&!base[part].lines.find(row=>row.id===line.id)?.stages.length);
-    const stageRow=node('tr',undefined,body),cell=node('td',undefined,stageRow);cell.colSpan=3;
-    const stages=table(cell,[t('工段代碼','Mã công đoạn'),t('工段名稱','Tên công đoạn'),t('機器','Máy'),t('資產編號','Mã tài sản'),t('人數','Số người'),t('操作','Thao tác')]);
-    for(const stage of line.stages){const r=node('tr',undefined,stages);field(r,t('工段代碼','Mã công đoạn'),stage,'code');field(r,t('工段名稱','Tên công đoạn'),stage,'name');field(r,t('機器','Máy'),stage,'machine');field(r,t('資產編號','Mã tài sản'),stage,'assetNumber');const people=field(r,t('人數','Số người'),stage,'operators','number');people.oninput=()=>{if(canEdit()&&owner()){stage.operators=Number(people.value);showDirty();}};
-     const actions=node('td',undefined,r);reorder(actions,line.stages,stage,stage.code);button(actions,t('刪除工段','Xóa công đoạn'),()=>{if(confirmRemoval(t('刪除工段？存取時會重新檢查引用，核准後才套用。','Xóa công đoạn? Kiểm tra lại tham chiếu khi lưu; chỉ áp dụng sau duyệt.')))line.stages.splice(line.stages.indexOf(stage),1);},canEdit()&&permissions.delete===true);}
-    button(cell,t('新增工段','Thêm công đoạn'),()=>{line.stages.push({id:crypto.randomUUID(),code:'',name:'',machine:'',assetNumber:'',operators:1});},canEdit()&&permissions.create===true);
+  // A result belongs to the signed page revision, line and exact stage identity.
+  // A missing row, hidden detail, rejected request or stale result never certifies absence.
+  function lineStageKey(id,code){return JSON.stringify([id,code]);}
+  function currentUsage(lookup){
+   return lookup===usageLookup&&owner()&&displayCurrent()&&container?.isConnected&&container.dataset.activeTab==='line-admin'&&
+    lookup.line===selectedLine&&lookup.revision===lineRevision&&lookup.view===viewEpoch&&(!history||history.current(lookup.ticket));
+  }
+  async function usageRead(lookup,stage){
+   const params=new URLSearchParams({line:lookup.line,revision:String(lookup.revision)});
+   if(stage){params.set('stageId',stage.id);params.set('code',stage.code);}
+   const res=await fetch('/api/master/stage-usage?'+params,{credentials:'same-origin',cache:'no-store',headers:host.ProcessSync?.platformHeaders?.(),signal:lookup.abort.signal});
+   if(!currentUsage(lookup))throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');
+   if(!res.ok){
+    lookup.rows=undefined;lookup.failed=true;usageDetail=undefined;
+    if(res.status===401||res.status===403)permissions={};
+    throw Error(t('引用狀態未確認，請重新載入後核對。','Chưa xác minh tham chiếu. Hãy tải lại rồi kiểm tra.'));
+   }
+   const result=await res.json();
+   if(!currentUsage(lookup))throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');
+   if(result.revision!==lookup.revision||result.line!==lookup.line)throw Error(t('引用狀態未確認，請重新載入後核對。','Chưa xác minh tham chiếu. Hãy tải lại rồi kiểm tra.'));
+   if(stage&&(result.stageId!==stage.id||result.code!==stage.code||typeof result.inUse!=='boolean'||
+     !Number.isSafeInteger(result.details?.total)||result.details.total<0||!Array.isArray(result.details.references)||
+     typeof result.details.hidden!=='boolean'||typeof result.details.truncated!=='boolean'||
+     result.inUse!==(result.details.total>0)||result.details.references.length>result.details.total||
+     !result.inUse&&(result.details.hidden||result.details.truncated)))throw Error(t('引用結果無法核對。','Không thể xác minh kết quả tham chiếu.'));
+   return result;
+  }
+  function loadLineUsage(paint){
+   if(usageLookup&&history&&!history.current(usageLookup.ticket))resetUsage();
+   if(!usageLookup){
+    usageLookup={line:selectedLine,revision:lineRevision,view:viewEpoch,ticket:history?.stamp(),abort:new AbortController()};
+   }
+   const lookup=usageLookup;
+   lookup.paint=paint;paint(lookup);
+   if(busy||lookup.started||permissions.view!==true||!Number.isSafeInteger(lineRevision)||lineRevision<0)return;
+   lookup.started=true;
+   void usageRead(lookup).then(data=>{
+    if(!Array.isArray(data.stages))throw Error('INVALID_REFERENCE_SUMMARY');
+    const rows=new Map();
+    for(const stage of data.stages){
+     const key=lineStageKey(stage?.stageId,stage?.code);
+     if(typeof stage?.stageId!=='string'||typeof stage.code!=='string'||typeof stage.inUse!=='boolean'||rows.has(key))throw Error('INVALID_REFERENCE_SUMMARY');
+     rows.set(key,stage.inUse);
+    }
+    if(currentUsage(lookup))lookup.rows=rows;
+   }).catch(()=>{if(currentUsage(lookup))lookup.failed=true;}).finally(()=>{
+    if(currentUsage(lookup))lookup.paint(lookup);else lookup.started=false;
+   });
+  }
+  function setStageActive(stage,enabled,previous){
+   if(enabled&&previous&&!Object.hasOwn(previous,'active'))delete stage.active;
+   else stage.active=enabled;
+  }
+  function addLineStage(line,approved){
+   const dialog=node('dialog');choiceDialog=dialog;dialog.className='vd-dialog';dialog.dataset.linesAdd='';
+   const form=node('form',undefined,dialog);node('h3',t('新增工段','Thêm công đoạn')+' · '+line.code,form);
+   const makeInput=(label,key)=>{const field=node('label',label,form),input=node('input',undefined,field);input.required=true;input.dataset.linesAddField=key;return input;};
+   const code=makeInput(t('工段代碼','Mã công đoạn'),'code'),name=makeInput(t('工段名稱','Tên công đoạn'),'name');
+   const note=node('p','',form);note.setAttribute('role','status');
+   const actions=node('div',undefined,form);actions.className='actions';
+   const add=node('button',t('新增','Thêm'),actions);add.type='submit';add.className='button signal';add.dataset.linesAction='confirm-add';
+   const cancel=node('button',t('取消','Hủy'),actions);cancel.type='button';cancel.className='button ghost';
+   const norm=value=>String(value??'').trim().toUpperCase();
+   const match=()=>{
+    const value=norm(code.value),rows=[];
+    for(const part of ['AB','C'])for(const candidate of mine[part].lines){
+     for(const stage of candidate.stages)if(value&&norm(stage.code)===value)rows.push({line:candidate,stage});
+    }
+    const removed=approved.filter(stage=>norm(stage.code)===value&&!rows.some(row=>row.stage.id===stage.id));
+    const restore=!removed.length&&rows.length===1&&rows[0].line===line&&rows[0].stage.active===false?rows[0].stage:null;
+    add.disabled=!value||!!removed.length||rows.length>0&&!restore;
+    add.textContent=restore?t('恢復原工段','Khôi phục công đoạn cũ'):t('新增','Thêm');
+    note.textContent=removed.length?t('請先取消原工段的刪除。','Hãy hủy yêu cầu xóa công đoạn cũ trước.'):restore?t('恢復原工段會保留識別與既有引用。','Khôi phục sẽ giữ nguyên định danh và các tham chiếu.'):
+      rows.length?t('此代碼已在使用，請核對所選線別。','Mã đã được dùng. Hãy kiểm tra chuyền đã chọn.'):'';
+    if(restore&&!name.value.trim())name.value=restore.name;
+    return restore;
+   };
+   return new Promise((resolve,reject)=>{
+    const done=()=>{choiceDialog=null;choiceCancel=null;dialog.remove();host.removeEventListener('pagehide',done);resolve();};
+    choiceCancel=done;cancel.onclick=done;dialog.oncancel=event=>{event.preventDefault();done();};host.addEventListener('pagehide',done);
+    code.oninput=match;match();
+    form.onsubmit=event=>{event.preventDefault();
+     try{assertOwner();history?.assertMutable();const old=match(),value=code.value.trim(),label=name.value.trim();
+      if(add.disabled||!label||!old&&!/^[A-Za-z0-9_-]+$/.test(value)){note.textContent=t('請輸入名稱；新代碼可用英文、數字、連字號與底線。','Nhập tên và dùng chữ Latin, số, dấu gạch ngang hoặc gạch dưới cho mã mới.');return;}
+      if(!permissions.edit||!flow()||flow().pendingId||(!old&&!permissions.create))throw Error('FORBIDDEN');
+      const stage=old||{id:crypto.randomUUID(),code:value,machine:'',assetNumber:'',operators:1};
+      if(old)setStageActive(stage,true,base[part].lines.find(row=>row.id===line.id)?.stages.find(s=>s.id===stage.id));else line.stages.push(stage);
+      stage.name=label;focusStage=stage.id;done();
+     }catch(e){choiceDialog=null;choiceCancel=null;dialog.remove();host.removeEventListener('pagehide',done);reject(e);}
+    };
+    document.body.append(dialog);dialog.showModal();code.focus();
+   });
+  }
+  function lines(parent){
+   const label=node('label',t('線別 ','Chuyền sản xuất '),parent),select=node('select',undefined,label);
+   select.dataset.linesSelect='';select.disabled=busy;for(const value of ['A','B','C'])node('option',value,select).value=value;
+   select.value=selectedLine;
+   select.onchange=()=>{if(busy||!owner()||!['A','B','C'].includes(select.value))return;resetUsage();selectedLine=select.value;try{host.sessionStorage?.setItem('processLinesSelected',selectedLine);}catch{}part=selectedLine==='C'?'C':'AB';render();container.querySelector('[data-lines-select]')?.focus();};
+   const line=mine[part].lines.find(row=>row.code===selectedLine);
+   if(!line){node('p',t('目前版本沒有此線別。','Phiên bản hiện tại không có chuyền này.'),parent);return;}
+   const active=control.versions.find(v=>v.id===control.activeVersionId)?.snapshot;
+   const approved=active?.[part]?.lines.find(row=>row.id===line.id)?.stages||[];
+   const prior=base?.[part]?.lines.find(row=>row.id===line.id)?.stages||[];
+   node('h3',t(line.code+' 線','Chuyền '+line.code),parent);
+   const lineName=node('label',t('線別名稱 ','Tên chuyền '),parent),input=node('input',undefined,lineName);
+   input.setAttribute('aria-label',t('線別名稱','Tên chuyền'));change(line,'name',input);
+   const originalStages=['AB','C'].flatMap(key=>(active?.[key]?.lines||[]).flatMap(row=>row.stages));
+   const add=button(parent,t('新增工段','Thêm công đoạn'),()=>addLineStage(line,originalStages),canEdit()&&permissions.create===true);add.dataset.linesAction='add';
+   const detail=usageDetail;
+   if(detail?.line===selectedLine&&detail.revision===lineRevision){
+    const box=node('section',undefined,parent);box.dataset.linesReferences='';box.setAttribute('role','status');
+    if(detail.inUse)box.dataset.stageInUse='';
+    node('h4',detail.code+' · '+(detail.inUse?t('工段仍有引用，無法刪除。','Công đoạn còn được sử dụng nên không thể xóa.'):t('無引用','Không có tham chiếu')),box);
+    showStageReferences(detail.details,box);
+    button(box,t('關閉','Đóng'),()=>{usageDetail=undefined;},!busy);
+   }
+   const stages=table(parent,[t('工段代碼','Mã công đoạn'),t('工段名稱','Tên công đoạn'),t('機器','Máy'),t('資產編號','Mã tài sản'),t('人數','Số người'),t('狀態與操作','Trạng thái và thao tác')]);
+   const bindings=[];
+   function toggleAction(parent,stage,original,saved){
+    const off=stage.active===false;
+    const toggle=button(parent,off?t('恢復使用','Khôi phục sử dụng'):t('停用工段','Ngừng sử dụng'),()=>{
+     if(!host.confirm(off?t('恢復這個工段？核准後才恢復選用，既有引用保留。','Khôi phục công đoạn? Chỉ có thể chọn sau khi duyệt; giữ các tham chiếu.'):
+       t('停用這個工段？核准後會從選項隱藏，既有引用保留。','Ngừng sử dụng công đoạn? Sau khi duyệt sẽ ẩn khỏi lựa chọn và giữ các tham chiếu.')))return;
+     setStageActive(stage,off,saved);focusStage=stage.id;
+    },canEdit());
+    toggle.dataset.linesAction=off?'restore':'disable';
+    if(off||original?.active===false){
+     node('small',off?(original?.active===false?t('已停用','Đã ngừng sử dụng'):t('擬停用，核准後生效','Đề nghị ngừng, có hiệu lực sau khi duyệt')):t('擬恢復，核准後生效','Đề nghị khôi phục, có hiệu lực sau khi duyệt'),parent).dataset.stageStatus='';
+    }
+   }
+   for(const stage of line.stages){
+    const r=node('tr',undefined,stages);r.dataset.linesStageId=stage.id;
+    const code=field(r,t('工段代碼','Mã công đoạn'),stage,'code');code.dataset.linesStageCode='';
+    const name=field(r,t('工段名稱','Tên công đoạn'),stage,'name');name.dataset.linesStageName='';
+    field(r,t('機器','Máy'),stage,'machine');field(r,t('資產編號','Mã tài sản'),stage,'assetNumber');
+    const people=field(r,t('人數','Số người'),stage,'operators','number');people.oninput=()=>{if(canEdit()&&owner()){stage.operators=Number(people.value);showDirty();}};
+    const actions=node('td',undefined,r),original=approved.find(s=>s.id===stage.id),saved=prior.find(s=>s.id===stage.id);
+    const localNew=!original&&!saved;
+    if(localNew){
+     const remove=button(actions,t('移除新工段','Gỡ công đoạn mới'),()=>{if(host.confirm(t('移除尚未存取的新工段？','Gỡ công đoạn mới chưa lưu?')))line.stages.splice(line.stages.indexOf(stage),1);},canEdit()&&permissions.create===true);
+     remove.dataset.linesAction='remove-new';continue;
+    }
+    const target=saved||original;
+    async function inspect(){
+     usageDetail=undefined;const lookup=usageLookup;
+     let result;
+     try{result=await usageRead(lookup,target);}catch(e){if(currentUsage(lookup)){lookup.rows=undefined;lookup.failed=true;}throw e;}
+     assertOwner();history?.assertMutable();lookup.rows??=new Map();lookup.rows.set(lineStageKey(target.id,target.code),result.inUse);usageDetail=result;return result;
+    }
+    const refs=button(actions,t('查詢引用','Kiểm tra tham chiếu'),inspect,!busy&&permissions.view===true);refs.dataset.linesAction='references';
+    toggleAction(actions,stage,original,saved);
+    const del=button(actions,t('刪除工段','Xóa công đoạn'),async()=>{
+     const result=await inspect();if(result.inUse)return;
+     if(confirmRemoval(t('刪除這個未引用工段？核准後才從線別移除，歷史版本保留。','Xóa công đoạn chưa được dùng? Chỉ xóa khỏi chuyền sau khi duyệt; giữ lịch sử.'))){
+      line.stages.splice(line.stages.indexOf(stage),1);usageDetail=undefined;
+     }
+    },false);del.dataset.linesAction='delete';
+    bindings.push({target,refs,del,code});
+   }
+   const removed=approved.filter(stage=>!line.stages.some(s=>s.id===stage.id));
+   for(const old of removed){
+    const item=node('p',old.code+' · '+old.name+' · '+t('擬刪除，核准後生效','Đề nghị xóa, có hiệu lực sau khi duyệt'),parent);item.dataset.linesRemoved=old.id;
+    const undo=button(item,t('取消刪除','Hủy yêu cầu xóa'),()=>{
+     const at=approved.indexOf(old),next=approved.slice(at+1).find(a=>line.stages.some(s=>s.id===a.id));
+     line.stages.splice(next?line.stages.findIndex(s=>s.id===next.id):line.stages.length,0,copy(prior.find(s=>s.id===old.id)||old));focusStage=old.id;
+    },canEdit()&&permissions.delete===true);undo.dataset.linesAction='undo-delete';
+   }
+   loadLineUsage(lookup=>{
+    for(const {target,refs,del,code} of bindings){
+     if(!refs.isConnected)continue;
+     const used=lookup.rows?.get(lineStageKey(target.id,target.code));
+     refs.textContent=used===true?t('查看引用','Xem tham chiếu'):used===false?t('無引用','Không có tham chiếu'):lookup.failed?t('引用未確認','Chưa xác minh tham chiếu'):t('查詢引用','Kiểm tra tham chiếu');
+     refs.disabled=busy||permissions.view!==true;
+     del.disabled=!canEdit()||permissions.delete!==true||used!==false;
+     code.disabled=!canEdit()||used!==false;
+    }
+   });
+   if(!busy&&focusStage){
+    const row=[...stages.querySelectorAll('[data-lines-stage-id]')].find(r=>r.dataset.linesStageId===focusStage);
+    focusStage=undefined;row?.querySelector('[data-lines-stage-name]')?.focus({preventScroll:true});
    }
   }
   function catalogs(parent){
@@ -125,9 +312,9 @@
     const line=node('select',undefined,node('td',undefined,row));line.setAttribute('aria-label',t('線別','Chuyền'));line.disabled=!canEdit();for(const ref of refs){const option=node('option',ref.code,line);option.value=ref.code;}line.value=product.line;line.onchange=()=>{if(canEdit()&&owner()){product.line=line.value;product.stages=[];product.routeMode='exception';render();}};
     const mode=node('select',undefined,node('td',undefined,row));mode.setAttribute('aria-label',t('路線模式','Chế độ lộ trình'));mode.disabled=!canEdit();
     const group=mine.categoryGroups.find(group=>group.line===product.line&&group.name===product.category);
-    const own=node('option',t('獨立路線','Lộ trình riêng'),mode);own.value='exception';if(Array.isArray(group?.defaultStages)){const inherited=node('option',t('依類別預設','Theo nhóm mặc định'),mode);inherited.value='group';}mode.value=product.routeMode||'exception';
+    const own=node('option',t('獨立路線','Lộ trình riêng'),mode);own.value='exception';if(Array.isArray(group?.defaultStages)){const inherited=node('option',t('依類別預設','Theo nhóm mặc định'),mode);inherited.value='group';inherited.disabled=!host.MasterAdminUI.routeAssignable(refs.find(ref=>ref.code===product.line)?.stages||[],group.defaultStages,product.stages);}mode.value=product.routeMode||'exception';
     mode.onchange=()=>{if(!canEdit()||!owner())return;product.routeMode=mode.value;if(mode.value==='group')product.stages=copy(group.defaultStages);render();};
-    const stages=field(row,t('工段代碼','Mã công đoạn'),product,'stages');stages.disabled=!canEdit()||product.routeMode==='group';stages.oninput=()=>{if(canEdit()&&owner()){product.stages=stages.value.split(',').map(value=>value.trim()).filter(Boolean);product.routeMode='exception';showDirty();}};const actions=node('td',undefined,row);button(actions,t('刪除產品','Xóa sản phẩm'),()=>{if(confirmRemoval(t('刪除產品？核准後才套用，既有流程及歷史保留。','Xóa sản phẩm? Chỉ áp dụng sau duyệt; giữ quy trình và lịch sử.')))mine.products.splice(mine.products.indexOf(product),1);},canEdit()&&permissions.delete===true);reorder(actions,mine.products,product,product.code);
+    const stages=field(row,t('工段代碼','Mã công đoạn'),product,'stages');stages.disabled=!canEdit()||product.routeMode==='group';stages.oninput=()=>{if(canEdit()&&owner()){const codes=stages.value.split(',').map(value=>value.trim()).filter(Boolean);const retained=base.products.find(row=>row.id===product.id&&row.line===product.line)?.stages||[];if(!host.MasterAdminUI.routeAssignable(refs.find(ref=>ref.code===product.line)?.stages||[],codes,retained)){stages.setCustomValidity(t('請使用此線已核准且啟用的工段。','Chỉ dùng công đoạn đã duyệt và đang hoạt động của chuyền này.'));return;}stages.setCustomValidity('');product.stages=codes;product.routeMode='exception';showDirty();}};stages.onchange=()=>{if(!stages.validity.valid){stages.reportValidity();stages.value=product.stages.join(', ');stages.setCustomValidity('');}};const actions=node('td',undefined,row);button(actions,t('刪除產品','Xóa sản phẩm'),()=>{if(confirmRemoval(t('刪除產品？核准後才套用，既有流程及歷史保留。','Xóa sản phẩm? Chỉ áp dụng sau duyệt; giữ quy trình và lịch sử.')))mine.products.splice(mine.products.indexOf(product),1);},canEdit()&&permissions.delete===true);reorder(actions,mine.products,product,product.code);
     const routeRow=node('tr',undefined,body),cell=node('td',undefined,routeRow);cell.colSpan=10;routePicker(cell,product.stages,refs.find(row=>row.code===product.line)?.stages||[],route=>{product.stages=route;product.routeMode='exception';},t('產品路線','Tuyến sản phẩm')+' · '+product.code);
 
    }
@@ -162,17 +349,29 @@
     const confirmed=comparison.conflicts.length?await client.read():fresh;assertOwner();if(!same(confirmed.control?.workflow,current))continue;
     if(JSON.stringify(mine)!==original)throw Error('UNAPPLIED_CHANGES_APPLY_REQUIRED');if(!['view','save'].every(key=>confirmed.permissions?.[key]===true)||confirmed.permissions.edit!==true&&!same(input,oldBase))throw Error('FORBIDDEN');
     const batches=comparison.materialize(choice).filter(batch=>batch.patches.length||batch.guards.length);if(batches.length&&confirmed.permissions.edit!==true)throw Error('FORBIDDEN');const command=client.prepare(current.generation,'save',{expectedRevision:current.revision,moduleAction:'save-local-v1',patches:batches.flatMap(batch=>batch.patches),input:{batches}});
-    reportProgress(t('正在存取並核對結果，請稍候…','Đang lưu và xác minh kết quả, vui lòng chờ…'));const result=await client.sendPrepared(command);assertOwner();adopt(result,true);return;
+    reportProgress(t('正在存取並核對結果，請稍候…','Đang lưu và xác minh kết quả, vui lòng chờ…'));const result=await client.sendPrepared(command);assertOwner();adopt(result,true);return result;
    }
    throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
   }
-  async function lifecycle(action){
+  async function submitLines(){
+   if(!dirty())return lifecycle('submit');
+   const reason=host.prompt(t('將先存取 A、B、C 的本頁修改，再送出審核。請輸入送審原因：','Thay đổi trên cả ba chuyền sẽ được lưu rồi gửi duyệt. Nhập lý do:'));
+   if(reason===null)return;assertOwner();if(!reason.trim())throw Error('REASON_REQUIRED');
+   const input=copy(mine),result=await save();
+   if(!result)return; // The user canceled a save conflict.
+   const saved=flow();
+   if(!saved?.saved||!same(saved.working,input)||!same(saved.saved.content,input))throw Error(t('草稿已存取。請核對合併後的內容，再送出審核。','Đã lưu bản nháp. Hãy kiểm tra nội dung đã hợp nhất rồi gửi duyệt.'));
+   try{await lifecycle('submit',{reason,generation:saved.generation,revision:saved.revision,savedId:saved.saved.id});}
+   catch(failure){if(!client.hasUnknown()&&owner())throw Error(t('草稿已存取。','Đã lưu bản nháp. ')+(host.sharedDraftErrorMessage?.(failure)||failure.message));throw failure;}
+  }
+  async function lifecycle(action,afterSave){
    const view=viewEpoch,element=container;
    history?.assertMutable();
    if(dirty())throw Error('UNSAVED_CHANGES_SAVE_REQUIRED');if(client.hasUnknown())throw Error('UNKNOWN_OPERATION_CHECK_REQUIRED');
    const fresh=await read(),current=fresh.control.workflow,pending=current?.pendingId;
    if(!same(base,current?.working)){adopt(fresh,true);throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');}
-   const reason=host.prompt(t('本次操作包含本頁整份已存內容。請輸入原因：','Thao tác áp dụng toàn bộ nội dung đã lưu của trang. Nhập lý do:'));if(reason===null)return;assertOwner();
+   if(afterSave&&(current.generation!==afterSave.generation||current.revision!==afterSave.revision||current.saved?.id!==afterSave.savedId||current.pendingId))throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
+   const reason=afterSave?afterSave.reason:host.prompt(t('本次操作包含本頁整份已存內容。請輸入原因：','Thao tác áp dụng toàn bộ nội dung đã lưu của trang. Nhập lý do:'));if(reason===null)return;assertOwner();
    if(dirty())throw Error('UNSAVED_CHANGES_SAVE_REQUIRED');
    if(page==='LINES'){
     const revision=fresh.revision;
@@ -193,7 +392,11 @@
    }
    const self=action==='approve'&&current.cases.find(review=>review.id===pending)?.actor.id===actor.id;
    if(self&&!host.confirm(t('這是您送審的案件，確認自行審核？','Đây là hồ sơ bạn gửi. Xác nhận tự duyệt?')))return;
-   const result=await client.command(current.generation,action,{reason,expectedRevision:current.revision,...(action==='submit'?host.captureSharedDraftSubmission(current):{caseId:pending}),...(self?{selfReviewConfirmed:true}:{})});adopt(result,true);if(action==='approve'){await host.MasterDataWorkflow?.loadScope?.(page==='LINES'?'LINES':page+'.catalog');assertOwner();host.MasterDataWorkflow?.applyActive?.();}
+   const result=await client.command(current.generation,action,{reason,expectedRevision:current.revision,...(action==='submit'?host.captureSharedDraftSubmission(current):{caseId:pending}),...(self?{selfReviewConfirmed:true}:{})});adopt(result,true);if(action==='approve'){
+    const model=host.MasterDataWorkflow,loaded=await model?.loadScope?.(page==='LINES'?'LINES':page+'.catalog');assertOwner();
+    if(page==='LINES')await model?.shared?.refreshRestoredLines?.(current.active.content,flow()?.active.content,loaded?.revision??result.revision);
+    assertOwner();model?.applyActive?.();
+   }
   }
   function render(){
    if(!container||!container.isConnected||!owner()||container.dataset.activeTab!==(page==='LINES'?'line-admin':page))return;if(history?.historical())return;container.replaceChildren();container.dataset.masterPage=page;container.setAttribute('aria-busy',String(busy));
@@ -211,12 +414,18 @@
    button(toolbar,t('重新載入','Tải lại'),async()=>{if(dirty()&&!host.confirm(t('放棄本頁未存輸入並重載已保存草稿？','Bỏ đầu vào chưa lưu và tải lại bản nháp đã lưu?')))return;await read(true);},!busy&&!client.hasUnknown());
    button(toolbar,t('開啟草稿','Mở bản nháp'),async()=>{adopt(await client.begin(),true);},!busy&&!dirty()&&!control?.versions.some(version=>['draft','pending','pending-test'].includes(version.status))&&permissions.edit===true&&!client.hasUnknown());
    button(toolbar,t('存取草稿','Lưu bản nháp'),save,!busy&&!!flow()&&!flow().pendingId&&permissions.save===true&&!client.hasUnknown());
-   button(toolbar,t('送審','Gửi duyệt'),()=>lifecycle('submit'),!busy&&!!flow()?.saved&&!flow().pendingId&&permissions.submit===true&&!dirty()&&!client.hasUnknown()).dataset.pageSubmit='';
+   button(toolbar,page==='LINES'?t('送出審核','Gửi duyệt'):t('送審','Gửi duyệt'),()=>page==='LINES'?submitLines():lifecycle('submit'),canSubmit()).dataset.pageSubmit='';
    for(const [action,label]of [['withdraw',t('撤回','Rút lại')],['approve',t('核准','Duyệt')],['return',t('退回','Trả lại')]])button(toolbar,label,()=>lifecycle(action),!busy&&!!flow()?.pendingId&&permissions[action]===true&&!client.hasUnknown());
    if(client.hasUnknown())button(toolbar,t('查詢原操作結果','Tra cứu kết quả thao tác'),async()=>{const result=await client.resolveUnknown();assertOwner();if(result?.control)adopt(result,true);else await read(true);},!busy);
    if(page==='LINES')host.mountMasterRequestProgress?.(container,client,document.documentElement.lang==='vi'?'vi':'zh',{outside:true});
    if(!control){if(error)button(panel,t('重試讀取','Thử tải lại'),()=>read(true),!busy);else node('p',t('載入中…','Đang tải…'),panel);return;}
-   if(flow()?.pendingId)node('p',t('本頁整份草稿待審，無法修改。','Toàn bộ bản nháp của trang đang chờ duyệt, không thể sửa.'),panel);
+   if(flow()?.pendingId){
+    node('p',t('本頁整份草稿待審，無法修改。','Toàn bộ bản nháp của trang đang chờ duyệt, không thể sửa.'),panel);
+    if(page==='LINES'&&host.MasterReview?.open&&host.MasterReview.readableScopes?.().includes('LINES')){
+     const pending=flow().pendingId,open=node('button',t('查看送審案件','Xem hồ sơ chờ duyệt'),panel);open.type='button';open.className='button ghost';
+     open.onclick=()=>{if(owner()&&flow()?.pendingId===pending)host.MasterReview.open('LINES',pending);};
+    }
+   }
    transferToolbar(panel);button(toolbar,t('取消本機修改','Hủy thay đổi cục bộ'),()=>{if(host.confirm(t('放棄本頁尚未存取的修改？','Bỏ thay đổi chưa lưu của trang?'))){discardLocal();pendingImportFile=undefined;importApplied=false;}},canEdit()&&dirty()).dataset.pageDiscard='';if(page==='LINES')lines(panel);else catalogs(panel);history?.mount(container);history?.guardDOM(container);
   }
   const discardLocal=()=>{if(base!==undefined)mine=copy(base);pendingImportFile=undefined;importApplied=false;};
@@ -225,7 +434,7 @@
    local:dirty,localSave:()=>true,canSave:()=>permissions.save===true,canDiscard:()=>permissions.edit===true,save,discard:discardLocal,discardUnknown:discardLocal,
    dialogs:()=>choiceDialog?[choiceDialog]:[],closeClean:()=>{if(choiceDialog&&!busy){choiceDialog.remove();choiceDialog=null;}}});
   if(departure){departure.autoAbandon=true;departure.allowUnload=()=>!busy;}
-  return {owner,departure,relabel(){if(!busy&&!choiceDialog)render();},busy:()=>busy,deactivate(){viewEpoch++;if(page==='LINES')client.stopMasterWait();choiceCancel?.();history?.retire();container=null;control=undefined;base=undefined;mine=undefined;generation=undefined;pendingImportFile=undefined;importApplied=false;},mount(element,fallback){container=element;approvedFallback=fallback;readOnlyReason=undefined;render();if(!control||!dirty()&&!busy)void act(()=>read(true));},dirty,save:()=>act(save),reset(){viewEpoch++;if(page==='LINES')client.stopMasterWait();choiceCancel?.();history?.retire();container=null;},inspect:()=>({base:base===undefined?undefined:copy(base),mine:mine===undefined?undefined:copy(mine),generation,pendingImportFile,importApplied,error,permissions})};
+  return {owner,departure,relabel(){if(!busy&&!choiceDialog)render();},busy:()=>busy,deactivate(){viewEpoch++;if(page==='LINES'){resetUsage();client.stopMasterWait();}choiceCancel?.();history?.retire();container=null;control=undefined;base=undefined;mine=undefined;generation=undefined;pendingImportFile=undefined;importApplied=false;},mount(element,fallback){container=element;approvedFallback=fallback;readOnlyReason=undefined;render();if(!control||!dirty()&&!busy)void act(()=>read(true));},dirty,save:()=>act(save),reset(){viewEpoch++;if(page==='LINES'){resetUsage();client.stopMasterWait();}choiceCancel?.();history?.retire();container=null;},inspect:()=>({base:base===undefined?undefined:copy(base),mine:mine===undefined?undefined:copy(mine),generation,pendingImportFile,importApplied,error,permissions})};
  }
  host.addEventListener('process-language-change',()=>instances.get(activePage)?.relabel());
  host.ProcessMasterPages={departure:()=>instances.get(activePage)?.departure,leave(){if(activePage)instances.get(activePage)?.deactivate();activePage=null;},mount(container,{page,approvedFallback}){if(activePage&&activePage!==page)instances.get(activePage)?.deactivate();activePage=page;if(!['AB','C','LINES'].includes(page))throw Error('SCOPE_INVALID');let instance=instances.get(page);if(!instance?.owner()){instance=editor(page);instances.set(page,instance);}instance.mount(container,approvedFallback);return instance;},reset(){for(const instance of instances.values())instance.reset();instances.clear();activePage=null;},busy:()=>[...instances.values()].some(instance=>instance.busy())};

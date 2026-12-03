@@ -11,11 +11,12 @@ export async function visibleStageReferences(request:Request,impact:ReturnType<t
   if(await identity(request,state) && (scope!=='LINES'||await can(request,state,'lines.view'))){
    const allowed=new Map<string,boolean>();
    for(const row of impact?.references||[]){
-    const rawModule=row.module==='current'?scope.toLowerCase():row.module,referenceModule=rawModule==='ab.catalog'?'ab':rawModule==='c.catalog'?'c':rawModule;
+    const rawModule=row.module==='current'?scope.toLowerCase():row.module,referenceModule=rawModule==='ab.catalog'?'ab':rawModule==='c.catalog'?'c':rawModule==='process'&&['process-stage','process-template'].includes(row.kind)?'templates':rawModule;
     // The combined LINES projection cannot attribute the legacy previous-working row to an authorized catalog.
-    if((scope==='LINES'&&referenceModule==='lines')||!['ab','c','lines','editor'].includes(referenceModule))continue;
+    if((scope==='LINES'&&referenceModule==='lines')||!['ab','c','lines','editor','templates'].includes(referenceModule))continue;
     if(!allowed.has(referenceModule))allowed.set(referenceModule,await can(request,state,referenceModule+'.view'));
     if(!allowed.get(referenceModule))continue;
+    if(referenceModule==='templates'){references.push(row);continue;}
     const recordId=row.recordId||row.id;
     // Only approved AB/C slots name the same source in the combined validator and the exact record reader.
     const target=scope==='LINES'?catalogStageTarget({...row,recordId}):undefined;

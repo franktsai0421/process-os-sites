@@ -984,8 +984,23 @@
     const fallback=scope=>runtime?{products:runtime.routing.lines.filter(line=>scope==='C'?line.code==='C':['A','B'].includes(line.code)).flatMap(line=>Object.values(runtime.routing.productRoutes).filter(row=>row.line===line.code)),lines:runtime.routing.lines.filter(line=>scope==='C'?line.code==='C':['A','B'].includes(line.code)),categoryGroups:(runtime.categoryGroups||[]).filter(group=>scope==='C'?group.line==='C':['A','B'].includes(group.line))}:empty;
     // Independent page reads may contain topology or catalog only. Complete
     // missing fields from the admitted approved runtime, never a draft/seed.
-    const ab = {...fallback('AB'),...control.active.AB},
-      c = {...fallback('C'),...control.active.C},
+    // Individual master reads cache the owner's native snapshot. Downstream choices use
+    // the signed, approved runtime catalog, including its stage-activation filter.
+    const independent=control.pageDraftLayout==='page-v1'||control.linesDraftLayout==='lines-v1';
+    function effective(scope){
+      const source=fallback(scope);
+      if(!projected||!runtime||!independent)return {...source,...control.active[scope]};
+      const topology=shared.approvedOwner('LINES')?.[scope]?.lines;
+      const native=shared.approvedOwner(control.linesDraftLayout==='lines-v1'?scope:scope+'.catalog');
+      if(!topology&&!native)return source;
+      const lines=(topology||source.lines).map(line=>({...line,stages:line.stages.filter(stage=>stage.active!==false)}));
+      const allowed=new Map(lines.map(line=>[line.code,new Set(line.stages.map(stage=>stage.code))]));
+      const route=(line,codes)=>codes.filter(code=>allowed.get(line)?.has(code));
+      return {lines,products:(native?.products||source.products).map(product=>({...product,stages:route(product.line,product.stages)})),
+        categoryGroups:(native?.categoryGroups||source.categoryGroups).map(group=>Array.isArray(group.defaultStages)?{...group,defaultStages:route(group.line,group.defaultStages)}:group)};
+    }
+    const ab = effective('AB'),
+      c = effective('C'),
       all = [...clone(ab.products), ...clone(c.products)],
       groupMap = new Map();
     [
