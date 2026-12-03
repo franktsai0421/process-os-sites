@@ -5,6 +5,7 @@ async function fixture(page='AB'){
  const f=await runtime(true),{canvasDOM}=await import('./login-reentry-dom.mjs'),dom=canvasDOM(),posts=[],exports=[],storage=new Map();
  dom.Node.prototype.before=function(node){const parent=this.parentElement;if(!parent)return;node.remove();node.parentElement=parent;parent.children.splice(parent.children.indexOf(this),0,node);};
  const state=await f.core.readState(),master=JSON.parse(state.values.masterDataControl),catalog={products:[{id:'p1',code:'P1',name:'First',line:'A',category:'Group',stages:['A-1'],routeMode:'group',specification:'old',unit:'PCS'},{id:'p2',code:'P2',name:'Second',line:'A',category:'Group',stages:['A-2'],routeMode:'exception'}],categoryGroups:[{id:'g1',line:'A',name:'Group',defaultStages:['A-1']},{id:'g2',line:'A',name:'Empty'}]};
+ Object.assign(master.active.LINES.AB.lines[0].stages[0],{machine:'Fixture press',assetNumber:'Fixture asset',operators:4});
  master.active.LINES.AB.lines[0].stages.push({id:'stage-A2',code:'A-2',name:'Stage A2'});master.active['AB.catalog']=catalog;master.active.AB={...copy(catalog),lines:copy(master.active.LINES.AB.lines)};for(const version of master.versions)if(['LINES','AB.catalog'].includes(version.scope))version.snapshot=copy(master.active[version.scope]);await f.install({...state.values,masterDataControl:JSON.stringify(master)},state.revision+1);
  const c={...dom,console,crypto:webcrypto,File,ArrayBuffer,Uint8Array,DataView,URL,URLSearchParams,Response,Request,Headers,AbortController,AbortSignal,structuredClone,Map,Set,Error,Promise,JSON,Date,Number,Math,setTimeout,clearTimeout,location:{origin:f.base,href:f.base+'/process/',pathname:'/process/'},CSS:{escape:String},bindDataInner(){},confirm:()=>true,prompt:()=> 'Synthetic operation',sessionStorage:{get length(){return storage.size;},key:i=>[...storage.keys()][i]??null,getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},ProcessSync:{identity:{id:'writer'},identityGeneration:()=>1,captureDelivery:()=>1,isCurrentDelivery:()=>true}};
  c.window=c;dom.events(c);c.document.visibilityState='visible';c.document.documentElement.lang='zh-TW';c.CustomEvent=class{constructor(type,options={}){this.type=type;this.detail=options.detail;}};
@@ -32,7 +33,19 @@ if(require.main===module)(async()=>{
  }finally{x.f.close();}
  x=await fixture('LINES');try{
  await check('one owner workbook edits both AB/C partitions and explicit Save preserves both',async()=>{const local=x.api.inspect().mine;local.AB.lines[0].name='Imported AB';local.C.lines[0].name='Imported C';const count=x.posts.length;await x.importFile(x.file(local));assert.equal(x.posts.length,count);await x.click('存取草稿');const root=await x.f.readRoot();assert.equal(root.workflowScopes.LINES.saved.content.AB.lines[0].name,'Imported AB');assert.equal(root.workflowScopes.LINES.saved.content.C.lines[0].name,'Imported C');assert.equal(x.posts.length,count+1);});
- await check('editing the line keeps existing stage identities and ordering',async()=>{const old=x.api.inspect().mine.AB.lines[0].stages.map(row=>row.id);x.fill('線別名稱','Updated A');await x.click('存取草稿');assert.deepEqual((await x.f.readRoot()).workflowScopes.LINES.saved.content.AB.lines[0].stages.map(row=>row.id),old);});
+ await check('editing a stage and exchanging its workbook preserve hidden fields, identities and ordering',async()=>{
+  const before=x.api.inspect().mine.AB.lines[0];
+  x.fill('工段名稱','Updated A');
+  await x.click('匯出本頁 Excel');
+  const book=x.exports.at(-1).book;
+  const bytes=x.c.XLSX.write(book,{type:'array',bookType:'xlsx'});
+  await x.importFile(new File([bytes],'synthetic-lines.xlsx'));
+  await x.click('存取草稿');
+  const saved=(await x.f.readRoot()).workflowScopes.LINES.saved.content.AB.lines[0];
+  const expected=copy(before);expected.stages[0].name='Updated A';
+  assert.deepEqual(saved,expected);
+  assert.deepEqual([saved.name,saved.stages[0].machine,saved.stages[0].assetNumber,saved.stages[0].operators],['Imported AB','Fixture press','Fixture asset',4]);
+ });
  await check('late file completion after page departure cannot change either owner',async()=>{const before=x.api.inspect().mine,file=x.file(before),read=file.arrayBuffer.bind(file),count=x.posts.length;file.arrayBuffer=async()=>{const bytes=await read();x.root.dataset.activeTab='C';return bytes;};await x.importFile(file);assert.deepEqual(x.api.inspect().mine,before);assert.equal(x.posts.length,count);});
  }finally{x.f.close();}
  console.log(JSON.stringify({status:'PASS',checks,scope:'actual UI/client/owned XLSX and SQLite/Map R2 route handlers; no native browser, layout, true data or activation'},null,2));
