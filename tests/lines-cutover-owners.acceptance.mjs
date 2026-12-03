@@ -13,8 +13,8 @@ export function nativeUI({fixture,password,width,lang,browser,localTestOrigin=fa
   assert.equal(fixture.url.hostname,'127.0.0.1');
   const origin=localTestOrigin?startupCase.origin:fixture.url.origin, errors=[], external=[], writes=[], reads=[], deletionPrompts=[];
   const text=key=>names[key][lang==='vi'?1:0];
-  const button=(p,key)=>p.locator('#data-content').getByRole('button',{name:text(key),exact:true});
-  const idle=(p,scope='LINES')=>p.locator('[data-master-page="'+scope+'"][aria-busy="false"] [data-page-dirty]').waitFor();
+  const button=(p,key)=>p.locator('#data-content').getByRole('button',{name:key==='begin'?(lang==='vi'?/^(Mở bản nháp|Bắt đầu chỉnh sửa)$/:/^(開啟草稿|開始修改草稿)$/):text(key),exact:true});
+  const idle=(p,scope='LINES')=>p.locator('[data-master-page="'+scope+'"][aria-busy="false"] [data-page-dirty]').waitFor({state:'attached'});
   async function login(id,tab){
     const c=await browser.newContext({viewport:{width,height:844},isMobile:width===390,hasTouch:width===390,serviceWorkers:'block'});
     await c.addInitScript(({lang,origin})=>{if(location.origin===origin)localStorage.setItem('processUILanguage',lang);},{lang,origin});

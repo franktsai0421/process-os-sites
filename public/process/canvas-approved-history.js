@@ -27,7 +27,7 @@
     const restoreWorking=()=>{for(const [node,wasHidden]of hidden)node.hidden=wasHidden;hidden=[];display.hidden=true;display.replaceChildren();if(title)title.textContent=currentTitle;};
     function paint(){
       choice.replaceChildren();const option=(value,label)=>{const node=create('option','',label);node.value=value;choice.append(node);};
-      option('',text('當前草稿','Bản nháp hiện tại'));
+      option('',options.currentLabel?.()||text('當前草稿','Bản nháp hiện tại'));
       for(const row of cache.rows.values())option(row.id,`${options.versionLabel?.(row)||'V'+row.number} · ${text('已核准 · 唯讀','Đã duyệt · chỉ đọc')} · ${date(row.approvalEvidence.approvedAt)}`);
       if(cache.cursor)option('__more',text('載入更多已核准版本…','Xem thêm phiên bản đã duyệt…'));
       if(blocking&&!selected)option(loading?'__loading':'__blocked',text(loading?'正在載入版本…':'請重新選擇當前草稿',loading?'Đang tải phiên bản…':'Chọn lại bản nháp hiện tại'));

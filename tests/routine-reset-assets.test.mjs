@@ -23,8 +23,18 @@ const stageReviewPredecessors = {
   'master-page-transfer.js':'20261110-account-pages1', 'ipqc-ab.js':'20261201-ab-save-frequency',
   'ipqc-c.js':'20261126-full-item-code1',
 };
+const beforeLinesLayout = [
+  ['master-admin-ui.css','20261030-pr51-integrated1'],
+  ['canvas-approved-history.js','20261110-account-pages1'],
+  ['master-page-approved-history.js','20261203-lines-stage-review1'],
+  ['master-page-editor.js','20261203-lines-stage-review1'],
+].reduce((html,[asset,version])=>{
+  const current=asset+'?v=20261203-lines-layout1';
+  assert.equal(html.split(current).length,2,asset);
+  return html.replace(current,asset+'?v='+version);
+},shell);
 const beforeStageReview = Object.entries(stageReviewPredecessors).reduce((value,[name,version]) =>
-  value.replace(name+'?v=20261203-lines-stage-review1',name+'?v='+version),shell);
+  value.replace(name+'?v=20261203-lines-stage-review1',name+'?v='+version),beforeLinesLayout);
 const priorShell=beforeStageReview.replace('master-page-editor.js?v=20261203-lines-first-use1','master-page-editor.js?v=20261114-lines-flow-review1')
   .replace('master-review.js?v=20261203-lines-only1','master-review.js?v=20261110-account-pages1')
   .replace('master-data.js?v=20261203-lines-first-use1','master-data.js?v=20261114-lines-flow-review1')
