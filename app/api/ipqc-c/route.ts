@@ -1,3 +1,4 @@
+import {ipqcCMasterSource} from '@/lib/ipqc-c-catalog';
 import {calibrationEquipmentDependency,firstEquipmentRowsById} from '@/lib/equipment-catalog.mjs';
 import {chooseItemCode,prepareItemCodes,validateItemCodes} from '../../../lib/quality-item-code';
 import {DraftConflict} from '../../../lib/shared-draft';
@@ -10,6 +11,7 @@ import { activeIpqc, checkedIpqcRule, checkedIpqcSnapshot, copyIpqc, nextItemCod
   openIpqc, parseIpqcControl, submitIpqcErrors,submitIpqcIssues, type IpqcError,
   type IpqcItem, type IpqcSnapshot } from '@/lib/ipqc-c';
 import { hierarchy, equipmentGroupLabel, type EquipmentVersion } from '@/lib/routine-equipment';
+import {compactWorkflowPayload} from '@/lib/workflow-wire';
 import { publicIpqcWorkflow } from '@/lib/ipqc-c-workflow';
 import {recordJSONResponse} from '@/lib/state-records-response';
 
@@ -20,10 +22,6 @@ const reply = (body: unknown, status = 200) => Response.json(body, { status, hea
 const record = (actor: { id: string; name: string }, action: string, comment = '') =>
   ({ action, actorId: actor.id, actorName: actor.name, at: new Date().toISOString(), ...(comment ? { comment } : {}) });
 const localHost = (request: Request) => ['localhost', '127.0.0.1'].includes(new URL(request.url).hostname);
-type MasterProduct = { code: string; name?: string; category?: string; stages?: string[] };
-type MasterStage = { code: string; name?: string };
-type MasterLine = { stages?: MasterStage[] };
-type MasterC = { products?: MasterProduct[]; lines?: MasterLine[] };
 type EquipmentControl = { activeVersionId?: string; versions?: EquipmentVersion[] };
 function checkEquipment(snapshot: IpqcSnapshot, previous: IpqcSnapshot, values: Record<string, string>) {
   const catalog = calibrationEquipmentDependency(parse(values.routineEquipmentControl, null)) as EquipmentControl | null;
@@ -44,10 +42,8 @@ function checkEquipment(snapshot: IpqcSnapshot, previous: IpqcSnapshot, values: 
       spec: typeof selected.spec === 'string' ? selected.spec : '', ...(selected.photoId ? { photoId: selected.photoId } : {}) };
   }
 }
-const master = (values: Record<string, string>) =>
-  (parse(values.masterDataControl, null) as { active?: { C?: MasterC } } | null)?.active?.C;
 const catalog = (values: Record<string, string>) => {
-  const c = master(values);
+  const c = ipqcCMasterSource(values.masterDataControl);
   return {
     products: (c?.products || []).map(p => ({ code: String(p.code), name: String(p.name || ''),
       category: String(p.category || ''), stages: Array.isArray(p.stages) ? p.stages : [] })),
@@ -87,6 +83,8 @@ export async function GET(request: Request) {
       equipmentCategories:tree.categories, equipmentSubcategories:tree.subcategories,
       ...(localHost(request) && actor.role === 'admin' ? { historicalCodes: historicCodes(state.values) } : {}) };
     if(!await phase.current())return reply({error:'沒有查看 IPQC-C 的權限'},403);
+    if(caseMetadata && request.headers.get('X-IPQC-C-Entry-Wire')==='1')
+      return reply(compactWorkflowPayload(body,true));
     return state.recordStorage&&!caseMetadata?recordJSONResponse(body,env.STATE_ARCHIVE,headers):reply(body);
   } catch (error) {
     console.error('[ipqc-c] load failed', error);

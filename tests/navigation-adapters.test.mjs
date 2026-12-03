@@ -123,7 +123,7 @@ void test('actual account malformed successful ACK stays guarded and describes n
 void test('changed persistent-navigation executable references have coherent new cache versions',()=>{
  const expected={
   'page-draft-merge.js':'20261114-lines-flow-review1',
-  'master-page-editor.js':'20261202-existing-lines',
+  'master-page-editor.js':'20261203-lines-stage-review1',
   'master-reference-viewer.js':'20261030-pr5152-integrated1',
   'editor-line-selection.js':'20261110-process-integration2',
   'app.js':'20261125-machine-reference2',

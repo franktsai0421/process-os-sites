@@ -193,7 +193,7 @@ export async function decodeRecordValues(bucket:Bucket,envelope:Envelope,options
  return decodeRecordValuesCore(bucket,envelope,options);
 }
 // Only the dedicated FQC mutation reader may supply a body hydration boundary.
-async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:RecordRead={},bodyKeys?:ReadonlySet<string>,validateHydrated?:(raw:string)=>void){
+async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:RecordRead={},bodyKeys?:ReadonlySet<string>,validateHydrated?:(raw:string)=>void,linesOwnerWrite=false){
  if(envelope.__processRecords?.version!==1||!envelope.__processRecords.values||Array.isArray(envelope.__processRecords.values))throw Error('Invalid record manifest');
  const values:Record<string,string>={},known=new Set<string>(),cache=new Map<string,unknown>(),models=new Map<string,unknown>(),allocations=new Map<string,AllocationIndex>();
  const allocationRef=options.allocationKey?envelope.__processRecords.allocations?.[options.allocationKey]:null;
@@ -203,6 +203,25 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
  // never skip their validation merely to report lower memory consumption.
  const fullVersionReaders=new Set(['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl','routineEquipmentControl']);
  let deferVersions=true;
+ // Bound to object identities in this request's verified compact master root. A
+ // hash shared with the active workflow still hydrates wherever it is required.
+ const archivedBodies=linesOwnerWrite?new WeakSet<object>():undefined;
+ function retainOtherOwnerHistory(master:unknown){
+  if(!archivedBodies||!object(master)||master.pageDraftLayout!=='page-v1'||!object(master.workflowScopes))return;
+  const originalOwners=['AB','C','PROCESS'];
+  const retain=(body:unknown)=>{if(reference(body))archivedBodies.add(body);};
+  for(const owner of originalOwners){
+   const flow=master.workflowScopes[owner];
+   if(!object(flow)||flow.scope!=='master:'+owner)continue;
+   if(Array.isArray(flow.saves))for(const save of flow.saves)if(object(save))retain(save.content);
+   if(Array.isArray(flow.cases))for(const item of flow.cases){
+    if(object(item)&&['approved','withdrawn','returned'].includes(String(item.status))){retain(item.content);retain(item.before);}
+   }
+  }
+  if(Array.isArray(master.versions))for(const version of master.versions){
+   if(object(version)&&originalOwners.includes(String(version.scope))&&version.status==='superseded')retain(version.snapshot);
+  }
+ }
  async function body(ref:Ref){
   known.add(ref.sha256);
   if(!cache.has(ref.sha256)){
@@ -214,13 +233,13 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
   return cache.get(ref.sha256);
  }
  async function visit(v:unknown,parent='',activeIds:string[]=[],inheritedDeferred=false):Promise<unknown>{
-  if(reference(v)){if(inheritedDeferred){known.add(v.__immutableBody.sha256);return v;}return body(v.__immutableBody);}
+  if(reference(v)){if(inheritedDeferred||archivedBodies?.has(v)){known.add(v.__immutableBody.sha256);return v;}return body(v.__immutableBody);}
   if(Array.isArray(v)){const next=[];for(const item of v){if(!object(item)){next.push(item);continue;}
      const row={...item},deferred=inheritedDeferred||options.deferHistory&&(
       parent==='versions'&&deferVersions&&!['draft','pending','pending-test'].includes(typeof row.status==='string'?row.status:'')&&!activeIds.includes(typeof row.id==='string'?row.id:'')&&row.id!==options.versionId||
       parent==='cases'&&row.status!=='pending'&&row.id!==options.caseId||
       parent==='saves'&&row.id!==options.saveId);
-    for(const key of Object.keys(row))if(reference(row[key])){known.add(row[key].__immutableBody.sha256);if(!deferred)row[key]=await body(row[key].__immutableBody);}else row[key]=await visit(row[key],key,activeIds,!!deferred);
+    for(const key of Object.keys(row))if(reference(row[key])){known.add(row[key].__immutableBody.sha256);if(!deferred&&!archivedBodies?.has(row[key]))row[key]=await body(row[key].__immutableBody);}else row[key]=await visit(row[key],key,activeIds,!!deferred);
     next.push(row);
    }return next;}
   if(object(v)){const next:Record<string,unknown>={},active=object(v.active)?v.active:{},ids=typeof v.activeVersionId==='string'?[v.activeVersionId]:Array.isArray(v.versions)&&v.active?v.versions.filter(object).filter(row=>{const source=typeof row.scope==='string'?active[row.scope]:null;return reference(row.snapshot)&&reference(source)&&row.snapshot.__immutableBody.sha256===source.__immutableBody.sha256;}).map(row=>typeof row.id==='string'?row.id:''):activeIds;
@@ -280,7 +299,9 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
   if(bodyKeys&&!bodyKeys.has(key)){if(original.includes('"__immutableBody"'))JSON.parse(original);continue;}
   known.add(ref.sha256);const raw=options.projectValue?await options.projectValue(key,original):original;
   if(raw===undefined)continue;
-  if((key===options.modelKey||options.readOnlyModelKeys?.includes(key))&&!options.effectiveOnly&&!options.projectValue){models.set(key,await visit(JSON.parse(raw),'',[],options.metadataOnlyModel===true&&key===options.modelKey));values[key]=raw;}
+  if((key===options.modelKey||options.readOnlyModelKeys?.includes(key))&&!options.effectiveOnly&&!options.projectValue){const parsed=JSON.parse(raw);
+   if(linesOwnerWrite&&key==='masterDataControl')retainOtherOwnerHistory(parsed);
+   models.set(key,await visit(parsed,'',[],options.metadataOnlyModel===true&&key===options.modelKey));values[key]=raw;}
   else values[key]=options.effectiveOnly?JSON.stringify(await visit(effectiveDeliveryValue(JSON.parse(raw),key))):raw.includes('"__immutableBody"')?JSON.stringify(await visit(JSON.parse(raw))):raw;
   // Private FQC authority validation must run before an inline maintenance
   // overlay can replace the hydrated aggregate. Other readers are unchanged.
@@ -496,6 +517,41 @@ export async function prepareCatalogReview(bucket:Bucket,row:{revision:number;va
    consumed=true;
    const encoded:Envelope=JSON.parse(await encodeRecordValuesCore(bucket,{[key]:selected.values[key]},selected.recordStorage,new Map([[key,model]])));
    return JSON.stringify({...original,__processRecords:{...manifest,values:{...manifest.values,[key]:encoded.__processRecords.values[key]}}});
+ }};
+}
+
+// An independent LINES command writes only the master root. All own versions,
+// saves and cases remain fully hydrated for equality, ID and receipt checks.
+// Protected catalog and PROCESS working, saved and pending bodies stay live.
+export async function prepareLinesOwnerWrite(bucket:Bucket,row:{revision:number;values:string},needsEditor:(model:unknown)=>boolean){
+ const original=await canonicalOverlayEnvelope(row.values);
+ if(!original)return null;
+ const manifest=original.__processRecords,key='masterDataControl';
+ // The current writer has no master allocation index. Let the compatibility
+ // reader fully verify any older or extended index before admitting a write.
+ if(!manifest.values[key]||manifest.allocations?.[key])return null;
+ const selected=await decodeRecordValuesCore(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],modelKey:key},undefined,undefined,true);
+ const model=selected.recordStorage.models.get(key);
+ if(!object(model)||model.pageDraftLayout!=='page-v1')return null;
+ let values=selected.values;
+ if(needsEditor(model)){
+  // An adopted editor owns its active/open operation references. The earlier
+  // store instead uses the approval ledger and dynamically named workspaces.
+  const hasOwner=!!manifest.values.processAuthoringControl;
+  const source=await decodeRecordValues(bucket,original,hasOwner
+   ?{keys:['processAuthoringControl'],deferHistory:true,deferDependencyHistory:true}
+   :{keys:['approvalVersions'],includeProcessEditors:true});
+  // The reference collector falls back on a falsy stored owner value. An
+  // empty non-JSON owner must never suppress the original ledger/workspaces.
+  if(hasOwner&&!source.values.processAuthoringControl)return null;
+  values={...values,...source.values};
+ }
+ let consumed=false;
+ return {state:{revision:row.revision,...selected,values},async encode(next:unknown){
+  if(consumed||next!==model)throw Error('Invalid LINES writer');
+  consumed=true;
+  const encoded:Envelope=JSON.parse(await encodeRecordValuesCore(bucket,{[key]:selected.values[key]},selected.recordStorage,new Map([[key,next]])));
+  return JSON.stringify({...original,__processRecords:{...manifest,values:{...manifest.values,[key]:encoded.__processRecords.values[key]}}});
  }};
 }
 

@@ -4429,5 +4429,37 @@
         "after": "\nvoid test('compiled IQC lost identified Begin leaves silently and settles only its original receipt without automatic Save',async()=>{\n const s=await setup(390,'zh');try{\n const p=s.source;let down=true,lost=false,posts=0;\n await p.route('**/api/iqc/workflow?*',async route=>{const r=route.request(),url=new URL(r.url());if(url.searchParams.has('operationId')&&down)return route.fulfill({status:404,json:{error:'OPERATION_NOT_FOUND'}});if(r.method()==='POST'){posts++;assert.equal(r.postDataJSON().action,'begin-v1');if(!lost){lost=true;assert.equal((await route.fetch()).status(),200);return route.abort('failed');}}return route.continue();});\n async function openTransfer(){await p.locator('[data-node-select=\"category\"]').first().click();await p.locator('[data-node-select=\"subcategory\"]').first().click();if(await p.locator('[data-node-select=\"group\"]').count())await p.locator('[data-node-select=\"group\"]').first().click();await p.locator('[data-equipment-transfer=\"source\"]').click();}\n await openTransfer();await p.locator('#routine-target-eq-select').selectOption('target');await p.locator('#routine-confirm-transfer-iqc').click();await p.waitForFunction(()=>window.sharedDraftAccountState().unknown&&!window.sharedDraftAccountState().queued);\n const markers=()=>p.evaluate(()=>Object.fromEntries(Object.entries(sessionStorage).filter(([key])=>key.startsWith('routine-equipment-iqc-transfer-v1:')||key.startsWith('shared-draft-')))),original=await markers();assert(Object.keys(original).some(key=>key.startsWith('routine-equipment-iqc-transfer-v1:')));assert.equal(posts,1);assert.match(await p.locator('#routine-transfer-backdrop').innerText(),/待確認/);\n await p.evaluate(()=>void window.ProcessDeliveryNavigation.navigate('dashboard'));await p.waitForFunction(()=>window.ProcessSync.destination.view==='dashboard'&&document.documentElement.dataset.processNavigationStatus==='ready');assert.deepEqual(await markers(),original);assert.equal(posts,1);\n await p.evaluate(()=>void window.ProcessDeliveryNavigation.navigate('data','quality-routine-equipment'));await p.locator('#routine-search').waitFor();await p.reload();await p.locator('#routine-search').waitFor();assert.deepEqual(await markers(),original);\n await openTransfer();down=false;await p.locator('#routine-confirm-transfer-iqc').click();await p.waitForFunction(()=>!window.sharedDraftAccountState().unknown);assert.equal(posts,1);assert.equal(Object.keys(await markers()).length,0);await p.waitForFunction(()=>document.querySelector('#routine-transfer-backdrop')?.textContent.includes('尚未移轉或存取'));assert.match(await p.locator('#routine-transfer-backdrop').innerText(),/尚未移轉或存取/);\n const current=flow(await s.controls(),'iqc');assert.equal(current.saved,null);assert.equal(current.working.items[0].equipmentId,'source');assert.deepEqual(s.errors,[]);\n }finally{await s.close();}\n});\n"
       }
     ]
+  },
+  {
+    "file": "lib/ipqc-ab-local-lineage.ts",
+    "target": "quality",
+    "sourceCommit": "0850a46732ce4d468a2238450d83c3f2f8fb3d07",
+    "beforeBlob": "5e1be991fbc4a09fbe12c18cdc00fccdb8e0a2c4",
+    "beforeHash": "c64efee825580e60e1adafcf2975d9608631744fbf29a373db179ed971276727",
+    "afterHash": "ade603c77881dba17c75aab167e4f229b38c97695f3cdb79fe84c9841b7ce1f8",
+    "beforeLength": 6696,
+    "afterLength": 7193,
+    "rules": [
+      {
+        "offset": 3177,
+        "after": " // The records reader shares verified snapshot objects within this read. The\n // same body can appear in the active version, origin and workflow baseline.\n const digests=new WeakMap<object,string>();\n async function snapshotDigest(value:unknown){\n  if(value===null||typeof value!=='object')return fingerprint(value);\n  const known=digests.get(value);\n  if(known!==undefined)return known;\n  const digest=await fingerprint(value);\n  digests.set(value,digest);\n  return digest;\n }\n",
+        "before": ""
+      },
+      {
+        "offset": 4065,
+        "after": "  const activeDigest=validActive?await snapshotDigest(activeContent):'INVALID_ACTIVE';business.push([key,scope.activeVersionId,activeDigest]);\n",
+        "before": "  const activeDigest=validActive?await fingerprint(activeContent):'INVALID_ACTIVE';business.push([key,scope.activeVersionId,activeDigest]);\n"
+      },
+      {
+        "offset": 5673,
+        "after": "  if(!reason&&flow){const initial=await resolve(flow.active.content),expected=origin?.kind==='ipqc-ab-cold-origin-v2'?originContent:activeContent;if(flow.baseId!==scope.activeVersionId||flow.active.id!==scope.activeVersionId||!content(initial)||await snapshotDigest(initial)!==await snapshotDigest(expected))reason='ACTIVE_LINEAGE_CHANGED';}\n  const originDigest=reason?null:await snapshotDigest(originContent),anchor=reason||!origin?null:await fingerprint([key,origin.sourceKey,scope.activeVersionId,activeDigest,origin.originVersionId,origin.originBaseVersionId]);\n",
+        "before": "  if(!reason&&flow){const initial=await resolve(flow.active.content),expected=origin?.kind==='ipqc-ab-cold-origin-v2'?originContent:activeContent;if(flow.baseId!==scope.activeVersionId||flow.active.id!==scope.activeVersionId||!content(initial)||await fingerprint(initial)!==await fingerprint(expected))reason='ACTIVE_LINEAGE_CHANGED';}\n  const originDigest=reason?null:await fingerprint(originContent),anchor=reason||!origin?null:await fingerprint([key,origin.sourceKey,scope.activeVersionId,activeDigest,origin.originVersionId,origin.originBaseVersionId]);\n"
+      },
+      {
+        "offset": 6579,
+        "after": " if(moduleId!==null){if(moduleVersions.length!==1||moduleVersions[0].status!=='approved')businessValid=false;else moduleDigest=await snapshotDigest(await resolve(moduleVersions[0].snapshot));}\n if(moduleDraft?.workflow&&(moduleDraft.workflow.baseId!==moduleId||moduleDraft.workflow.active.id!==moduleId||moduleDigest!==null&&await snapshotDigest(await resolve(moduleDraft.workflow.active.content))!==moduleDigest))businessValid=false;\n",
+        "before": " if(moduleId!==null){if(moduleVersions.length!==1||moduleVersions[0].status!=='approved')businessValid=false;else moduleDigest=await fingerprint(await resolve(moduleVersions[0].snapshot));}\n if(moduleDraft?.workflow&&(moduleDraft.workflow.baseId!==moduleId||moduleDraft.workflow.active.id!==moduleId||moduleDigest!==null&&await fingerprint(await resolve(moduleDraft.workflow.active.content))!==moduleDigest))businessValid=false;\n"
+      }
+    ]
   }
 ]

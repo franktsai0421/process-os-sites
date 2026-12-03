@@ -15,7 +15,7 @@ import {fqcLifecycle8Command,readFqcLifecycle8MutationState,encodeFqcLifecycle8M
 import {processFlowCommand,readProcessFlowMutationState,encodeProcessFlowMutationState} from './process-flow-record-mutation';
 import { env } from 'cloudflare:workers';
 import {prepareEquipmentTransfer} from './state-records';
-import { readSharedStateRow, readState, identity, can, createMasterABPermissionPhase, createFqcPermissionPhase, createIpqcABPermissionPhase, createInventoryPermissionPhase, sameOrigin, encodeValues, stateRevisionIsCurrent, responseHeaders, type State } from './process-state';
+import { readSharedStateRow, readState, identity, can, createLinesPagePermissionPhase, createMasterABPermissionPhase, createFqcPermissionPhase, createIpqcABPermissionPhase, createInventoryPermissionPhase, sameOrigin, encodeValues, stateRevisionIsCurrent, responseHeaders, type State } from './process-state';
 import { createSharedDraft, applyDraftCommand, DraftConflict, cloneDraft, type SharedDraft, type DraftCommand, type DraftContext, type DraftPermission } from './shared-draft';
 import {compactWorkflowPayload,expandWorkflowCommand,workflowCommandFingerprint,isWorkflowDigestFingerprint} from './workflow-wire';
 import {effectiveAccess} from './user-access';
@@ -83,7 +83,7 @@ export type WorkflowAdapter<T,C extends VersionedControl<T>>={
   // Authoring historically permits operation removal with editor/submit access;
   // catalog adapters retain the separate master-delete permission.
   deletePermission?:'master.delete'|'approval.submit';
-  access?:(request:Request,state:State,permissions:Record<DraftPermission,boolean>)=>Promise<Record<DraftPermission,boolean>>;
+  access?:(request:Request,state:State,permissions:Record<DraftPermission,boolean>,check?:(key:string)=>boolean|Promise<boolean>)=>Promise<Record<DraftPermission,boolean>>;
   beforeBegin?:(control:C,state:State)=>void;
   beforeCommand?:(control:C,command:ModuleDraftCommand,state:State)=>void;
 };
@@ -167,10 +167,11 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
     if(phase.actor&&((request.method==='POST'&&expected===null)||(expected!==null&&phase.actor.id!==expected)))throw new DraftConflict('ACCOUNT_CHANGED_REOPEN_REQUIRED',403);
     return phase;
   }
-  const phaseFor=(request:Request,state:State)=>adapter.key==='masterDataControl'&&adapter.scope==='master:AB'&&new URL(request.url).pathname==='/api/master/workflow'&&new URL(request.url).searchParams.get('scope')==='AB'?createMasterABPermissionPhase(request,state):adapter.key==='qualityMasterControl'&&adapter.scope==='fqc'&&new URL(request.url).pathname==='/api/fqc/workflow'&&!new URL(request.url).searchParams.has('scope')?createFqcPermissionPhase(request,state):isIpqcAB(request)?ipqcABOwnerPhase(request,state):(adapter.key==='routineEquipmentControl'&&adapter.scope==='routine-equipment'&&new URL(request.url).pathname==='/api/routine-equipment/workflow'||adapter.key==='toolingMasterControl'&&adapter.scope==='tooling'&&new URL(request.url).pathname==='/api/tooling/workflow')?createInventoryPermissionPhase(request,state):null;
+  const linesPage=adapter.key==='masterDataControl'&&adapter.scope==='master:LINES';
+  const phaseFor=(request:Request,state:State)=>linesPage?createLinesPagePermissionPhase(request,state):adapter.key==='masterDataControl'&&adapter.scope==='master:AB'&&new URL(request.url).pathname==='/api/master/workflow'&&new URL(request.url).searchParams.get('scope')==='AB'?createMasterABPermissionPhase(request,state):adapter.key==='qualityMasterControl'&&adapter.scope==='fqc'&&new URL(request.url).pathname==='/api/fqc/workflow'&&!new URL(request.url).searchParams.has('scope')?createFqcPermissionPhase(request,state):isIpqcAB(request)?ipqcABOwnerPhase(request,state):(adapter.key==='routineEquipmentControl'&&adapter.scope==='routine-equipment'&&new URL(request.url).pathname==='/api/routine-equipment/workflow'||adapter.key==='toolingMasterControl'&&adapter.scope==='tooling'&&new URL(request.url).pathname==='/api/tooling/workflow')?createInventoryPermissionPhase(request,state):null;
   async function currentPermissions(request:Request,state:State,phase?:Awaited<ReturnType<typeof createMasterABPermissionPhase>>|null){
     const check=phase?phase.allowed:(key:string)=>can(request,state,key);
-    const defaults=await workflowAccess(request,state,check),permissions=adapter.access?await adapter.access(request,state,defaults):defaults;
+    const defaults=await workflowAccess(request,state,check),permissions=adapter.access?await adapter.access(request,state,defaults,linesPage?check:undefined):defaults;
     if(adapter.key==='iqcMasterControl'&&adapter.scope==='iqc'||adapter.key==='bomMasterControl'&&adapter.scope==='bom'||adapter.key==='toolingMasterControl'&&adapter.scope==='tooling'||adapter.key==='masterDataControl'&&['master:AB','master:C','master:PROCESS','master:AB.catalog','master:C.catalog','master:LINES'].includes(adapter.scope)||adapter.key==='routineEquipmentControl'&&adapter.scope==='routine-equipment'){defaults.save=defaults.save||defaults.edit;permissions.save=permissions.save||permissions.edit;}
     // Expose the same adapter-specific delete gate used by POST. This is UI
     // metadata, not a new command or permission; authoring still uses submit.
@@ -216,10 +217,11 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       // Refresh authorization after all selected reads/hydration, including
       // metadata aggregate I/O. No stale permission snapshot authorizes output.
       const approvedReadCurrent=async()=>{
-        const fresh=await readState({keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode']}),freshActor=await identity(request,fresh),freshPermissions=await currentPermissions(request,fresh);
+        const fresh=await readState({keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode']}),freshPhase=linesPage?await createLinesPagePermissionPhase(request,fresh):null,freshActor=freshPhase?freshPhase.actor:await identity(request,fresh),freshPermissions=await currentPermissions(request,fresh,freshPhase);
         if(!freshActor||freshActor.id!==actor.id||freshActor.sessionType!==actor.sessionType||!freshPermissions.view||!freshPermissions.history)return reply({error:'FORBIDDEN'},403);
         if(fresh.revision!==state.revision||!await stateRevisionIsCurrent(fresh))return reply({error:'APPROVED_HISTORY_SUPERSEDED'},409);
         // Session revocation is separate from the shared-state revision fence.
+        if(freshPhase)return await freshPhase.current()?null:reply({error:'FORBIDDEN'},403);
         const finalActor=await identity(request,fresh);
         return !finalActor||finalActor.id!==actor.id||finalActor.sessionType!==actor.sessionType?reply({error:'FORBIDDEN'},403):null;
       };
@@ -270,6 +272,7 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       if(transferRead)
         return reply({revision:state.revision,permissions,control:equipmentTransferMetadata(control)});
       const body={revision:state.revision,permissions,control:visibleSharedControl(control,permissions.history,query.get('caseMetadata')==='1',adapter.draftMissing),workflow:flow?{generation:flow.generation,revision:flow.revision,pendingId:flow.pendingId}:null};
+      if(linesPage&&phase&&!await phase.current())return reply({error:'FORBIDDEN'},403);
       return state.recordStorage&&query.get('caseMetadata')!=='1'?recordJSONResponse(compactWorkflowPayload(body,query.get('compact')==='1'),env.STATE_ARCHIVE,responseHeaders):reply(body);
     }catch(error){return reply({error:error instanceof DraftConflict?error.code:'WORKFLOW_LOAD_FAILED'},error instanceof DraftConflict?error.status:503);}},
     async POST(request:Request){let streamRecords=false,applyAck=false,writeReceipt=false,responseStatus=500;const query=new URL(request.url).searchParams,reply=(body:unknown,status=200)=>{const complete=iqcEditingPayload(compactWorkflowPayload(body,query.get('compact')==='1'),iqcEditingRequested(request,adapter.key,adapter.scope));
@@ -353,10 +356,10 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
         };
         if(body.action==='begin'||begin){
           if(!permissions.edit)return reply({error:'FORBIDDEN'},403);
-          if(begin){if(!['fqc','iqc','tooling','bom','process:platform','master:AB','master:C','master:PROCESS','master:AB.catalog','master:C.catalog','master:LINES','routine-equipment','ipqc-ab:module'].includes(adapter.scope))throw new DraftConflict('INVALID_BEGIN_IDENTITY',422);const replay=replayBegin(control,begin,actor.id);if(replay)return reply({revision:state.revision,receipt:replay,operationKind:'begin-v1',unchanged:true});assertBeginBasis(control,begin);}
+          if(begin){if(!['fqc','iqc','tooling','bom','process:platform','master:AB','master:C','master:PROCESS','master:AB.catalog','master:C.catalog','master:LINES','routine-equipment','ipqc-ab:module'].includes(adapter.scope))throw new DraftConflict('INVALID_BEGIN_IDENTITY',422);const replay=replayBegin(control,begin,actor.id);if(replay){if(linesPage&&phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);return reply({revision:state.revision,receipt:replay,operationKind:'begin-v1',unchanged:true});}assertBeginBasis(control,begin);}
           adapter.beforeBegin?.(control,state);
           const open=openedVersion(control);
-          if(!begin&&control.workflow&&open)return reply({revision:state.revision,control:visibleSharedControl(control,permissions.history,caseMetadata,adapter.draftMissing),unchanged:true});
+          if(!begin&&control.workflow&&open){if(linesPage&&phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);return reply({revision:state.revision,control:visibleSharedControl(control,permissions.history,caseMetadata,adapter.draftMissing),unchanged:true});}
           beginAlreadyOpen=!!control.workflow&&!!open;
           if(!beginAlreadyOpen&&open&&open.status!=='draft')throw new DraftConflict('LEGACY_PENDING_REQUIRES_REVIEW');
           openWorkflow(context.id);
@@ -387,7 +390,7 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
           const deletes=adapter.requiresDelete?.(control,command)||command.moduleAction?.startsWith('delete')||command.patches?.some(p=>p.op==='remove'||p.op==='set'&&(p.path.at(-1)==='isDeleted'||p.path.at(-1)==='deleted')&&p.value===true);
           if(deletes&&!permissions.delete)return reply({error:'FORBIDDEN'},403);
           const workflowModule=moduleForURL(request.url),ownedMasterPage=adapter.key==='masterDataControl'&&['master:AB.catalog','master:C.catalog','master:LINES'].includes(adapter.scope),creates=adapter.requiresCreate?.(control,command)||!ownedMasterPage&&(command.moduleAction?.startsWith('create')||command.moduleAction?.startsWith('add')||command.patches?.some(p=>p.op==='insert'));
-          if(creates&&workflowModule&&accessKeys.includes(workflowModule+'.create')&&!await can(request,state,workflowModule+'.create'))return reply({error:'FORBIDDEN'},403);
+          if(creates&&workflowModule&&accessKeys.includes(workflowModule+'.create')&&!(linesPage&&phase?phase.allowed(workflowModule+'.create'):await can(request,state,workflowModule+'.create')))return reply({error:'FORBIDDEN'},403);
           if((command.action==='restore'||adapter.requiresRestore?.(control,command))&&!permissions.restore)return reply({error:'RESTORE_PERMISSION_REQUIRED'},403);
           stage('adapter-apply');
           const already=control.workflow.receipts[command.operationId],beforeRestore=command.action==='restore'?cloneDraft(control.workflow.working):null;const result=await adapter.apply(control,command,context);
@@ -416,7 +419,7 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
         // a lost CAS. Never delete shared/deduplicated objects to simulate rollback.
         if(phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);
         // Recheck session after immutable storage for original Begin, BOM atomic Save and exact equipment workflow.
-        if((begin||(['fqc','iqc'].includes(adapter.scope)&&!!body.command)||adapter.key==='masterDataControl'&&['master:AB.catalog','master:C.catalog','master:LINES'].includes(adapter.scope)||adapter.key==='bomMasterControl'&&adapter.scope==='bom'&&body.command?.action==='save'&&body.command.moduleAction==='save-local-v1'||adapter.key==='routineEquipmentControl'&&adapter.scope==='routine-equipment')&&!await identity(request,state))return reply({error:'LOGIN_REQUIRED'},401);
+        if(!linesPage&&(begin||(['fqc','iqc'].includes(adapter.scope)&&!!body.command)||adapter.key==='masterDataControl'&&['master:AB.catalog','master:C.catalog','master:LINES'].includes(adapter.scope)||adapter.key==='bomMasterControl'&&adapter.scope==='bom'&&body.command?.action==='save'&&body.command.moduleAction==='save-local-v1'||adapter.key==='routineEquipmentControl'&&adapter.scope==='routine-equipment')&&!await identity(request,state))return reply({error:'LOGIN_REQUIRED'},401);
         stage('state-cas');
         const fence=adapter.commitFence?.(state);
         const statement='UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?';

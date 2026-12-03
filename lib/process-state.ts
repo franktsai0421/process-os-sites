@@ -264,6 +264,28 @@ export async function createMasterABPermissionPhase(request:Request,state:State)
   if(url.pathname!=='/api/master/workflow'||url.searchParams.get('scope')!=='AB')throw Error('INVALID_PERMISSION_PHASE');
   return createWorkflowPermissionPhase(request,state);
 }
+// One LINES editor request and selected state. Re-check current grants if another
+// request changed account or role records while a GET was hydrating its content.
+export async function createLinesPagePermissionPhase(request:Request,state:State){
+  const url=new URL(request.url);
+  if(!['GET','HEAD','POST'].includes(request.method)||url.pathname!=='/api/master/pages'||
+     url.searchParams.getAll('scope').length!==1||url.searchParams.get('scope')!=='LINES')throw Error('INVALID_PERMISSION_PHASE');
+  const phase=await createWorkflowPermissionPhase(request,state);
+  if(request.method==='POST')return phase;
+  const checked=new Map<string,boolean>();
+  return Object.freeze({...phase,allowed(key:string){
+    const value=phase.allowed(key);checked.set(key,value);return value;
+  },async current(){
+    if(!phase.actor)return false;
+    if(await stateRevisionIsCurrent(state))return phase.current();
+    const fresh=await readState({keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode']});
+    const next=await createWorkflowPermissionPhase(request,fresh);
+    if(!next.actor||next.actor.id!==phase.actor.id||next.actor.name!==phase.actor.name||next.actor.role!==phase.actor.role||
+       next.actor.primary!==phase.actor.primary||next.actor.authMode!==phase.actor.authMode||next.actor.sessionType!==phase.actor.sessionType||
+       [...checked].some(([key,prior])=>next.allowed(key)!==prior))return false;
+    return await stateRevisionIsCurrent(fresh)&&await phase.current()&&await next.current();
+  }});
+}
 // FQC alone adopts the same request-local phase. Never broaden another route
 // through a caller-provided scope or reuse the handle across selected states.
 export async function createFqcPermissionPhase(request:Request,state:State){
