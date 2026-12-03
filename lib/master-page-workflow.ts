@@ -1,19 +1,20 @@
 import {env} from 'cloudflare:workers';
 import {can,readSharedStateRow} from './process-state';
 import {prepareLinesOwnerWrite} from './state-records';
-import {removedMasterStages} from './master-stage-references';
-import {approvedMasterPageSource} from './master-approved-pages';
+import {removedMasterStages,stageReferences} from './master-stage-references';
+import {approvedMasterPageSource,approvedMasterPageCatalog,isLinesOnlyMaster} from './master-approved-pages';
 import {createMasterPageApprovedHistory} from './master-page-approved-history';
 import { applyDraftCommand, cloneDraft, DraftConflict, sameDraftValue, stableDraftJSON,
   type DraftContext, type DraftPatch, type DraftPath, type SharedDraft } from './shared-draft';
+import {normalizeMasterSnapshot} from './master-snapshot';
 import { masterWorkflowAdapter } from './master-workflow';
 import { assertMasterPageContent, assertMasterPageSave } from './master-page-boundary';
 import { type WorkflowAdapter, type NumericVersion, type VersionedControl } from './versioned-shared-workflow';
 
 type Snapshot = Record<string, unknown>;
 type Page = 'AB' | 'C' | 'LINES';
-type Version = NumericVersion<Snapshot> & {scope:string};
-type Root = {pageDraftLayout?:string;active:Record<string,Snapshot>;versions:Version[];workflowScopes?:Record<string,SharedDraft<Snapshot>>;[key:string]:unknown};
+type Version = NumericVersion<Snapshot> & {scope:string;legacyTopologyHistory?:unknown};
+type Root = {pageDraftLayout?:string;linesDraftLayout?:string;active:Record<string,Snapshot>;versions:Version[];workflowScopes?:Record<string,SharedDraft<Snapshot>>;[key:string]:unknown};
 type Control = VersionedControl<Snapshot> & {page:Page;references:Snapshot};
 const owner = (page:Page) => page === 'LINES' ? 'LINES' : page + '.catalog';
 const scopes = ['AB', 'C'] as const;
@@ -117,11 +118,18 @@ export function masterPageWorkflowAdapter(page:Page):WorkflowAdapter<Snapshot,Co
   let root:Root;
   const scope=owner(page);
   function serializeModel(control:Control) {
-    root.versions=[...root.versions.filter(version => version.scope !== scope),...control.versions.map(version => ({...version,scope}))];
+    const privateHistory=new Map(isLinesOnlyMaster(root)?root.versions.filter(v=>v.scope===scope&&Object.hasOwn(v,'legacyTopologyHistory'))
+      .map(v=>[v.id,v.legacyTopologyHistory] as const):[]);
+    root.versions=[...root.versions.filter(version => version.scope !== scope),...control.versions.map(version => ({
+      ...version,scope,...(privateHistory.has(version.id)?{legacyTopologyHistory:privateHistory.get(version.id)}:{})
+    }))];
     root.workflowScopes={...root.workflowScopes,[scope]:control.workflow!};
     const active=control.versions.find(version => version.id === control.activeVersionId);
     if (!active || active.status !== 'approved') throw new DraftConflict('MASTER_PAGE_BASELINE_REQUIRED',409);
     root.active[scope]=active.snapshot;
+    // Under the separate LINES layout AB/C retain their native approved
+    // documents and writers. Do not manufacture compatibility mirrors.
+    if(isLinesOnlyMaster(root))return root;
     // Reference consumers see only the independently approved page projections.
     // Never compose from either page's working/saved/pending body.
     const topology=snapshot(root,'LINES');
@@ -163,10 +171,13 @@ export function masterPageWorkflowAdapter(page:Page):WorkflowAdapter<Snapshot,Co
     parse(raw,prepared) {
       if (!['AB','C','LINES'].includes(page)) throw new DraftConflict('SCOPE_INVALID',422);
       root=(prepared || (raw ? JSON.parse(raw) : {})) as Root;
-      if (root.pageDraftLayout !== 'page-v1') throw new DraftConflict('MASTER_PAGE_CUTOVER_REQUIRED',409);
+      const linesOnly=isLinesOnlyMaster(root);
+      if (root.pageDraftLayout !== 'page-v1' && !(linesOnly&&page==='LINES')) throw new DraftConflict('MASTER_PAGE_CUTOVER_REQUIRED',409);
       if (!root.active || !Array.isArray(root.versions)) throw new DraftConflict('MASTER_EXISTING_DATA_INVALID',422);
-      for (const target of ['AB','C','LINES'] as const) snapshot(root,target);
-      if(['AB','C'].some(scope=>root.workflowScopes?.[scope]?.pendingId||root.workflowScopes?.[scope]?.cases.some(review=>review.status==='pending'))||root.versions.some(version=>['AB','C'].includes(version.scope)&&['pending','pending-test'].includes(version.status)))
+      if(linesOnly){
+        for(const part of scopes)approvedMasterPageCatalog(root,part);
+      }else for (const target of ['AB','C','LINES'] as const) snapshot(root,target);
+      if(!linesOnly&&(['AB','C'].some(scope=>root.workflowScopes?.[scope]?.pendingId||root.workflowScopes?.[scope]?.cases.some(review=>review.status==='pending'))||root.versions.some(version=>['AB','C'].includes(version.scope)&&['pending','pending-test'].includes(version.status))))
         throw new DraftConflict('MASTER_LEGACY_PENDING_REQUIRES_RESOLUTION',409);
       const versions=root.versions.filter(version => version.scope === scope),flow=root.workflowScopes?.[scope];
       const active=versions.filter(version => version.status === 'approved' && sameDraftValue(version.snapshot,snapshot(root,page)));
@@ -176,7 +187,12 @@ export function masterPageWorkflowAdapter(page:Page):WorkflowAdapter<Snapshot,Co
       if (flow) for (const content of [flow.active.content,flow.working,...(flow.saved ? [flow.saved.content] : [])]) assertMasterPageContent(page,content);
       const open=versions.filter(version=>['draft','pending','pending-test'].includes(version.status));
       if(open.length>1||flow&&(flow.pendingId?(open[0]?.id!==flow.pendingId||open[0].status!=='pending'||!sameDraftValue(open[0].snapshot,flow.working)):open.length>0&&(open[0].status!=='draft'||open[0].revision!==flow.revision||!sameDraftValue(open[0].snapshot,flow.working))))throw new DraftConflict('MASTER_PAGE_OWNER_MISMATCH',409);
-      return {page,activeVersionId:selected.id,versions,workflow:flow,
+      // The cutoff index is server-owned. It does not belong in version DTOs.
+      const visibleVersions=linesOnly?versions.map(version=>{
+        if(!Object.hasOwn(version,'legacyTopologyHistory'))return version;
+        const visible={...version};delete visible.legacyTopologyHistory;return visible;
+      }):versions;
+      return {page,activeVersionId:selected.id,versions:visibleVersions,workflow:flow,
         references:page === 'LINES' ? {} : {lines:cloneDraft((snapshot(root,'LINES')[page] as Snapshot).lines)}};
     },
     serialize:control=>JSON.stringify(serializeModel(control)),serializeModel,
@@ -192,13 +208,17 @@ export function masterPageWorkflowAdapter(page:Page):WorkflowAdapter<Snapshot,Co
     requiresDelete:(_control,command)=>!!command.patches?.some(patch=>patch.op==='remove'||patch.op==='set'&&['stages','defaultStages'].some(field=>field===patch.path.at(-1))&&
       Array.isArray(command.input?.batches)&&(command.input.batches as {guards:{path:DraftPath;value:unknown}[]}[]).some(batch=>batch.guards.some(guard=>sameDraftValue(guard.path,patch.path)&&Array.isArray(guard.value)&&guard.value.some(value=>!Array.isArray(patch.value)||!patch.value.includes(value))))),
     context(control,state,base) {
-      const topology=snapshot(root,'LINES');
+      const topology=snapshot(root,'LINES'),linesOnly=isLinesOnlyMaster(root);
+      const catalogForValidation=(part:'AB'|'C')=>linesOnly
+        ? normalizeMasterSnapshot(approvedMasterPageCatalog(root,part).content,part)
+        : snapshot(root,part);
+      const companions={AB:catalogForValidation('AB'),C:catalogForValidation('C')};
       // Reuse established catalog/source/reference checks with approved
       // companion content. Validation copies never enter persistence or receipts.
       const validators=scopes.map(part => {
         const legacy=masterWorkflowAdapter(part,{independentTopology:true}),validation=cloneDraft(root);
-        delete validation.pageDraftLayout;
-        for(const target of scopes)validation.active[target]={...snapshot(root,target),lines:(snapshot(root,'LINES')[target] as Snapshot).lines};
+        delete validation.pageDraftLayout;delete validation.linesDraftLayout;
+        for(const target of scopes)validation.active[target]={...companions[target],lines:(topology[target] as Snapshot).lines};
         validation.versions=validation.versions.filter(version=>!['AB','C'].includes(version.scope)||!['draft','pending','pending-test'].includes(version.status));
         // Structural validators ignore only this exact fixed case's own link;
         // the actual approval separately rechecks its pinned PROCESS source.
@@ -206,7 +226,7 @@ export function masterPageWorkflowAdapter(page:Page):WorkflowAdapter<Snapshot,Co
         const own=control.workflow?.pendingId;
         if(own&&validation.workflowScopes?.[scope])for(const review of validation.workflowScopes[scope].cases)
           if(review.id===own)delete (review as typeof review&{linkedProcess?:unknown}).linkedProcess;
-        const active={...snapshot(root,part),lines:(topology[part] as Snapshot).lines};
+        const active={...companions[part],lines:(topology[part] as Snapshot).lines};
         validation.active[part]=active;
         const version:Version={id:'validation:'+scope+':'+part,scope:part,number:0,status:'approved',snapshot:active,revision:0,
           creatorId:'',creatorName:'',createdAt:'',updatedAt:'',history:[]};
@@ -221,12 +241,20 @@ export function masterPageWorkflowAdapter(page:Page):WorkflowAdapter<Snapshot,Co
         const parsed=legacy.parse(JSON.stringify(validation),validation);
         const ctx=legacy.context(parsed,{...state,values:{...state.values,masterDataControl:JSON.stringify(validation)}},base);
         return {part,ctx,combine:(content:Snapshot)=>page === 'LINES'
-          ? {...snapshot(root,part),lines:(content[part] as Snapshot).lines}
+          ? {...companions[part],lines:(content[part] as Snapshot).lines}
           : {...content,lines:(topology[part] as Snapshot).lines}};
       });
       const validateStructure=(after:Snapshot,before:Snapshot) => {
         assertMasterPageContent(page,after); assertMasterPageContent(page,before);
         if (page === 'LINES') {
+          if(linesOnly){
+            // The catalog validators below operate on temporary active views.
+            // Original catalog drafts, pending cases and PROCESS references
+            // remain protected independently of their visible projections.
+            const removed=scopes.flatMap(part=>removedMasterStages(before[part],after[part]));
+            const impact=stageReferences(state.values,removed,undefined,root);
+            if(impact.total)throw new DraftConflict('STAGE_IN_USE',409,impact);
+          }
           const codes=new Set<string>(),stageCodes=new Set<string>();
           for (const part of scopes) for (const line of array((after[part] as Snapshot).lines)) {
             const prior=array((before[part] as Snapshot).lines).find(row=>row.id === line.id);

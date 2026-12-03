@@ -50,7 +50,7 @@ function hasManagedMasterPages(value:unknown){
  if(!value||typeof value!=='object'||Array.isArray(value))return false;
  const root=value as Record<string,unknown>,owned=(scope:unknown)=>typeof scope==='string'&&['AB.catalog','C.catalog','LINES'].includes(scope);
  const owners=(value:unknown)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).some(owned);
- return Object.hasOwn(root,'pageDraftLayout')||owners(root.active)||owners(root.workflowScopes)||Array.isArray(root.versions)&&root.versions.some(version=>version&&typeof version==='object'&&owned((version as Record<string,unknown>).scope));
+ return Object.hasOwn(root,'pageDraftLayout')||Object.hasOwn(root,'linesDraftLayout')||owners(root.active)||owners(root.workflowScopes)||Array.isArray(root.versions)&&root.versions.some(version=>version&&typeof version==='object'&&owned((version as Record<string,unknown>).scope));
 }
 const processPresetKeys = [
   'entry',

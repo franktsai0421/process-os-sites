@@ -1,3 +1,4 @@
+import {accountLinesAvailable} from '@/lib/account-lines-capability';
 import {publicAccountReviewContext} from '../../../public/process/account-review-preview.mjs';
 /* oxlint-disable typescript/no-explicit-any -- Existing shared-state JSON shapes are validated by the mutation guards. */
 import {env} from 'cloudflare:workers';
@@ -13,7 +14,7 @@ const own=(object:any,key:string)=>Object.prototype.hasOwnProperty.call(object,k
 function actors(state:any,id:string){const users=parse(state.values.platformUsers,[]),actor=users.find((u:any)=>u.id===id&&!u.deletedAt&&u.enabled!==false);if(!actor)denied();const roles=roleTemplates(state.values);return {users,actor,access:effectiveAccess(actor,state.values,roles),roles};}
 // Only installed, explicitly adopted page owners expose their operation cells.
 // This is presentation/configuration metadata, never workflow authority.
-function pageCapabilities(values:Record<string,string>){const root=parse(values.masterDataControl,{});return {lines:root?.pageDraftLayout==='page-v1'&&!!root.active?.LINES&&Array.isArray(root.versions)};}
+function pageCapabilities(values:Record<string,string>){return {lines:accountLinesAvailable(parse(values.masterDataControl,{}))};}
 function editableForState(allowed:Record<string,boolean>,state:any,actor:any,capabilities=pageCapabilities(state.values)){const review=own(parse(state.values.processAccessControl,{}),'draftReviewPolicy');return Object.fromEntries(Object.entries(allowed).map(([key,value])=>[key,value&&(!key.startsWith('lines.')||key==='lines.view'||capabilities.lines)&&(!(review&&key==='approval.approve')||isPrimary(actor))]));}
 function projection(state:any,id:string,capabilities=pageCapabilities(state.values)){
  const {users,actor,access,roles}=actors(state,id),manager=actor.role==='admin';

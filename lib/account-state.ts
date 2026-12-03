@@ -1,6 +1,7 @@
 // Account-only records overlay. Retain all business refs, allocations and history.
 // A selected state is never accepted by the general partial-state writer.
 import {env} from 'cloudflare:workers';
+import {projectAccountMaster} from './account-lines-capability';
 import {readState,type State} from './process-state';
 import {decodeRecordValues} from './state-records';
 import {roleTemplates,effectiveAccess} from './user-access';
@@ -29,10 +30,7 @@ export async function readAccountState():Promise<State>{
  const stored=JSON.parse(row.values);
  if(!stored.__processRecords)return readState({deferHistory:true,deferDependencyHistory:true});
  manifest(row.values);
- const decoded=await decodeRecordValues(env.STATE_ARCHIVE,stored,{keys,projectValue:(key,raw)=>{
-  if(key!=='masterDataControl')return raw;
-  const root=JSON.parse(raw);return JSON.stringify({pageDraftLayout:root?.pageDraftLayout,active:{LINES:!!root?.active?.LINES},...(Array.isArray(root?.versions)?{versions:[]}: {})});
- }});
+ const decoded=await decodeRecordValues(env.STATE_ARCHIVE,stored,{keys,projectValue:projectAccountMaster});
  if(stored.platformUsers!==undefined&&stored.platformUsers!==decoded.values.platformUsers)fail();
  const state={revision:row.revision,...decoded};
  pins.set(state,{raw:row.values,revision:row.revision,baseline:JSON.stringify(state.values),values:{...state.values},consumed:false});return state;

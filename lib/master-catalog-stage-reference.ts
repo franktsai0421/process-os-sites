@@ -1,6 +1,6 @@
 // Read-only resolution of the active/working catalog URLs issued by the stage
 // impact dialog. These sources do not add retired rows to deletion checks.
-import {approvedMasterPageCatalog} from './master-approved-pages';
+import {approvedMasterPageCatalog,isLinesOnlyMaster} from './master-approved-pages';
 import {masterCatalogRowId,masterDocumentDigest} from './master-document-boundary';
 import {DraftConflict, sameDraftValue} from './shared-draft';
 
@@ -10,7 +10,7 @@ type Target = {scope:Scope; slot:'active'|'working'};
 type Selector = {stage:string; source:string; recordId:string; kind:string};
 const textId=(value:unknown)=>typeof value==='string'||typeof value==='number'?String(value):'';
 type Flow = {scope?:string; baseId?:string; active?:{id?:string; content?:Row}; working?:Row};
-type Root = {pageDraftLayout?:string; legacyPageSources?:Record<string,string>;
+type Root = {pageDraftLayout?:string; linesDraftLayout?:string; legacyPageSources?:Record<string,string>;
   active:Record<string,Row>; workflowScopes?:Record<string,Flow>; versions:Row[]};
 type Inputs = {direct?:Row; page?:Parameters<typeof approvedMasterPageCatalog>[0];
   original?:Row; flowActive?:Row; working?:Row; unpinnedApprovals?:{snapshot:Row}[]; baseline?:{id:string; sourceVersions:unknown; snapshot:Row}};
@@ -28,7 +28,21 @@ function unavailable():never { throw new DraftConflict('REFERENCE_NO_LONGER_AVAI
 // Only the selected owners' approval evidence and the pinned legacy source can
 // reach the decoder. All original IDs remain available for uniqueness checks.
 export function catalogStageInputs(root:Root,{scope,slot}:Target):Inputs {
-  const flow=root.workflowScopes?.[scope];
+  const mixed=isLinesOnlyMaster(root),flow=root.workflowScopes?.[scope];
+  if (mixed) {
+    const owners=[scope,'LINES'];
+    return {
+      ...(slot==='working'?{working:flow?.working}:{}),
+      page:{
+        linesDraftLayout:root.linesDraftLayout,
+        active:Object.fromEntries(owners.map(owner=>[owner,root.active[owner]])),
+        workflowScopes:Object.fromEntries(owners.filter(owner=>root.workflowScopes&&Object.hasOwn(root.workflowScopes,owner))
+          .map(owner=>[owner,{scope:root.workflowScopes![owner]?.scope,active:root.workflowScopes![owner]?.active}])),
+        versions:root.versions.map(v=>owners.includes(String(v.scope))&&v.status==='approved'
+          ? {id:v.id,scope:v.scope,status:v.status,snapshot:v.snapshot} : {id:v.id})
+      }
+    };
+  }
   if (root.pageDraftLayout !== 'page-v1') return {direct:slot === 'active' ? root.active[scope] : flow?.working};
   const inputs:Inputs={};
   const pinned=root.legacyPageSources!==undefined;
@@ -96,7 +110,10 @@ export async function resolveCatalogStage(inputs:Inputs,target:Target,selector:S
     if (id!=='page-baseline:'+target.scope+'.catalog:'+hash) unavailable();
   }
   let record:Row|undefined;
-  if (inputs.direct) record=unique(candidates(inputs.direct));
+  if (inputs.page?.linesDraftLayout==='lines-v1') {
+    const approved=approvedMasterPageCatalog(inputs.page,target.scope);
+    record=unique(candidates(target.slot==='working'?inputs.working:approved.content));
+  } else if (inputs.direct) record=unique(candidates(inputs.direct));
   else if (target.slot==='working') {
     if (!inputs.working || !sameDraftValue(inputs.working,inputs.original)) return;
     record=original;

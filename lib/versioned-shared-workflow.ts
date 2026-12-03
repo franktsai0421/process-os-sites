@@ -268,7 +268,10 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       if(query.has('history')){if(!permissions.history)return reply({error:'FORBIDDEN'},403);const rows=[...(flow?.cases||[])].reverse(),before=query.get('before'),start=before?rows.findIndex(c=>c.id===before)+1:0;
         if(before&&!start)return reply({error:'HISTORY_CURSOR_INVALID'},409);return reply({cases:rows.slice(start,start+20).map(sharedCaseMetadata),next:rows.length>start+20?rows[start+19].id:null,total:rows.length});}
       if(query.has('caseId')){if(!permissions.history)return reply({error:'FORBIDDEN'},403);const reviewCase=flow?.cases.find(c=>c.id===query.get('caseId'));return reviewCase?reply({reviewCase}):reply({error:'CASE_NOT_FOUND'},404);}
-      if(flow&&query.get('since')===`${flow.generation}:${flow.revision}`)return reply({revision:state.revision,permissions,unchanged:true});
+      // Mixed legacy catalog choices can change on a LINES approval while this
+      // workflow's generation and revision stay unchanged. Use the state token.
+      const sharedLineReferences=(adapter.scope==='master:AB'||adapter.scope==='master:C')&&Object.hasOwn(control,'references');
+      if(flow&&!sharedLineReferences&&query.get('since')===`${flow.generation}:${flow.revision}`)return reply({revision:state.revision,permissions,unchanged:true});
       if(transferRead)
         return reply({revision:state.revision,permissions,control:equipmentTransferMetadata(control)});
       const body={revision:state.revision,permissions,control:visibleSharedControl(control,permissions.history,query.get('caseMetadata')==='1',adapter.draftMissing),workflow:flow?{generation:flow.generation,revision:flow.revision,pendingId:flow.pendingId}:null};

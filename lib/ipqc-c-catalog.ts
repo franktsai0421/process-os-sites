@@ -1,4 +1,4 @@
-import {approvedMasterPageCatalog} from './master-approved-pages';
+import {approvedMasterPageCatalog,hasIndependentMasterLines} from './master-approved-pages';
 import {parse} from './process-state';
 
 type CMaster = {
@@ -13,7 +13,7 @@ type MasterRoot = Parameters<typeof approvedMasterPageCatalog>[0] & {
 
 export function ipqcCMasterSource(raw: string | undefined): CMaster | undefined {
   const master = parse(raw, null) as MasterRoot | null;
-  if (master?.pageDraftLayout === 'page-v1') {
+  if (master && hasIndependentMasterLines(master)) {
     // C owns the product routes; LINES owns their stage definitions.
     return approvedMasterPageCatalog(master, 'C').content as CMaster;
   }

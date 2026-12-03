@@ -1,4 +1,4 @@
-import {approvedMasterPageCatalog} from './master-approved-pages';
+import {approvedMasterPageCatalog,hasIndependentMasterLines} from './master-approved-pages';
 import {validateErrorCodeChanges} from './manual-error-code';
 import {isImmutableRecordBody} from './state-records';
 import type {DraftIssue} from './shared-draft';
@@ -53,7 +53,7 @@ export const activeAb = (scope?: AbScope) => scope?.versions.find(v => v.id === 
 
 export function catalogFromMaster(raw?: string): AbCatalog {
   const master = raw ? JSON.parse(raw) : null;
-  const active = master?.pageDraftLayout === 'page-v1'
+  const active = hasIndependentMasterLines(master)
     ? approvedMasterPageCatalog(master, 'AB').content : master?.active?.AB;
   if (!active || !Array.isArray(active.products) || !Array.isArray(active.lines))
     throw Error('中控 AB 主資料無法讀取；不建立 IPQC-AB 對應');

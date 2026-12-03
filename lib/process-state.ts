@@ -1,3 +1,4 @@
+import {hasIndependentMasterLines,isLinesOnlyMaster} from './master-layout.mjs';
 import {approvedMasterPageCatalog,approvedMasterProcessSource} from './master-approved-pages';
 import {legacyJsonValueText,type JsonValue} from './legacy-login-json';
 import { env } from 'cloudflare:workers';
@@ -393,15 +394,20 @@ export function publicState(state: State,actorId?:string) {
   const quality=parse(values.qualityMasterControl,null);
   if(quality?.libraries?.fqc?.workflow){const library=quality.libraries.fqc;delete library.workflow;library.versions=library.versions.filter((v:{id:string})=>v.id===library.activeVersionId);values.qualityMasterControl=JSON.stringify(quality);}
   const master=parse(values.masterDataControl,null);
-  if(master?.pageDraftLayout==='page-v1'){
+  if(hasIndependentMasterLines(master)){
     // New page readers use their authenticated owner endpoint. The general
     // Site payload carries effective compatibility content only, never old
     // abandoned drafts or a fabricated combined approved version.
     // Validate both current approval pointers before omitting private owner proof.
-    master.active={AB:approvedMasterPageCatalog(master,'AB').content,C:approvedMasterPageCatalog(master,'C').content,...(master.active?.PROCESS?{PROCESS:approvedMasterProcessSource(master).content}:{})};
-    delete master.workflowScopes;
-    master.versions=(master.versions||[]).filter((v:{scope:string;status:string;snapshot:unknown})=>v.scope==='PROCESS'&&v.status==='approved'&&JSON.stringify(v.snapshot)===JSON.stringify(master.active.PROCESS));
-    values.masterDataControl=JSON.stringify({pageDraftLayout:master.pageDraftLayout,active:master.active,versions:master.versions});
+    const ab=approvedMasterPageCatalog(master,'AB'),c=approvedMasterPageCatalog(master,'C');
+    const active={AB:ab.content,C:c.content,...(master.active?.PROCESS?{PROCESS:approvedMasterProcessSource(master).content}:{})};
+    const mixed=isLinesOnlyMaster(master);
+    const catalogIds=mixed?new Set([ab.sources.catalog.versionId,c.sources.catalog.versionId]):new Set<string>();
+    const versions=master.versions.filter((v:{id:string;scope:string;status:string;snapshot:unknown})=>
+      catalogIds.has(v.id)||v.scope==='PROCESS'&&v.status==='approved'&&JSON.stringify(v.snapshot)===JSON.stringify(active.PROCESS));
+    // Preserve genuine original catalog version IDs and immutable snapshots.
+    // Only the effective display has the independently approved LINES partition.
+    values.masterDataControl=JSON.stringify({...(mixed?{linesDraftLayout:master.linesDraftLayout}:{pageDraftLayout:master.pageDraftLayout}),active,versions});
   }else if(master?.workflowScopes){const adopted=new Set(Object.keys(master.workflowScopes));delete master.workflowScopes;
     master.versions=master.versions.filter((v:{scope:string;status:string;snapshot:unknown})=>!adopted.has(v.scope)||v.status==='approved'&&JSON.stringify(v.snapshot)===JSON.stringify(master.active[v.scope]));
     values.masterDataControl=JSON.stringify(master);}

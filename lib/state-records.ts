@@ -1,6 +1,7 @@
 // Explicit isolated conversion format. Immutable snapshot bodies are separate
 // from live aggregates; workflow requests need not reconstruct old history.
 import {effectiveDeliveryValue} from './effective-delivery.mjs';
+import {hasIndependentMasterLines} from './master-layout.mjs';
 type Bucket={get(key:string):Promise<{text():Promise<string>;size?:number;body?:{cancel():Promise<unknown>}}|null>;put(key:string,value:string,options?:{httpMetadata:{contentType:string}}):Promise<unknown>};
 type Ref={key:string;sha256:string};
 export type AllocationIndex={version:1;errors:Record<string,string>[];items:Record<string,string>[];equipment:{assetCode:string;pieceMark:string}[];categories:{code:string}[]};
@@ -202,16 +203,17 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
  // snapshots hydrated until their adapters support trusted lazy projections;
  // never skip their validation merely to report lower memory consumption.
  const fullVersionReaders=new Set(['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl','routineEquipmentControl']);
- let deferVersions=true;
+ let deferVersions=true, readingMaster=false;
  // Bound to object identities in this request's verified compact master root. A
  // hash shared with the active workflow still hydrates wherever it is required.
  const archivedBodies=linesOwnerWrite?new WeakSet<object>():undefined;
  function retainOtherOwnerHistory(master:unknown){
-  if(!archivedBodies||!object(master)||master.pageDraftLayout!=='page-v1'||!object(master.workflowScopes))return;
+  if(!archivedBodies||!object(master)||!hasIndependentMasterLines(master))return;
+  const flows=object(master.workflowScopes)?master.workflowScopes:{};
   const originalOwners=['AB','C','PROCESS'];
   const retain=(body:unknown)=>{if(reference(body))archivedBodies.add(body);};
   for(const owner of originalOwners){
-   const flow=master.workflowScopes[owner];
+   const flow=flows[owner];
    if(!object(flow)||flow.scope!=='master:'+owner)continue;
    if(Array.isArray(flow.saves))for(const save of flow.saves)if(object(save))retain(save.content);
    if(Array.isArray(flow.cases))for(const item of flow.cases){
@@ -247,7 +249,11 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
    // scopes have the authorized on-demand history endpoint needed for laziness.
     if(Array.isArray(v.versions))for(const row of v.versions.filter(object)){
     const adopted=!!v.workflow||(typeof row.scope==='string'&&object(v.workflowScopes)&&!!v.workflowScopes[row.scope]);
-    if(!adopted&&typeof row.id==='string'&&!ids.includes(row.id))ids.push(row.id);
+    // Matching active and approved content can have different immutable hashes
+    // (for example, a legacy writer reordered object properties). Compare all
+    // approvals after hydration, retaining the normal archival policy for dependencies.
+    const mixedApproval=readingMaster&&parent===''&&Object.hasOwn(v,'linesDraftLayout')&&row.status==='approved';
+    if((!adopted||mixedApproval)&&typeof row.id==='string'&&!ids.includes(row.id))ids.push(row.id);
    }
     for(const [key,value]of Object.entries(v))next[key]=await visit(value,key,ids,inheritedDeferred);
     return next;}return v;
@@ -299,6 +305,7 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
   if(bodyKeys&&!bodyKeys.has(key)){if(original.includes('"__immutableBody"'))JSON.parse(original);continue;}
   known.add(ref.sha256);const raw=options.projectValue?await options.projectValue(key,original):original;
   if(raw===undefined)continue;
+  readingMaster=key==='masterDataControl'&&!options.effectiveOnly&&!options.projectValue;
   if((key===options.modelKey||options.readOnlyModelKeys?.includes(key))&&!options.effectiveOnly&&!options.projectValue){const parsed=JSON.parse(raw);
    if(linesOwnerWrite&&key==='masterDataControl')retainOtherOwnerHistory(parsed);
    models.set(key,await visit(parsed,'',[],options.metadataOnlyModel===true&&key===options.modelKey));values[key]=raw;}
@@ -532,7 +539,7 @@ export async function prepareLinesOwnerWrite(bucket:Bucket,row:{revision:number;
  if(!manifest.values[key]||manifest.allocations?.[key])return null;
  const selected=await decodeRecordValuesCore(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],modelKey:key},undefined,undefined,true);
  const model=selected.recordStorage.models.get(key);
- if(!object(model)||model.pageDraftLayout!=='page-v1')return null;
+ if(!object(model)||!hasIndependentMasterLines(model))return null;
  let values=selected.values;
  if(needsEditor(model)){
   // An adopted editor owns its active/open operation references. The earlier

@@ -336,7 +336,7 @@
     const content=document.querySelector('#data-content');
     if (!content) return;
     if(!['AB','C','line-admin'].includes(tab))window.ProcessMasterPages?.leave();
-    if(['AB','C','line-admin'].includes(tab)&&control.pageDraftLayout==='page-v1'){
+    if(usesMasterPage(tab)){
       const url=new URL(location.href);
       if(push&&url.searchParams.get('dataTab')!==tab){url.searchParams.set('dataTab',tab);history.pushState({...history.state,dataTab:tab},'',url);}
       content.dataset.activeTab=tab;window.ProcessMasterPages.mount(content,{page:tab==='line-admin'?'LINES':tab});bindTabButtons();return;
@@ -369,6 +369,11 @@
       if (['AB','C','line-admin'].includes(tab)) bindMaster();else bindDataInner(tab);
     }
     bindTabButtons();
+  }
+  function usesMasterPage(tab) {
+    if (!['AB','C','line-admin'].includes(tab)) return false;
+    if (control.pageDraftLayout === 'page-v1' && control.linesDraftLayout === undefined) return true;
+    return tab === 'line-admin' && control.pageDraftLayout === undefined && control.linesDraftLayout === 'lines-v1';
   }
   function bindTabButtons() {
     document.querySelectorAll('.master-tabs .tab').forEach(button=>{
@@ -1178,7 +1183,7 @@
     control: () => control,
     canLeave:()=>!shared.busy()&&!window.ProcessMasterPages?.busy()&&!window.MasterAdminUI?.departureBusy?.(),
     navigation:{
-      get departure(){if(control.pageDraftLayout==='page-v1'&&['AB','C','line-admin'].includes(state.dataTab))return window.ProcessMasterPages?.departure();return moduleDeparture ||= Object.assign(window.VersionDraftUI.createDeparture({
+      get departure(){if(usesMasterPage(state.dataTab))return window.ProcessMasterPages?.departure();return moduleDeparture ||= Object.assign(window.VersionDraftUI.createDeparture({
         root:()=>document.querySelector('#data-content'),flow:()=>shared.flow(departureScope()),ownsRuntimeLocal:()=>true,
         sharedOwned:()=>false,
         context:()=>[departureScope(),shared.flow(departureScope())?.generation,deliveryGeneration,shared.permissions(departureScope())?.save,shared.permissions(departureScope())?.edit],
