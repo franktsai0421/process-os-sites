@@ -29,7 +29,8 @@ const beforeLinesLayout = [
   ['master-page-approved-history.js','20261203-lines-stage-review1'],
   ['master-page-editor.js','20261203-lines-stage-review1'],
 ].reduce((html,[asset,version])=>{
-  const current=asset+'?v=20261203-lines-layout1';
+  const versionTag=['master-admin-ui.css','master-page-editor.js'].includes(asset)?'20261203-stage-fields1':'20261203-lines-layout1';
+  const current=asset+'?v='+versionTag;
   assert.equal(html.split(current).length,2,asset);
   return html.replace(current,asset+'?v='+version);
 },shell);

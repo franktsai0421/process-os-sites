@@ -177,14 +177,21 @@
    else stage.active=enabled;
   }
   function addLineStage(line,approved){
-   const dialog=node('dialog');choiceDialog=dialog;dialog.className='vd-dialog';dialog.dataset.linesAdd='';
-   const form=node('form',undefined,dialog);node('h3',t('新增工段','Thêm công đoạn')+' · '+line.code,form);
-   const makeInput=(label,key)=>{const field=node('label',label,form),input=node('input',undefined,field);input.required=true;input.dataset.linesAddField=key;return input;};
+   const dialog=node('dialog');choiceDialog=dialog;dialog.className='master-edit-dialog lines-add-dialog';dialog.dataset.linesAdd='';
+   const form=node('form',undefined,dialog),header=node('header',undefined,form);
+   const title=node('h2',t('新增工段','Thêm công đoạn')+' · '+line.code,header);
+   title.id='lines-add-heading';dialog.setAttribute('aria-labelledby',title.id);
+   const body=node('div',undefined,form);body.className='master-dialog-body';
+   function makeInput(label,key){
+    const field=node('label',undefined,body);node('span',label,field);
+    const input=node('input',undefined,field);input.required=true;input.dataset.linesAddField=key;
+    return input;
+   }
    const code=makeInput(t('工段代碼','Mã công đoạn'),'code'),name=makeInput(t('工段名稱','Tên công đoạn'),'name');
-   const note=node('p','',form);note.setAttribute('role','status');
-   const actions=node('div',undefined,form);actions.className='actions';
-   const add=node('button',t('新增','Thêm'),actions);add.type='submit';add.className='button signal';add.dataset.linesAction='confirm-add';
+   const note=node('p','',body);note.className='master-dialog-error';note.setAttribute('role','status');
+   const actions=node('footer',undefined,form);
    const cancel=node('button',t('取消','Hủy'),actions);cancel.type='button';cancel.className='button ghost';
+   const add=node('button',t('新增','Thêm'),actions);add.type='submit';add.className='button signal';add.dataset.linesAction='confirm-add';
    const norm=value=>String(value??'').trim().toUpperCase();
    const match=()=>{
     const value=norm(code.value),rows=[];
@@ -228,8 +235,6 @@
    const prior=base?.[part]?.lines.find(row=>row.id===line.id)?.stages||[];
    const lineHead=node('div',undefined,parent);lineHead.className='lines-group-head';
    node('h3',t(line.code+' 線','Chuyền '+line.code),lineHead);
-   const lineName=node('label',t('線別名稱 ','Tên chuyền '),lineHead),input=node('input',undefined,lineName);
-   input.setAttribute('aria-label',t('線別名稱','Tên chuyền'));change(line,'name',input);
    const originalStages=['AB','C'].flatMap(key=>(active?.[key]?.lines||[]).flatMap(row=>row.stages));
    const add=button(lineHead,t('新增工段','Thêm công đoạn'),()=>addLineStage(line,originalStages),canEdit()&&permissions.create===true);add.dataset.linesAction='add';
    const detail=usageDetail;
@@ -240,11 +245,11 @@
     showStageReferences(detail.details,box);
     button(box,t('關閉','Đóng'),()=>{usageDetail=undefined;},!busy);
    }
-   const stages=table(parent,[t('工段代碼','Mã công đoạn'),t('工段名稱','Tên công đoạn'),t('機器','Máy'),t('資產編號','Mã tài sản'),t('人數','Số người'),t('狀態與操作','Trạng thái và thao tác')]);
+   const stages=table(parent,[t('工段代碼','Mã công đoạn'),t('工段名稱','Tên công đoạn'),t('狀態與操作','Trạng thái và thao tác')]);
    const bindings=[];
    function toggleAction(parent,stage,original,saved){
     const off=stage.active===false;
-    const toggle=button(parent,off?t('恢復使用','Khôi phục sử dụng'):t('停用工段','Ngừng sử dụng'),()=>{
+    const toggle=button(parent,off?t('重新啟用','Kích hoạt lại'):t('停用工段','Ngừng sử dụng'),()=>{
      if(!host.confirm(off?t('恢復這個工段？核准後才恢復選用，既有引用保留。','Khôi phục công đoạn? Chỉ có thể chọn sau khi duyệt; giữ các tham chiếu.'):
        t('停用這個工段？核准後會從選項隱藏，既有引用保留。','Ngừng sử dụng công đoạn? Sau khi duyệt sẽ ẩn khỏi lựa chọn và giữ các tham chiếu.')))return;
      setStageActive(stage,off,saved);focusStage=stage.id;
@@ -258,8 +263,6 @@
     const r=node('tr',undefined,stages);r.dataset.linesStageId=stage.id;
     const code=field(r,t('工段代碼','Mã công đoạn'),stage,'code');code.dataset.linesStageCode='';
     const name=field(r,t('工段名稱','Tên công đoạn'),stage,'name');name.dataset.linesStageName='';
-    field(r,t('機器','Máy'),stage,'machine');field(r,t('資產編號','Mã tài sản'),stage,'assetNumber');
-    const people=field(r,t('人數','Số người'),stage,'operators','number');people.oninput=()=>{if(canEdit()&&owner()){stage.operators=Number(people.value);showDirty();}};
     const actions=node('td',undefined,r),original=approved.find(s=>s.id===stage.id),saved=prior.find(s=>s.id===stage.id);
     for(const cell of r.children){const field=cell.querySelector('input');if(field)cell.dataset.fieldLabel=field.getAttribute('aria-label');}
     const localNew=!original&&!saved;

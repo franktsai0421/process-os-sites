@@ -46,7 +46,10 @@ html:has(.master-organized){overflow-anchor:none}
 
 #data-content .lines-management .vd-actions .button {min-height:44px!important}
 .lines-management .vd-heading {scroll-margin-top:7rem}
-.lines-management .lines-group-head {display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin:16px 0 12px}
-.lines-management .lines-group-head h3 {width:100%;margin:0}
-.lines-management .lines-group-head label {display:grid;gap:4px;flex:1 1 12rem;min-width:0}
-.lines-management .lines-group-head input {box-sizing:border-box;width:100%;min-height:44px;border:1px solid #9caf9f;border-radius:5px;padding:6px 10px}
+.lines-management .lines-group-head {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:16px 0 12px}
+.lines-management .lines-group-head h3 {margin:0}
+.lines-add-dialog {width:min(28rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overscroll-behavior:contain}
+.lines-add-dialog .master-dialog-body {grid-template-columns:minmax(0,1fr)}
+.lines-add-dialog input {box-sizing:border-box;min-height:44px;font-size:1rem}
+.lines-add-dialog footer .button {min-height:46px;margin:0}
+.lines-management [data-lines-stage-id] button {min-height:46px}
