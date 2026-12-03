@@ -8,7 +8,7 @@ import {verifyPassword} from './passwords';
 import { demoLoginAllowed, demoIdentity, isDemoUser } from './demo-identities.mjs';
 import { encodeChunkedValues, decodeChunkedValues, type ChunkStorage } from './state-chunks';
 import {encodeRecordValues,decodeRecordValues,pinIdentityReadToken,type RecordStorage,type RecordRead} from './state-records';
-import { sessionRevocationEnabled, sessionRevoked, revokeSession } from './session-revocation';
+import { sessionRevocationEnabled, sessionRevoked, revokeSession, sessionCommitFence } from './session-revocation';
 import {projectCompanyState} from './site-security.mjs';
 import {effectiveDeliveryValues} from './effective-delivery.mjs';
 export type State = { revision: number; values: Record<string, string>; storage?:ChunkStorage;recordStorage?:RecordStorage;deliveryOnly?:boolean };
@@ -42,6 +42,12 @@ async function signedSession(request: Request, report?:AuthDiagnostic): Promise<
     } else if (sessionType !== 'platform') return null;
     return { id: value.id, sessionType, expires: value.expires,authEpoch:Number.isSafeInteger(value.authEpoch)?value.authEpoch:0 };
   } catch {authDiagnostic(report,'SESSION_VALIDATION_FAILED');return null; }
+}
+/** Recheck the signed actor's session inside the first LINES draft's conditional UPDATE. */
+export async function linesFirstUseSessionFence(request:Request, actorId:string) {
+  const session=await signedSession(request);
+  if (!session || session.id!==actorId) return null;
+  return sessionCommitFence(requestSessionToken(request),session.expires);
 }
 export async function verifiedSession(request: Request, report?:AuthDiagnostic): Promise<SessionIdentity | null> {
   try {

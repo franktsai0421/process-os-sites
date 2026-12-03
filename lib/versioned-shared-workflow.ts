@@ -4,7 +4,7 @@ import type { AbSharedScope } from './ipqc-ab-workflow';
 import {inventoryReadAhead} from './inventory-read-ahead.mjs';
 import {approvedHistoryQuery} from './approved-history-query';
 import {approvedVersion,approvedVersions,approvedVersionEvidence} from './approved-history';
-import {parseBeginIdentity,replayBegin,assertBeginBasis,recordBegin} from './workflow-begin';
+import {parseBeginIdentity,replayBegin,assertBeginBasis,recordBegin,type BeginIdentity} from './workflow-begin';
 import {assertFqcLocalSaveCommand} from './fqc-local-save';
 import {iqcWriteTiming} from './iqc-write-timing';
 import {fqcWriteFailureReason} from './fqc-write-failure';
@@ -13,6 +13,7 @@ import {iqcEditingRequested,iqcEditingPayload} from './iqc-editing-projection';
 import {restoreAllowed,assertRestoreAccess} from './draft-restore-access';
 import {fqcLifecycle8Command,readFqcLifecycle8MutationState,encodeFqcLifecycle8MutationState} from './fqc-lifecycle8-record-mutation';
 import {processFlowCommand,readProcessFlowMutationState,encodeProcessFlowMutationState} from './process-flow-record-mutation';
+import {linesFirstUseSessionFence} from './process-state';
 import { env } from 'cloudflare:workers';
 import {prepareEquipmentTransfer} from './state-records';
 import { readSharedStateRow, readState, identity, can, createLinesPagePermissionPhase, createMasterABPermissionPhase, createFqcPermissionPhase, createIpqcABPermissionPhase, createInventoryPermissionPhase, sameOrigin, encodeValues, stateRevisionIsCurrent, responseHeaders, type State } from './process-state';
@@ -50,8 +51,9 @@ function fqcAggregateReadAheadCommand(command:ModuleDraftCommand|undefined){
  return fqcRequiredDependencyCommand(command);
 }
 export type WorkflowAdapter<T,C extends VersionedControl<T>>={
-  key:string;scope:string;parse:(raw:string|undefined,prepared?:unknown)=>C;empty:()=>T;preparedModel?:boolean;
+  key:string;scope:string;parse:(raw:string|undefined,prepared?:unknown,firstUse?:boolean)=>C;empty:()=>T;preparedModel?:boolean;
   commitFence?:(state:State)=>{predicate:string;params:(string|number)[]}|undefined;
+  prepareFirstUse?:()=>Promise<{state:State;encode:(model:unknown)=>Promise<string>;expectedStoredValues:string}|null>;
   prepareWrite?:(command:ModuleDraftCommand|undefined)=>Promise<{state:State;encode:(model:unknown)=>Promise<string>}|null>;
   // Opt in only when access reads identity/role state, never domain content.
   permissionOnlyRead?:boolean;
@@ -84,7 +86,7 @@ export type WorkflowAdapter<T,C extends VersionedControl<T>>={
   // catalog adapters retain the separate master-delete permission.
   deletePermission?:'master.delete'|'approval.submit';
   access?:(request:Request,state:State,permissions:Record<DraftPermission,boolean>,check?:(key:string)=>boolean|Promise<boolean>)=>Promise<Record<DraftPermission,boolean>>;
-  beforeBegin?:(control:C,state:State)=>void;
+  beforeBegin?:(control:C,state:State,begin?:BeginIdentity|null)=>void;
   beforeCommand?:(control:C,command:ModuleDraftCommand,state:State)=>void;
 };
 export const openedVersion=<T>(control:VersionedControl<T>)=>control.versions.find(v=>['draft','pending','pending-test'].includes(v.status));
@@ -199,14 +201,16 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       const abBasis=isIpqcAB(request)&&adapter.scope==='ipqc-ab:module'&&selectors.get('module')==='1'&&selectors.get('actionBasis')==='1'&&[...selectors.keys()].every(k=>['module','actionBasis','caseMetadata','compact'].includes(k));
       const transferRead=equipmentTransferRead(request)&&['ipqc-ab:module','fqc','iqc'].includes(adapter.scope);
       const selectedKeys=adapter.permissionOnlyRead&&!selectors.has('restoreSaveId')?['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',adapter.key]:undefined;
-      const state=preflight&&!preflight.recordStorage?preflight:await readState({aggregateReadAhead:fqcReadAhead,keys:selectedKeys,metadataOnlyModel:transferRead||abBasis,deferDependencyHistory:true,modelKey:adapter.preparedModel?adapter.key:undefined,deferHistory:true,caseId:selectors.get('caseId'),saveId:selectors.get('restoreSaveId'),versionId:selectors.get('versionId')||selectors.get('legacyVersionId')}),phase=await phaseFor(request,state),actor=phase?phase.actor:await identity(request,state),permissions=await currentPermissions(request,state,phase);
+      const firstUse=await adapter.prepareFirstUse?.();
+      const state=firstUse?.state||(preflight&&!preflight.recordStorage?preflight:await readState({aggregateReadAhead:fqcReadAhead,keys:selectedKeys,metadataOnlyModel:transferRead||abBasis,deferDependencyHistory:true,modelKey:adapter.preparedModel?adapter.key:undefined,deferHistory:true,caseId:selectors.get('caseId'),saveId:selectors.get('restoreSaveId'),versionId:selectors.get('versionId')||selectors.get('legacyVersionId')})),phase=await phaseFor(request,state),actor=phase?phase.actor:await identity(request,state),permissions=await currentPermissions(request,state,phase);
       if(!actor||!permissions.view||phase&&!await phase.current())return reply({error:'FORBIDDEN'},403);
       const query=new URL(request.url).searchParams;
       if(query.has('permissions'))return reply({permissions,revision:state.revision,otherReviewerAvailable:otherReviewerAvailable(state,actor.id)});
       // A catalog without an adopted draft has no generation token yet. Still
       // recheck identity/permissions before skipping an unchanged full projection.
       if(query.get('since')===`state:${state.revision}`)return reply({revision:state.revision,permissions,unchanged:true});
-      const control=adapter.parse(state.values[adapter.key],state.recordStorage?.models.get(adapter.key)),flow=control.workflow;
+      const control=adapter.parse(state.values[adapter.key],state.recordStorage?.models.get(adapter.key),!!firstUse),flow=control.workflow;
+      if(firstUse&&!await stateRevisionIsCurrent(state))return reply({error:'BEGIN_BASIS_CHANGED'},409);
       // Revalidate the displayed module at its D1 revision before an explicit
       // Save or Submit. Writers and receipt readbacks always use their own reads.
       if(abBasis)return reply({abActionBasis:true,revision:state.revision,permissions,control:{workflow:flow?{
@@ -307,6 +311,8 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
       writeReceipt=adapter.key==='qualityMasterControl' && adapter.scope==='fqc' && new URL(request.url).pathname==='/api/fqc/workflow' &&
         query.size===3 && query.get('caseMetadata')==='1' && query.get('compact')==='1' && query.get('projection')==='fqc-write-receipt-v1' &&
         (body.action==='begin-v1' || body.action===undefined && ['save','submit'].includes(body.command?.action||''));
+      const begin=parseBeginIdentity(body);
+      let lostFirstUse=false;
       for(let attempt=0;attempt<4;attempt++){
         stage('required-state-read');
         let requiredPhase:Awaited<ReturnType<typeof createFqcPermissionPhase>>|null=null;
@@ -334,14 +340,34 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
           body.command.moduleAction==='save-local-v1'&&body.command.equipmentTransferRevision!==undefined&&
           ['fqc','iqc','ipqc-ab:module'].includes(adapter.scope);
         const row=transferSave?await readSharedStateRow():null;
-        const scopedWrite=(row?await prepareEquipmentTransfer(env.STATE_ARCHIVE,row,adapter.key):null)||await adapter.prepareWrite?.(body.command);
+        let firstUse:Awaited<ReturnType<NonNullable<typeof adapter.prepareFirstUse>>>|null=null;
+        let initialActor:string|undefined;
+        if(adapter.prepareFirstUse){
+          // The initial ownership probe must not read business bodies on behalf
+          // of an unsigned or unauthorized actor. Recheck on its selected row.
+          const auth=await readState({keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode']});
+          const phase=await phaseFor(request,auth);
+          if(!phase?.actor||!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);
+          if(auth.values.maintenanceMode==='1')return reply({error:'MAINTENANCE'},503);
+          const grants=await currentPermissions(request,auth,phase);
+          const action=body.command?.action;
+          const grant=begin||body.action==='begin'||action==='apply'?'edit':action;
+          if(!grants.view||grant&&Object.hasOwn(grants,grant)&&!grants[grant])return reply({error:'FORBIDDEN'},403);
+          initialActor=phase.actor.id;
+          firstUse=await adapter.prepareFirstUse();
+          if(firstUse&&!begin)return reply({error:'LINES_FIRST_USE_BEGIN_REQUIRED'},409);
+          if(firstUse&&lostFirstUse)return reply({error:'BEGIN_BASIS_CHANGED'},409);
+        }
+        const scopedWrite=firstUse||(row?await prepareEquipmentTransfer(env.STATE_ARCHIVE,row,adapter.key):null)||await adapter.prepareWrite?.(body.command);
         const state=scopedWrite?.state||requiredState||mutationState||processSaveState||processFlowState||fqcLifecycle8State||await readState({aggregateReadAhead:writeReceipt||inventoryReadAhead(request,adapter.key,adapter.scope,body)||body.action===undefined&&Object.keys(body).every(key=>key==='command')&&(isIpqcAB(request)&&['apply','restore','save','submit','withdraw','approve','return'].includes(body.command?.action||'')||fqcAggregateReadAheadCommand(body.command)&&adapter.key==='qualityMasterControl'&&adapter.scope==='fqc'&&new URL(request.url).pathname==='/api/fqc/workflow'&&!query.has('scope')),deferDependencyHistory:!adapter.needsReferenceHistory?.(body.command),modelKey:adapter.preparedModel?adapter.key:undefined,deferHistory:!adapter.needsReferenceHistory?.(body.command),allocationKey:adapter.needsFullHistory?.(body.command)?adapter.key:undefined,caseId:body.command?.caseId,saveId:body.command?.restoreSaveId}),phase=requiredPhase||await phaseFor(request,state),actor=phase?phase.actor:await identity(request,state);streamRecords=!!state.recordStorage;if(!actor)return reply({error:'LOGIN_REQUIRED'},401);
         if(state.values.maintenanceMode==='1')return reply({error:'MAINTENANCE'},503);
         stage('authorization');
         const permissions=await currentPermissions(request,state,phase);
         if(phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);
+        if(initialActor&&actor.id!==initialActor)return reply({error:'ACCOUNT_CHANGED_REOPEN_REQUIRED'},403);
+        if(firstUse&&(!permissions.view||!permissions.edit))return reply({error:'FORBIDDEN'},403);
         stage('adapter-context');
-        const control=adapter.parse(state.values[adapter.key],state.recordStorage?.models.get(adapter.key)),at=new Date().toISOString();
+        const control=adapter.parse(state.values[adapter.key],state.recordStorage?.models.get(adapter.key),!!firstUse),at=new Date().toISOString();
         if(requiredState)captureFqcRequiredBasis(state,body.command!,control);
         const context=adapter.context(control,state,{actor:{id:actor.id,name:actor.name,admin:actor.role==='admin'},at,id:()=>crypto.randomUUID(),allowed:p=>permissions[p]});
         // Existing raw fingerprints remain replay-compatible. New receipts keep
@@ -350,7 +376,7 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
         if(body.command&&(!existingReceipt||isWorkflowDigestFingerprint(existingReceipt.fingerprint)))context.commandFingerprint=await workflowCommandFingerprint(body.command);
         context.allocationIndex=state.recordStorage?.allocations.get(adapter.key);
         const previous=control.workflow?.working||openedVersion(control)?.snapshot||effectiveVersion(control)?.snapshot||adapter.empty();
-        const knownPhotos=new Set(adapter.photoIds(previous));let receipt;const begin=parseBeginIdentity(body);let beginAlreadyOpen=false;
+        const knownPhotos=new Set(adapter.photoIds(previous));let receipt;let beginAlreadyOpen=false;
         const openWorkflow=(id:()=>string)=>{
           if(control.workflow)return;
           const active=effectiveVersion(control),open=openedVersion(control);
@@ -359,8 +385,8 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
         };
         if(body.action==='begin'||begin){
           if(!permissions.edit)return reply({error:'FORBIDDEN'},403);
-          if(begin){if(!['fqc','iqc','tooling','bom','process:platform','master:AB','master:C','master:PROCESS','master:AB.catalog','master:C.catalog','master:LINES','routine-equipment','ipqc-ab:module'].includes(adapter.scope))throw new DraftConflict('INVALID_BEGIN_IDENTITY',422);const replay=replayBegin(control,begin,actor.id);if(replay){if(linesPage&&phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);return reply({revision:state.revision,receipt:replay,operationKind:'begin-v1',unchanged:true});}assertBeginBasis(control,begin);}
-          adapter.beforeBegin?.(control,state);
+          if(begin){if(!['fqc','iqc','tooling','bom','process:platform','master:AB','master:C','master:PROCESS','master:AB.catalog','master:C.catalog','master:LINES','routine-equipment','ipqc-ab:module'].includes(adapter.scope))throw new DraftConflict('INVALID_BEGIN_IDENTITY',422);const replay=replayBegin(control,begin,actor.id);if(replay){if(linesPage&&phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);return reply({revision:state.revision,receipt:replay,operationKind:'begin-v1',unchanged:true});}if(lostFirstUse)throw new DraftConflict('BEGIN_BASIS_CHANGED',409);assertBeginBasis(control,begin);}
+          adapter.beforeBegin?.(control,state,begin);
           const open=openedVersion(control);
           if(!begin&&control.workflow&&open){if(linesPage&&phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);return reply({revision:state.revision,control:visibleSharedControl(control,permissions.history,caseMetadata,adapter.draftMissing),unchanged:true});}
           beginAlreadyOpen=!!control.workflow&&!!open;
@@ -410,9 +436,9 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
         stage('version-projection');
         if(!beginAlreadyOpen)projectSharedVersion(control,actor,at,body.command?.action==='approve');
         if(begin)receipt=recordBegin(control,begin,actor.id,beginAlreadyOpen);
-        if(!await stateRevisionIsCurrent(state))continue;
+        if(!await stateRevisionIsCurrent(state)){if(firstUse)lostFirstUse=true;continue;}
         if(phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);
-        const prepared=state.recordStorage&&(!adapter.serialize||adapter.serializeModel)?new Map([[adapter.key,adapter.serializeModel?adapter.serializeModel(control):control]]):undefined;
+        const prepared=(state.recordStorage||firstUse)&&(!adapter.serialize||adapter.serializeModel)?new Map([[adapter.key,adapter.serializeModel?adapter.serializeModel(control):control]]):undefined;
         // A newly adopted module has no existing key to iterate in record storage.
         // Register its key while keeping the trusted prepared model as the body.
         const values={...state.values,...(!prepared?{[adapter.key]:adapter.serialize?adapter.serialize(control):JSON.stringify(control)}:{[adapter.key]:state.values[adapter.key]??'null'}),...adapter.projectValues?.(control)};
@@ -425,9 +451,13 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
         if(!linesPage&&(begin||(['fqc','iqc'].includes(adapter.scope)&&!!body.command)||adapter.key==='masterDataControl'&&['master:AB.catalog','master:C.catalog','master:LINES'].includes(adapter.scope)||adapter.key==='bomMasterControl'&&adapter.scope==='bom'&&body.command?.action==='save'&&body.command.moduleAction==='save-local-v1'||adapter.key==='routineEquipmentControl'&&adapter.scope==='routine-equipment')&&!await identity(request,state))return reply({error:'LOGIN_REQUIRED'},401);
         stage('state-cas');
         const fence=adapter.commitFence?.(state);
+        const firstSession=firstUse?await linesFirstUseSessionFence(request,actor.id):null;
+        if(firstUse&&!firstSession)return reply({error:'LOGIN_REQUIRED'},401);
         const statement='UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?';
-        const changed=await env.DB.prepare(fence?statement+' AND '+fence.predicate:statement).bind(state.revision+1,encoded,at,state.revision,...(fence?.params||[])).run();
-        if(changed.meta.changes!==1)continue;
+        const firstPredicate=firstUse&&firstSession?' AND "values"=? AND ('+firstSession.predicate+')':'';
+        const changed=await env.DB.prepare(statement+(fence?' AND '+fence.predicate:'')+firstPredicate)
+          .bind(state.revision+1,encoded,at,state.revision,...(fence?.params||[]),...(firstUse&&firstSession?[firstUse.expectedStoredValues,...firstSession.params]:[])).run();
+        if(changed.meta.changes!==1){if(firstUse)lostFirstUse=true;continue;}
         stage('response');
         if(transferSave&&equipmentTransferView(request))return reply({revision:state.revision+1,requestId,receipt});
         return reply({revision:state.revision+1,control:visibleSharedControl(control,permissions.history,caseMetadata,adapter.draftMissing),receipt,requestId,...(begin?{operationKind:'begin-v1'}:{})});

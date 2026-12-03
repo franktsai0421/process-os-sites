@@ -321,12 +321,14 @@
   dataView = function () {
     return `<section class="page"><div class="tabs master-tabs"><button class="tab master-tab ${state.masterSection !== 'lines' && state.masterScope === 'AB' ? 'active' : ''}" data-master-scope="AB">AB 產線與類別</button><button class="tab master-tab ${state.masterSection !== 'lines' && state.masterScope === 'C' ? 'active' : ''}" data-master-scope="C">C 產線與類別</button><button class="tab master-tab" data-tab="bom">BOM 資料</button><button class="tab master-tab ${state.masterSection === 'lines' ? 'active' : ''}" data-tab="line-admin">線別與工段管理</button><button class="tab master-tab" data-tab="process-master">流程資料</button><button class="tab master-tab" data-tab="users">使用者與權限</button></div><div id="data-content">${projected?'':masterView()}</div></section>`;
   };
-  function approvedLinesOnly(content) {
+  function approvedLinesOnly(content,reason) {
     const sync=window.ProcessSync,d=sync?.destination,catalog=sync?.catalog;
     if(sync?.protected!==true||sync.deliveryProjection!==true||sync.requiresReload||sync.expired||!sync.identity?.id||sync.identity.id!==currentUser?.id||currentUser?.enabled===false||currentUser?.deletedAt||currentUser?.cells?.['lines.view']!==true||d?.view!=='data'||d.dataTab!=='line-admin'||d.module!=='lines'||d.key!=='data:line-admin'||catalog?.format!=='PROCESS_RUNTIME_CATALOG_V1'||!['AB','C'].every(scope=>catalog.loadedScopes?.includes(scope))||!Array.isArray(catalog.routing?.lines))throw Error('LINES_VIEW_RELOAD_REQUIRED');
     const vi=(document.documentElement.lang||'').toLowerCase().startsWith('vi'),rows=catalog.routing.lines,t=(zh,vn)=>vi?vn:zh;
     if(rows.some(line=>!line||typeof line.code!=='string'||!Array.isArray(line.stages)||line.stages.some(stage=>!stage||typeof stage.code!=='string')))throw Error('LINES_VIEW_RELOAD_REQUIRED');
-    content.innerHTML=`<p role="status" data-i18n-skip="true">${t('尚未完成獨立草稿資料切換；目前僅查看已核准資料。','Bản nháp độc lập chưa được chuyển đổi; chỉ xem dữ liệu đã duyệt.')}</p><section class="panel" data-lines-readonly data-i18n-skip="true"><h3>${t('線別與工段管理','Chuyền và công đoạn')}</h3><p role="status">${t('目前僅查看已核准的線別與工段；此畫面不修改或保存資料。','Chỉ xem chuyền và công đoạn đã duyệt; màn hình này không sửa hoặc lưu dữ liệu.')}</p><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px">${rows.map(line=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere"><h4>${safe(line.code)} · ${safe(line.name||line.code)}</h4>${line.stages.length?`<ol>${line.stages.map(stage=>`<li>${safe(stage.code)} · ${safe(stage.name||stage.code)}</li>`).join('')}</ol>`:`<p>${t('尚無已核准工段','Chưa có công đoạn đã duyệt')}</p>`}</article>`).join('')||`<p>${t('尚無已核准線別','Chưa có chuyền đã duyệt')}</p>`}</div></section>`;
+    const notice=reason==='ineligible'?t('目前無法從已核准資料開啟獨立草稿；請先核對現行版本。','Chưa thể mở bản nháp độc lập từ dữ liệu đã duyệt. Vui lòng kiểm tra phiên bản hiện hành.'):
+      reason==='viewer'?t('此帳號可查看已核准的線別與工段。','Tài khoản này có thể xem chuyền và công đoạn đã duyệt.'):t('尚未完成獨立草稿資料切換；目前僅查看已核准資料。','Bản nháp độc lập chưa được chuyển đổi; chỉ xem dữ liệu đã duyệt.');
+    content.innerHTML=`<p role="status" data-i18n-skip="true">${notice}</p><section class="panel" data-lines-readonly data-i18n-skip="true"><h3>${t('線別與工段管理','Chuyền và công đoạn')}</h3><p role="status">${t('目前僅查看已核准的線別與工段；此畫面不修改或保存資料。','Chỉ xem chuyền và công đoạn đã duyệt; màn hình này không sửa hoặc lưu dữ liệu.')}</p><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px">${rows.map(line=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere"><h4>${safe(line.code)} · ${safe(line.name||line.code)}</h4>${line.stages.length?`<ol>${line.stages.map(stage=>`<li>${safe(stage.code)} · ${safe(stage.name||stage.code)}</li>`).join('')}</ol>`:`<p>${t('尚無已核准工段','Chưa có công đoạn đã duyệt')}</p>`}</article>`).join('')||`<p>${t('尚無已核准線別','Chưa có chuyền đã duyệt')}</p>`}</div></section>`;
   }
   function selectDataTab(tab, push = false) {
     if (!['AB','C','bom','line-admin','process-master','users','web-feedback'].includes(tab)) tab='AB';
@@ -344,7 +346,15 @@
     if(tab==='line-admin'){
       // The pre-cutover page cannot borrow either catalog's draft or rights.
       content.dataset.activeTab=tab;dataError=null;dataReady=Promise.resolve();
-      try{approvedLinesOnly(content);}catch(error){dataError=error;content.innerHTML=`<section class="panel" data-line-permission-notice role="alert"><h3>${document.documentElement.lang==='vi'?'Chuyền và công đoạn':'線別與工段管理'}</h3><p>${document.documentElement.lang==='vi'?'Chưa xác minh được dữ liệu đã duyệt; hãy tải lại để kiểm tra.':'尚無法核對已核准資料；請重新載入確認。'}</p></section>`;}
+      try{
+        approvedLinesOnly(content);
+        if(window.location?.origin==='https://process-os-test.franktsai0421.chatgpt.site'&&
+           control.pageDraftLayout===undefined&&control.linesDraftLayout===undefined){
+          const url=new URL(location.href);
+          if(push&&url.searchParams.get('dataTab')!==tab){url.searchParams.set('dataTab',tab);history.pushState({...history.state,dataTab:tab},'',url);}
+          window.ProcessMasterPages.mount(content,{page:'LINES',approvedFallback:approvedLinesOnly});
+        }
+      }catch(error){dataError=error;content.innerHTML=`<section class="panel" data-line-permission-notice role="alert"><h3>${document.documentElement.lang==='vi'?'Chuyền và công đoạn':'線別與工段管理'}</h3><p>${document.documentElement.lang==='vi'?'Chưa xác minh được dữ liệu đã duyệt; hãy tải lại để kiểm tra.':'尚無法核對已核准資料；請重新載入確認。'}</p></section>`;}
       bindTabButtons();return;
     }
     if(tab==='web-feedback'){
@@ -1183,7 +1193,7 @@
     control: () => control,
     canLeave:()=>!shared.busy()&&!window.ProcessMasterPages?.busy()&&!window.MasterAdminUI?.departureBusy?.(),
     navigation:{
-      get departure(){if(usesMasterPage(state.dataTab))return window.ProcessMasterPages?.departure();return moduleDeparture ||= Object.assign(window.VersionDraftUI.createDeparture({
+      get departure(){if(state.dataTab==='line-admin'||usesMasterPage(state.dataTab))return window.ProcessMasterPages?.departure();return moduleDeparture ||= Object.assign(window.VersionDraftUI.createDeparture({
         root:()=>document.querySelector('#data-content'),flow:()=>shared.flow(departureScope()),ownsRuntimeLocal:()=>true,
         sharedOwned:()=>false,
         context:()=>[departureScope(),shared.flow(departureScope())?.generation,deliveryGeneration,shared.permissions(departureScope())?.save,shared.permissions(departureScope())?.edit],
