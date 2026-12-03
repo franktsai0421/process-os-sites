@@ -67,7 +67,7 @@ export function createMasterPageApprovedHistory(page:Page,getRoot:()=>unknown):N
   // keep their original AB/C identities and must never be offered as LINES.
   const legacyScopes=originalIds?.size===0?[]:page==='LINES'?['AB','C']:[page];
   const legacy=legacyScopes.flatMap(scope=>metadata(control(scope)).filter(v=>(!originalIds||originalIds.has(v.id))&&!modernIds.has(legacyMasterPageId(page,scope,v.id))).map(v=>({...v,id:legacyMasterPageId(page,scope,v.id),sourceScope:'master:'+scope,sourceVersionId:v.id,sourcePart:scope})));
-  const modernHistory=metadata(modern).filter(row=>originalIds?.size!==0||!row.id.startsWith('page-baseline:LINES:'));
+  const modernHistory=metadata(modern).filter(row=>originalIds?.size!==0||row.approvalEvidence?.kind==='approved-case'&&!row.id.startsWith('page-baseline:LINES:'));
   return [...legacy,...modernHistory].reverse();
  };
  return {metadata:rows,async version(id){

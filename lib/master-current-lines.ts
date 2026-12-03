@@ -1,4 +1,6 @@
 import {createHash} from 'node:crypto';
+import {approvedVersionEvidence} from './approved-history';
+import type {VersionedControl, NumericVersion} from './versioned-shared-workflow';
 import {masterCatalogRowId} from './master-document-boundary';
 import {cloneDraft, DraftConflict, sameDraftValue, stableDraftJSON} from './shared-draft';
 
@@ -67,9 +69,17 @@ function proveOriginal(owner: Owner, body: unknown, versions: Row[], flow: unkno
   requireProof(flow.schemaVersion === 3 && flow.scope === 'master:'+owner && key(flow.generation) &&
     Number.isSafeInteger(flow.revision) && Number(flow.revision) >= 0 && flow.baseId === version.id &&
     object(flow.active) && object(flow.active.content) && object(flow.receipts));
+  retained.add(flow.generation);
   const live = flow.active.content;
   requireProof(sameDraftValue(live, body) || sameDraftValue(live, nativeView(body, owner)));
   const cases = rows(flow.cases), saves = rows(flow.saves);
+  const currentReview = cases.find(review => review.id === version.id);
+  if (currentReview) {
+    requireProof(object(currentReview.actor) && currentReview.status === 'approved' && sameDraftValue(currentReview.content,version.snapshot));
+    const control = {versions:[version],activeVersionId:version.id,workflow:flow};
+    requireProof(approvedVersionEvidence(control as unknown as VersionedControl<Row>,
+      version as unknown as NumericVersion<Row>,true)?.kind === 'approved-case');
+  }
   const pending = cases.filter(review => review.status === 'pending');
   requireProof(open.length <= 1 && (flow.pendingId === null ? !pending.length :
     pending.length === 1 && pending[0].id === flow.pendingId && open[0]?.id === flow.pendingId));
@@ -114,17 +124,17 @@ function proveOriginal(owner: Owner, body: unknown, versions: Row[], flow: unkno
   for (const [operation, receipt] of Object.entries(flow.receipts)) {
     requireProof(object(receipt) && object(receipt.result));
     retained.add(operation);
-    for (const id of [receipt.result.operationId, receipt.result.savedId, receipt.result.caseId])
+    for (const id of [receipt.result.operationId, receipt.result.savedId, receipt.result.caseId, receipt.result.generation])
       if (typeof id === 'string') retained.add(id);
   }
   return version.id;
 }
 
-function partition(scope: 'AB'|'C', body: Row, stageCodes: Set<string>, productCodes: Set<string>, lineIds: Set<string>) {
+function partition(scope: 'AB'|'C', body: Row, stageCodes: Set<string>, productCodes: Set<string>) {
   const expected = scope === 'AB' ? ['A','B'] : ['C'];
   const lines = rows(body.lines);
   requireProof(lines.length === expected.length && expected.every(code => lines.some(line => line.code === code)));
-  const routes = new Map<string, Set<string>>();
+  const routes = new Map<string, Set<string>>(), lineIds = new Set<string>();
   for (const line of lines) {
     requireProof(key(line.code) && typeof line.name === 'string');
     reserve(lineIds, Object.hasOwn(line,'id') ? line.id : masterCatalogRowId('lines',line));
@@ -183,9 +193,9 @@ export function currentLinesFirstUse(input: unknown) {
   }
   const proof = new Map<Owner,string>();
   for (const owner of originalOwners) proof.set(owner, proveOriginal(owner,active[owner],versions,flows[owner],retained));
-  const stageCodes = new Set<string>(), productCodes = new Set<string>(), lineIds = new Set<string>();
-  const snapshot = {AB:partition('AB',active.AB as Row,stageCodes,productCodes,lineIds),
-    C:partition('C',active.C as Row,stageCodes,productCodes,lineIds)};
+  const stageCodes = new Set<string>(), productCodes = new Set<string>();
+  const snapshot = {AB:partition('AB',active.AB as Row,stageCodes,productCodes),
+    C:partition('C',active.C as Row,stageCodes,productCodes)};
   for (const [stage, templates] of Object.entries(active.PROCESS as Row)) {
     requireProof(stageCodes.has(stage));
     rows(templates);

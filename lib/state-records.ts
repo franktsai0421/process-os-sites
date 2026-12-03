@@ -651,6 +651,16 @@ export async function prepareCurrentLinesFirstUse(bucket:Bucket,row:{revision:nu
    if(object(flow)&&object(flow.active)){
     flow.active.content=await open(flow.active.content);
     flow.working=await open(flow.working);
+    if(!Array.isArray(flow.cases))return firstUseUnavailable();
+    const reviews=flow.cases.filter(c=>object(c)&&c.id===model.versions[index].id);
+    if(reviews.length>1)return firstUseUnavailable();
+    if(reviews.length){
+     const reviewed=reviews[0];
+     // Use this selected approval's already verified body. An unrelated
+     // archive object cannot impersonate the immutable approved snapshot.
+     if(!sameDraftValue(currentStoredBody(reviewed.content),currentStoredBody(original.versions[index].snapshot)))return firstUseUnavailable();
+     reviewed.content=model.versions[index].snapshot;
+    }
     if(scope==='PROCESS')continue;
     // Only matching open slots can prove live unrelated catalog work. Never
     // open historical saves, closed cases, linked PROCESS or attachment bodies.

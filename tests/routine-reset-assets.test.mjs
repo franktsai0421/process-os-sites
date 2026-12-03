@@ -16,9 +16,9 @@ const moldExistingAssetBaselines = [
   ['delivery-navigation.js','20261127-canvas-recovery'],
   ['routine-iqc.js','20261130-start-lock']
 ];
-const priorShell=shell.replace('master-page-editor.js?v=20261203-lines-stage-review1','master-page-editor.js?v=20261114-lines-flow-review1')
+const priorShell=shell.replace('master-page-editor.js?v=20261203-lines-first-use1','master-page-editor.js?v=20261114-lines-flow-review1')
   .replace('master-review.js?v=20261203-lines-only1','master-review.js?v=20261110-account-pages1')
-  .replace('master-data.js?v=20261203-lines-only1','master-data.js?v=20261114-lines-flow-review1')
+  .replace('master-data.js?v=20261203-lines-first-use1','master-data.js?v=20261114-lines-flow-review1')
   .replace('master-shared-client.js?v=20261203-lines-only1','master-shared-client.js?v=20261114-lines-flow-review1')
   .replace('master-admin-ui.js?v=20261203-lines-only1','master-admin-ui.js?v=20261105-abc-local-save1')
   .replace('fqc-master.js?v=20261202-fqc-entry','fqc-master.js?v=20261202-equipment-catalog')

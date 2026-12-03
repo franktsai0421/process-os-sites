@@ -65,7 +65,7 @@ void test('changed integrated client, modules and stylesheets cache tags are exp
   'page-draft-merge.js':'20261114-lines-flow-review1',
   'master-page-transfer.js':'20261110-account-pages1',
   'master-page-approved-history.js':'20261110-account-pages1',
-  'master-page-editor.js':'20261203-lines-stage-review1',
+  'master-page-editor.js':'20261203-lines-first-use1',
   'local-draft-recovery.js':'20261103-fqc-generation1',
   'shared-draft-client.js':'20261202-fqc-receipt',
   'process-authoring-v3.js':'20261127-canvas-recovery',
@@ -84,7 +84,7 @@ void test('changed integrated client, modules and stylesheets cache tags are exp
   'bom-workspace.js':'20261105-bom-atomic1',
   'master-admin-ui.js':'20261203-lines-only1',
   'master-shared-client.js':'20261203-lines-only1',
-  'master-data.js':'20261203-lines-only1',
+  'master-data.js':'20261203-lines-first-use1',
  };
  for(const [asset,version]of Object.entries(versions))assert.deepEqual(references.filter(value=>value.split('?')[0]===asset),[asset+'?v='+version]);
 });
