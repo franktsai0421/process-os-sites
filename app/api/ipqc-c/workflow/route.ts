@@ -190,7 +190,7 @@ export async function POST(request:Request) {
       if(!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);
       const knownPhotos=new Set((control.workflow?.working||openIpqc(control)?.snapshot||activeIpqc(control)?.snapshot)?.items.flatMap(item=>item.mediaItems.map(photo=>photo.id))||[]);
       let products: {code:string; stages:string[]}[] | undefined;
-      const currentProducts=()=>products??=(ipqcCMasterSource(state.values.masterDataControl)?.products||[]);
+      const currentProducts=()=>products??=(ipqcCMasterSource(state.values.masterDataControl,true)?.products||[]);
       const at=new Date().toISOString();
       const context=ipqcWorkflowContext(control,{actor:{id:actor.id,name:actor.name,admin:actor.role==='admin'},at,id:()=>crypto.randomUUID(),
         allowed:permission=>permissions[permission]},currentProducts);

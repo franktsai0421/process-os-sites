@@ -72,7 +72,7 @@ export async function visibleAssetReference(
      const source=approvedMasterProcessSource(master);
      active.PROCESS=source.content;approvedIds.add(source.versionId);
     }else{
-     const catalog=approvedMasterPageCatalog(master,scope);
+     const catalog=approvedMasterPageCatalog(master,scope,'full');
      active[scope]=catalog.content;approvedIds.add(catalog.sources.catalog.versionId);
     }
    }

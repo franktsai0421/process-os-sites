@@ -140,10 +140,12 @@
   };
   api.isCurrentQualityReviewDenial=(token,name)=>{const entry=qualityDenials.get(token);return !!entry&&entry.name===name&&qualityAccessCurrent(entry.basis);};
   const preparedDestinations=new WeakMap();
+  let restoredCatalogRead=null;
   const destinationError=(message,status)=>Object.assign(Error(message),{status});
-  api.prepareDestination = async (target,signal) => {
+  async function prepareDestination(target,signal,catalogOnly=false) {
     if(api.requiresReload||!api.identity?.id)throw destinationError('LOGIN_REQUIRED',401);
-    const qualityRead=++qualityReadSequence,qualityIdentity=api.identity,owner=api.captureDelivery(),query=new URLSearchParams();qualityAccessBasis=null;
+    const qualityRead=catalogOnly?qualityReadSequence:++qualityReadSequence,qualityIdentity=api.identity,owner=api.captureDelivery(),query=new URLSearchParams();
+    if(!catalogOnly)qualityAccessBasis=null;
     for(const key of ['system','view','dataTab'])if(typeof target[key]==='string'&&target[key])query.set(key,target[key]);
     const response=await fetch('/api/process-bootstrap?'+query,{cache:'no-store',headers:{'X-Process-Media':'deferred-v1',...authHeaders()},signal:signal?AbortSignal.any([signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000)});
     const payload=await response.json().catch(()=>null);
@@ -157,6 +159,17 @@
     if(payload.deliveryProjection!==true||!Number.isSafeInteger(payload.revision)||!payload.values||Array.isArray(payload.values)||typeof payload.values!=='object'||!Object.values(payload.values).every(v=>typeof v==='string')||payload.catalog?.format!=='PROCESS_RUNTIME_CATALOG_V1'||!destination||!policy||!(destination.view==='data'?Object.hasOwn(policy.deliveryTabs,destination.dataTab):Object.hasOwn(policy.deliveryViews,destination.view))||destination.key!==policy.destinationKey(destination)||!['process','quality'].includes(destination.system)||target.view&&target.view!==destination.view||target.dataTab&&target.dataTab!==destination.dataTab)throw destinationError('BOOTSTRAP_INVALID_PROJECTION',503);
     const handle=Object.freeze({destination:Object.freeze({...destination})});
     preparedDestinations.set(handle,{payload,owner,signal,qualityIdentity,qualityRead});return handle;
+  }
+  api.prepareDestination=(target,signal)=>prepareDestination(target,signal);
+  api.refreshApprovedCatalog = async minimumRevision => {
+    const target=api.destination;
+    if(!api.deliveryProjection||!target||!Number.isSafeInteger(minimumRevision)||minimumRevision<0)throw destinationError('CATALOG_READBACK_REQUIRED',409);
+    const handle=await prepareDestination(target,undefined,true);
+    const {payload,owner}=preparedDestinations.get(handle);preparedDestinations.delete(handle);
+    if(api.destination!==target||!api.isCurrentDelivery(owner)||payload.destination.system!==target.system||payload.destination.key!==target.key)throw destinationError('DELIVERY_SUPERSEDED',0);
+    if(payload.revision<minimumRevision||payload.revision<api.revision)throw destinationError('CATALOG_READBACK_REQUIRED',409);
+    // This read may race another approval. Only install its catalog, retaining the exact current user, values and working destination.
+    if(payload.revision>=(api.catalogRevision||0)){api.catalog=payload.catalog;api.catalogRevision=payload.revision;restoredCatalogRead={owner,revision:payload.revision};}
   };
   api.validateDestination = handle => {
     const prepared=preparedDestinations.get(handle);
@@ -243,7 +256,9 @@
       api.deliveryProjection=true;
       api.features=Object.freeze({pieceCalibration:shared.features?.pieceCalibration===true,moldInspection:shared.features?.moldInspection===true,moldInspectionReset:shared.features?.moldInspectionReset===true,webFeedback:shared.features?.webFeedback===true,accessEvents:Array.isArray(shared.features?.accessEvents)?shared.features.accessEvents.filter(value=>typeof value==='string'):[]});
       api.writableKeys=Array.isArray(shared.writableKeys)?shared.writableKeys:[];
-      api.catalog=shared.catalog;
+      if(!restoredCatalogRead||!api.isCurrentDelivery(restoredCatalogRead.owner)||shared.revision>=restoredCatalogRead.revision){
+        api.catalog=shared.catalog;api.catalogRevision=shared.revision;restoredCatalogRead=null;
+      }
       api.destination=shared.destination||null;
     }
     sharedValues = new Map(

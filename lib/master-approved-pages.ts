@@ -1,6 +1,7 @@
 import {cloneDraft,DraftConflict,sameDraftValue} from './shared-draft';
 import {assertMasterPageContent} from './master-page-boundary';
 import {isLinesOnlyMaster} from './master-layout.mjs';
+import {selectableMasterCatalog} from './master-stage-availability';
 import {normalizeMasterSnapshot} from './master-snapshot';
 export {isLinesOnlyMaster,hasIndependentMasterLines} from './master-layout.mjs';
 type Page='AB'|'C'|'LINES';
@@ -26,10 +27,11 @@ export function approvedMasterPageSource(root:Root,page:Page) {
  return {scope:'master:'+scope,content:cloneDraft(projected),versionId:version!.id as string};
 }
 // This reference composition is not a new immutable approved version.
-export function approvedMasterPageCatalog(root:Root,page:'AB'|'C') {
+export function approvedMasterPageCatalog(root:Root,page:'AB'|'C',view:'selectable'|'full'|'validation'='selectable') {
  const catalog=approvedMasterPageSource(root,page),lines=approvedMasterPageSource(root,'LINES'),partition=lines.content[page] as Record<string,unknown>;
+ const full={...catalog.content,lines:partition.lines};
  return {kind:'approved-page-composition-v1' as const,sources:{catalog:{scope:catalog.scope,versionId:catalog.versionId},
-   lines:{scope:lines.scope,versionId:lines.versionId}},content:cloneDraft({...catalog.content,lines:partition.lines})};
+   lines:{scope:lines.scope,versionId:lines.versionId}},content:cloneDraft(view==='full'?full:selectableMasterCatalog(full,view==='validation'))};
 }
 
 // PROCESS has a separate approval pointer. Active JSON or a companion page's

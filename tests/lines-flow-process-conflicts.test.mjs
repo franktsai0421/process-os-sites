@@ -72,14 +72,57 @@ void test('PROCESS PR102 late photo append after choose-theirs preserves accepte
  let entered,release;const sent=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);x.intercept(async(_url,options,send)=>{const response=await send();if(options.body&&JSON.parse(options.body).command?.action==='save'){entered();await gate;}return response;});
  const pending=x.bridge.execute('PROCESS','save');await x.choose('用對方的');await sent;await x.stage([...own.mediaItems,photo('late-tail')],[...template,'mediaItems']);release();await pending;x.intercept(null);assert(x.bridge.localDirty('PROCESS'));const result=await x.bridge.execute('PROCESS','save'),saved=result.control.workflow.saved.content['A-CUT'][1];assert.equal(saved.media,'peer-primary');assert.equal(saved.mediaItems[0].src,'peer-primary');assert(saved.mediaItems.some(row=>row.src==='peer-tail'));assert(saved.mediaItems.some(row=>row.src==='late-tail'));assert.equal(x.posts().length,2);
 });
-void test('PROCESS actual missing-stage button stages defaults and stable new IDs locally; only Save shares it',async t=>{
- const x=await setup(t),app=fs.readFileSync('public/process/app.js','utf8'),ast=ts.createSourceFile('app.js',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),names=['defaultTemplatesForStage','mergeRequiredProcessPresets','processMasterReferenceStage','processMasterCatalogTemplates'];
- const functions=names.map(name=>{const declaration=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration);return declaration.getText(ast);});
- const constants=['PROCESS_TEMPLATE_PRESETS','PROCESS_TEMPLATE_PRESET_VERSION'].map(name=>{const statement=ast.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>item.name.getText(ast)===name));assert(statement);return statement.getText(ast);});
- await x.f.mutateValues(values=>{const root=JSON.parse(values.masterDataControl);root.active.AB.lines[0].stages.push({id:'missing-approved-stage',code:'A-MISSING',name:'Approved missing stage'});values.masterDataControl=JSON.stringify(root);});
- const bar=x.box.document.createElement('div');bar.className='process-master-actions';x.box.document.body.append(bar);let paints=0;
- x.box.routing={lines:[{code:'A',stages:[{code:'A-CUT'},{code:'A-MISSING'}]}]};x.box.currentProcessMasterData=x.draft;x.box.editableProcessMasterData=x.draft;x.box.hasPermission=key=>key==='templates.create';x.box.processMasterText=zh=>zh;x.box.MasterDataWorkflow={shared:x.bridge};x.box.repaintProcessMasterPage=()=>paints++;x.box.toast=message=>assert.fail(message);
- vm.runInContext(constants.concat(functions).join('\n'),x.box);const start=app.indexOf('    const missingStages=routing.lines.flatMap'),end=app.indexOf('    const addMasterTemplate =',start);assert(start>0&&end>start);vm.runInContext(app.slice(start,end),x.box);const button=bar.querySelector('button');assert(button);const row=x.f.row();await button.onclick();assert.equal(paints,1);assert.equal(x.posts().length,0);assert.deepEqual(x.f.row(),row);const additions=copy(x.draft()['A-MISSING']);assert.equal(additions.filter(item=>item.presetKey).length,5);assert.equal(new Set(additions.map(item=>item.id)).size,additions.length);assert(additions.every(item=>!item.machineIds.length));const saved=await x.bridge.execute('PROCESS','save');assert.equal(x.posts().length,1);assert.deepEqual(copy(saved.control.workflow.saved.content['A-MISSING']),additions);assert.equal(JSON.parse((await x.f.decoded()).masterDataControl).active.PROCESS['A-MISSING'],undefined);
+for (const action of ['fill', 'add']) void test('PROCESS explicit '+action+' assigns only the chosen missing stage; only Save shares it',async t=>{
+ const x=await setup(t), {box}=x, doc=box.document;
+ const app=fs.readFileSync('public/process/app.js','utf8');
+ const ast=ts.createSourceFile('app.js',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const names=['defaultTemplatesForStage','mergeRequiredProcessPresets','processMasterReferenceStage','processMasterCatalogTemplates',
+   'processMasterAssignmentLines','processMasterAssignmentControls','bindProcessMasterAssignment','processMasterText'];
+ const functions=names.map(name=>{
+   const declaration=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);
+   assert(declaration,name);return declaration.getText(ast);
+ });
+ const constants=['PROCESS_TEMPLATE_PRESETS','PROCESS_TEMPLATE_PRESET_VERSION','escapeHtml'].map(name=>{
+   const statement=ast.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>item.name.getText(ast)===name));
+   assert(statement,name);return statement.getText(ast);
+ });
+ await x.f.mutateValues(values=>{
+   const root=JSON.parse(values.masterDataControl),lines=root.active.AB.lines;
+   lines[0].stages.push({id:'a-missing',code:'A-MISSING',name:'New approved stage'},{id:'a-other',code:'A-OTHER',name:'Unassigned'});
+   lines.push({id:'line-b',code:'B',name:'Second line',stages:[{id:'b-other',code:'B-OTHER',name:'Other line'}]});
+   values.masterDataControl=JSON.stringify(root);
+ });
+ const lines=JSON.parse((await x.f.decoded()).masterDataControl).active.AB.lines;
+ Object.assign(box.ProcessSync,{deliveryProjection:true,catalog:{routing:{lines}}});
+ let paints=0;
+ Object.assign(box,{routing:{lines},editableProcessMasterData:x.draft,hasPermission:key=>key==='templates.create',
+   MasterDataWorkflow:{shared:x.bridge},repaintProcessMasterPage:()=>paints++,toast:message=>assert.fail(message),
+   Option:function(text,value){const option=doc.createElement('option');option.textContent=text;option.value=value;return option;}});
+ vm.runInContext(constants.concat(functions).join('\n'),box);
+ const bar=doc.createElement('div');doc.body.append(bar);bar.innerHTML=box.processMasterAssignmentControls();
+ const line=bar.querySelector('#process-master-line'),stage=bar.querySelector('#process-master-stage');
+ const add=bar.querySelector('#add-master-template'),fill=bar.querySelector('#process-master-fill-stage');
+ stage.add=option=>stage.append(option); // The bounded DOM has append but no HTMLSelectElement.add.
+ box.bindProcessMasterAssignment();
+ assert.deepEqual([line.value,stage.value],['','']);assert.equal(line.firstElementChild.value,'');assert.equal(stage.firstElementChild.value,'');
+ assert(stage.disabled&&add.disabled&&fill.disabled);assert(fill.hidden);
+ const before=copy(x.draft()),row=x.f.row();
+ await add.click();await fill.click();assert.deepEqual(copy(x.draft()),before);
+ line.value='B';line.onchange();assert.deepEqual(stage.children.map(option=>option.value),['','B-OTHER']);
+ line.value='A';line.onchange();assert.deepEqual(stage.children.map(option=>option.value),['','A-CUT','A-MISSING','A-OTHER']);
+ assert.equal(stage.value,'');assert(add.disabled&&fill.disabled);
+ stage.value='A-CUT';stage.onchange();assert(fill.hidden);assert(!add.disabled);
+ stage.value='A-MISSING';stage.onchange();assert(!add.disabled&&!fill.disabled&&!fill.hidden);
+ await (action==='fill'?fill:add).click();
+ assert.equal(paints,1);assert.equal(x.posts().length,0);assert.deepEqual(x.f.row(),row);
+ const {['A-MISSING']:assigned,...unchanged}=copy(x.draft());
+ assert.deepEqual(unchanged,before);assert.equal(unchanged['A-OTHER'],undefined);assert.equal(unchanged['B-OTHER'],undefined);
+ assert.equal(assigned.filter(item=>item.presetKey).length,5);assert.equal(assigned.length,action==='fill'?5:6);
+ assert.equal(new Set(assigned.map(item=>item.id)).size,assigned.length);assert(assigned.every(item=>!item.machineIds.length));
+ if(action==='add'){const custom=assigned.find(item=>!item.presetKey);assert.match(custom.id,/^A-MISSING-CUSTOM-/);assert(x.bridge.isLocalProcessInsert('template',custom.catalogKey));}
+ const saved=await x.bridge.execute('PROCESS','save');
+ assert.equal(x.posts().length,1);assert.deepEqual(copy(saved.control.workflow.saved.content),{...before,'A-MISSING':assigned});
+ assert.deepEqual(JSON.parse((await x.f.decoded()).masterDataControl).active.PROCESS,before);
 });
 void test('PROCESS no-conflict Save reads one comparison before its single CAS; dialog choices retain a fresh second read',async t=>{
  const x=await setup(t);await x.stage('One explicit Save');const start=x.calls.length;await x.bridge.execute('PROCESS','save');const calls=x.calls.slice(start),post=calls.findIndex(row=>row.body);assert.equal(calls.slice(0,post).filter(row=>!row.body).length,1);assert.equal(calls.filter(row=>row.body).length,1);assert(Number.isSafeInteger(calls[post].body.command.expectedRevision));

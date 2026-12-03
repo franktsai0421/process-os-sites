@@ -16,7 +16,16 @@ const moldExistingAssetBaselines = [
   ['delivery-navigation.js','20261127-canvas-recovery'],
   ['routine-iqc.js','20261130-start-lock']
 ];
-const priorShell=shell.replace('master-page-editor.js?v=20261203-lines-first-use1','master-page-editor.js?v=20261114-lines-flow-review1')
+const stageReviewPredecessors = {
+  'app.js':'20261125-machine-reference2', 'master-admin-ui.js':'20261203-lines-only1',
+  'master-data.js':'20261203-lines-first-use1', 'master-page-editor.js':'20261203-lines-first-use1',
+  'data-safety.js':'20260907-2500', 'master-shared-client.js':'20261203-lines-only1', 'shared-draft-client.js':'20261202-fqc-receipt', 'shared-state.js':'20261201-test-mold', 'master-review.js':'20261203-lines-only1', 'master-page-approved-history.js':'20261110-account-pages1',
+  'master-page-transfer.js':'20261110-account-pages1', 'ipqc-ab.js':'20261201-ab-save-frequency',
+  'ipqc-c.js':'20261126-full-item-code1',
+};
+const beforeStageReview = Object.entries(stageReviewPredecessors).reduce((value,[name,version]) =>
+  value.replace(name+'?v=20261203-lines-stage-review1',name+'?v='+version),shell);
+const priorShell=beforeStageReview.replace('master-page-editor.js?v=20261203-lines-first-use1','master-page-editor.js?v=20261114-lines-flow-review1')
   .replace('master-review.js?v=20261203-lines-only1','master-review.js?v=20261110-account-pages1')
   .replace('master-data.js?v=20261203-lines-first-use1','master-data.js?v=20261114-lines-flow-review1')
   .replace('master-shared-client.js?v=20261203-lines-only1','master-shared-client.js?v=20261114-lines-flow-review1')
@@ -92,7 +101,7 @@ void test('the mold shell touches only its two new and five reviewed existing as
     assert.equal(frozenShell.replace(/\r\n/g,'\n'),show(moldBaseline).toString('utf8').replace(/\r\n/g,'\n'),
       'no other script or style asset is retagged');
     for(const asset of ['mold-inspection.js','mold-inspection.css',...moldExistingAssetBaselines.map(([name])=>name)]){
-      assert.equal(shell.split(asset+'?v=20261201-test-mold').length,2,asset);
+      assert.equal(beforeStageReview.split(asset+'?v=20261201-test-mold').length,2,asset);
     }
     assert.ok(shell.includes(script('mold-inspection.js?v=20261201-test-mold')+'\n'+script('routine-iqc.js?v=20261201-test-mold')));
     return;

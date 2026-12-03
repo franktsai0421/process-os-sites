@@ -11,6 +11,25 @@
       const reference=approvedLineReferences.get(scope);
       return reference && ownerMatches(reference.owner) ? reference.lines : [];
     }
+    const approvedOwnerReads=new Map();
+    // A signed owner read can supersede this tab's older entry projection. A newer
+    // bootstrap or a delivery/account change retires it without touching any owner data.
+    function approvedOwner(scope){
+      const read=approvedOwnerReads.get(scope),sync=host.ProcessSync;
+      return read&&ownerMatches(read.owner)&&read.revision>=Math.max(sync?.revision||0,sync?.catalogRevision||0)?read.content:null;
+    }
+    async function refreshRestoredLines(before,after,revision){
+      const sync=host.ProcessSync;
+      if(!before||!after||!sync?.deliveryProjection||!sync.refreshApprovedCatalog)return;
+      const restored=['AB','C'].some(part=>(before[part]?.lines||[]).some(line=>{
+        const active=new Set((after[part]?.lines||[]).find(next=>next.code===line.code)?.stages.filter(stage=>stage.active!==false).map(stage=>stage.code));
+        return line.stages.some(stage=>stage.active===false&&active.has(stage.code));
+      }));
+      if(!restored)return;
+      // The entry catalog intentionally omitted dormant product/group links. Read their approved composition once after restoration.
+      try{await sync.refreshApprovedCatalog(revision);}
+      catch(error){if(error.status===401||error.message==='DELIVERY_SUPERSEDED')throw error;throw Error(t('工段已核准；請重新載入以取得最新產品與類別路線。','Công đoạn đã được duyệt; tải lại để xem tuyến sản phẩm và nhóm mới nhất.'));}
+    }
     function assertWritable(scope){const lease=readOnlyLeases.get(scope);if(lease&&ownerMatches(lease.owner))throw Object.assign(Error('APPROVED_HISTORY_READ_ONLY'),{notSent:true});}
     function holdReadOnly(scope){const lease={owner:captureOwner()};readOnlyLeases.set(scope,lease);readOwners.delete(scope);return Object.freeze({release(){if(readOnlyLeases.get(scope)===lease)readOnlyLeases.delete(scope);}});}
     const localScopes=new Set(['AB','C',...(processLocalSave?['PROCESS']:[])]),locals=new Map(),stateRevisions=new Map();let processSaving=false,processSave=null;
@@ -25,6 +44,9 @@
       const c=result.control;
       control.versions=control.versions.filter(v=>v.scope!==scope).concat(c.versions.map(v=>({...v,scope,warnings:v.warnings||[]})));
       const active=c.versions.find(v=>v.id===c.activeVersionId);if(active)control.active[scope]=copy(active.snapshot);
+      if((pageScopes.has(scope)||nativeCatalogReferences(scope))&&active?.status==='approved'&&Number.isSafeInteger(result.revision)){
+        approvedOwnerReads.set(scope,{owner:captureOwner(),revision:result.revision,content:control.active[scope]});
+      }
       if(c.workflow)control.workflowScopes={...control.workflowScopes,[scope]:c.workflow};
       if(nativeCatalogReferences(scope)){
         if(Array.isArray(c.references?.lines))approvedLineReferences.set(scope,{owner:captureOwner(),lines:c.references.lines});
@@ -258,8 +280,10 @@
         }
         const formVersion=action==='save'&&document.querySelector('#master-edit-dialog[open]')?draft(scope):null;
         if(action==='save'){await c.flush();if(formVersion&&host.ProcessNavigationForms?.dirty(document.querySelector('#master-edit-dialog[open]')))throw Error('UNAPPLIED_CHANGES_APPLY_REQUIRED');}
+        const previousLines=action==='approve'&&scope==='LINES'?flow(scope)?.active.content:null;
         const linkedApproval=action==='approve'&&flow(scope)?.cases.find(row=>row.id===detail.caseId)?.linkedProcess;
         const result=await c.command(generation||flow(scope).generation,action,detail),fresh=result.control?result:await c.read();if(!owned())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');readOwners.delete(scope);readTokens.delete(host.ProcessSync?.identity?.id+':'+scope);adopt(scope,fresh);
+        if(previousLines)await refreshRestoredLines(previousLines,control.active.LINES,fresh.revision);
         if(linkedApproval)await load('PROCESS');
         if(formVersion){const index=control.versions.findIndex(v=>v.id===formVersion.id);if(index>=0)control.versions[index]=formVersion;bases.set(scope,before);generations.set(scope,generation);}
         return result;
@@ -289,6 +313,6 @@
         if(!owned())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');readTokens.delete(actor?.id+':'+scope);await load(scope);if(owned())onChange?.();
       }finally{busy=false;}
     }
-    return{holdReadOnly,routeLines,isLocalProcessInsert,localProcess:processLocalSave,localDirty,productReferenceCode,discardLocal,resetReads(){approvedLineReferences.clear();readOnlyLeases.clear();processSave=null;locals.clear();stateRevisions.clear();readOwners.clear();bases.clear();generations.clear();permissions.clear();readTokens.clear();},client,load,patch,preparePatch,rejectionCapability,hasConfirmedRejection,isConfirmedRejection,finalizeRejected,dispatchPreparedPatch,finishPreparedPatch,sendPreparedPatch,readRecovery,receiptRecovery,execute,submit,review,history,recover,flow,discardRejected:(scope,paths)=>client(scope).discardRejected(paths),renderValidation:(scope,options)=>host.ProcessSync?.identity?.id&&host.renderSharedDraftValidation({...options,client:client(scope),flow:flow(scope),language:document.documentElement.lang==='vi'?'vi':'zh'}),permissions:scope=>permissions.get(scope),busy:()=>busy,adopted:scope=>!!flow(scope),diff};
+    return{holdReadOnly,routeLines,approvedOwner,refreshRestoredLines,isLocalProcessInsert,localProcess:processLocalSave,localDirty,productReferenceCode,discardLocal,resetReads(){approvedOwnerReads.clear();approvedLineReferences.clear();readOnlyLeases.clear();processSave=null;locals.clear();stateRevisions.clear();readOwners.clear();bases.clear();generations.clear();permissions.clear();readTokens.clear();},client,load,patch,preparePatch,rejectionCapability,hasConfirmedRejection,isConfirmedRejection,finalizeRejected,dispatchPreparedPatch,finishPreparedPatch,sendPreparedPatch,readRecovery,receiptRecovery,execute,submit,review,history,recover,flow,discardRejected:(scope,paths)=>client(scope).discardRejected(paths),renderValidation:(scope,options)=>host.ProcessSync?.identity?.id&&host.renderSharedDraftValidation({...options,client:client(scope),flow:flow(scope),language:document.documentElement.lang==='vi'?'vi':'zh'}),permissions:scope=>permissions.get(scope),busy:()=>busy,adopted:scope=>!!flow(scope),diff};
   };
 })(window);

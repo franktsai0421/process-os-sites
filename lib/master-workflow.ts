@@ -4,6 +4,7 @@ import {isImmutableRecordBody,prepareCatalogReview,prepareProcessMasterWrite} fr
 import {normalizeMasterSnapshot} from './master-snapshot';
 export {normalizeMasterSnapshot} from './master-snapshot';
 import {approvedMasterPageCatalog,approvedMasterProcessSource,isLinesOnlyMaster,hasIndependentMasterLines} from './master-approved-pages';
+import {checkNewStageReferences,inactiveMasterStages} from './master-stage-availability';
 import {removedProcessMasterTargets,processMasterReferences} from './process-master-references';
 import {applyDraftCommand,DraftConflict,cloneDraft,stableDraftJSON,sameDraftValue,type SharedDraft,type DraftContext,type DraftIssue,type DraftPatch,type DraftPath} from './shared-draft';
 import {type WorkflowAdapter,type NumericVersion} from './versioned-shared-workflow';
@@ -116,7 +117,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    const matchingActive=(v:Version)=>v.status==='approved'&&sameDraftValue(v.snapshot,root.active[scope]);
    const active=versions.find(v=>v.id===root.workflowScopes?.[scope]?.active.id&&matchingActive(v))||versions.find(matchingActive);
    if(!active)throw new DraftConflict('MASTER_EFFECTIVE_BASELINE_CONFLICT',409);
-   return{...(linesOnly && (scope==='AB'||scope==='C') ? {references:{lines:approvedMasterPageCatalog(root,scope).content.lines}} : {}),activeVersionId:active.id,versions:versions.map(v=>({...v,snapshot:v.id===active.id||['draft','pending'].includes(v.status)?normalizeMasterSnapshot(v.snapshot,scope):v.snapshot})),workflow:root.workflowScopes?.[scope]};
+   return{...(linesOnly && (scope==='AB'||scope==='C') ? {references:{lines:approvedMasterPageCatalog(root,scope,'full').content.lines}} : {}),activeVersionId:active.id,versions:versions.map(v=>({...v,snapshot:v.id===active.id||['draft','pending'].includes(v.status)?normalizeMasterSnapshot(v.snapshot,scope):v.snapshot})),workflow:root.workflowScopes?.[scope]};
   },
   serialize:control=>JSON.stringify(serializeModel(control)),
   serializeModel,
@@ -147,8 +148,10 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    };
    const independent=hasIndependentMasterLines(master);
    const catalogOnly=isLinesOnlyMaster(master)&&(scope==='AB'||scope==='C');
-   const linesForValidation=(part:'AB'|'C')=>independent?approvedMasterPageCatalog(master,part).content.lines:master.active[part]?.lines;
+   const linesForValidation=(part:'AB'|'C')=>independent?approvedMasterPageCatalog(master,part,'full').content.lines:master.active[part]?.lines;
    const liveLines={AB:linesForValidation('AB'),C:linesForValidation('C')};
+   const inactive=independent?inactiveMasterStages([...rows(liveLines.AB),...rows(liveLines.C)]):new Set<string>();
+   const stageBindings=(before:Snapshot,after:Snapshot)=>checkNewStageReferences(scope,before,after,inactive);
    const stages=new Set((['AB','C'] as const).flatMap(s=>rows(liveLines[s]||[]).flatMap(l=>rows(l.stages).map(s=>str(s.code)))));
    const validateCatalogOwner=(content:Snapshot)=>{
     if(!catalogOnly)return;
@@ -157,9 +160,10 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
      throw new DraftConflict('MASTER_LINES_OWNER_REQUIRED',409);
    };
    const context:DraftContext<Snapshot>={...base,activeId:control.activeVersionId,
-    ...(catalogOnly?{checkSave:validateCatalogOwner}:{}),
+    ...(independent?{checkSave:(proposed:Snapshot)=>{validateCatalogOwner(proposed);stageBindings(control.workflow!.active.content,proposed);},checkApproval:stageBindings}:{}),
     semantic(content){const strip=(v:unknown):unknown=>Array.isArray(v)?v.map(strip):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).filter(([k])=>k!=='id').map(([k,x])=>[k,strip(x)])):v;return scope==='PROCESS'?content:strip(content);},
     structure(content,previous){
+     stageBindings(previous,content);
      const unique=(list:Entity[],field='id')=>{const seen=new Set<string>();for(const row of list){const key=str(row?.[field]);if(!key||seen.has(key))throw new DraftConflict('CATALOG_IDENTITY_INVALID',422);seen.add(key);}return seen;};
      if(scope==='PROCESS'){
       assertProcessLinkAvailable(root);
@@ -167,7 +171,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
       if(removed.length){const impact=processMasterReferences(values,removed);if(impact.total)throw new DraftConflict('PROCESS_MASTER_IN_USE',409,{total:impact.total});}
       const equipmentIds=new Set<string>();
       const previousEquipment=new Map(Object.values(previous).flatMap(v=>rows(v).flatMap(t=>rows(t.equipment||[]))).map(e=>[e.id,e]));
-      for(const [stage,value]of Object.entries(content)){if(!stages.has(stage))throw new DraftConflict('STAGE_INVALID',422);const templates=rows(value);unique(templates);
+      for(const [stage,value]of Object.entries(content)){const templates=rows(value);if(!stages.has(stage) && !(independent && !templates.length && Array.isArray(previous[stage]) && !(previous[stage] as unknown[]).length))throw new DraftConflict('STAGE_INVALID',422);unique(templates);
        for(const template of templates){const old=rows(previous[stage]||[]).find(t=>t.id===template.id);if(old&&(old.presetKey!==template.presetKey||old.presetVersion!==template.presetVersion))throw new DraftConflict('PRESET_PROVENANCE_PROTECTED',422);
         if(template.editorType!==undefined&&!['entry','manual','inspection','machine','exit','custom'].includes(str(template.editorType)))throw new DraftConflict('PROCESS_TEMPLATE_TYPE_INVALID',422);
         if(typeof template.name!=='string'||template.mediaItems!==undefined&&!Array.isArray(template.mediaItems))throw new DraftConflict('PROCESS_TEMPLATE_INVALID',422);
@@ -242,8 +246,9 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
      }
     },
     validate(content){const issues:DraftIssue[]=[];
+     stageBindings(control.workflow?.active.content??master.active[scope],content);
      if(scope==='PROCESS'){
-      for(const stage of stages){const templates=rows(content[stage]||[]);if(presets.some(key=>!templates.some(t=>t.presetKey===key)))issues.push({kind:'missing',path:[stage],message:'REQUIRED_PROCESS_PRESETS_MISSING'});for(const template of templates){if(!str(template.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'name'],message:'NAME_REQUIRED'});for(const e of rows(template.equipment||[]))if(!str(e.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'equipment',{id:e.id},'name'],message:'NAME_REQUIRED'});}}
+      for(const stage of stages){if(inactive.has(stage)||independent&&!Object.hasOwn(content,stage))continue;const templates=rows(content[stage]||[]);if(presets.some(key=>!templates.some(t=>t.presetKey===key)))issues.push({kind:'missing',path:[stage],message:'REQUIRED_PROCESS_PRESETS_MISSING'});for(const template of templates){if(!str(template.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'name'],message:'NAME_REQUIRED'});for(const e of rows(template.equipment||[]))if(!str(e.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'equipment',{id:e.id},'name'],message:'NAME_REQUIRED'});}}
      }else{
       if(catalogOnly){
        context.structure(content,master.active[scope]);

@@ -563,6 +563,8 @@ function firstUseRecordBudget(bucket:Bucket){
  }
  return get;
 }
+// Reuse the verified per-request limits for on-demand checks of approval evidence.
+export const boundedImmutableRecords=firstUseRecordBudget;
 function hasStoredMarker(value:unknown):boolean{
  if(!value||typeof value!=='object')return false;
  if(['__immutableBody','__immutableComponents','__liveContent','__processRecords','__processR2','__processChunks'].some(key=>Object.hasOwn(value,key)))return true;

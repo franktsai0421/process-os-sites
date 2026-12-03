@@ -317,6 +317,29 @@ function processMasterCatalogTemplates(snapshot) {
     (template) => template?.presetKey !== 'machine-setting',
   );
 }
+function processMasterTemplateCards(snapshot) {
+  const primary = processMasterCatalogTemplates(snapshot);
+  const keys = new Set(primary.map(processMasterTemplateKey));
+  const templates = [...primary], bindings = new Map();
+  for (const [code, rows] of Object.entries(snapshot || {})) {
+    for (const template of rows) {
+      const key = processMasterTemplateKey(template);
+      if (!template.presetKey && key) {
+        if (!bindings.has(key)) bindings.set(key, new Set());
+        bindings.get(key).add(code);
+        if (!keys.has(key)) { keys.add(key); templates.push(template); }
+      }
+    }
+  }
+  return templates.map(template => {
+    const stages = bindings.get(processMasterTemplateKey(template));
+    return {template, stageCode: stages?.size === 1 ? [...stages][0] : ''};
+  });
+}
+function processMasterAssignmentLines() {
+  const sync = window.ProcessSync;
+  return sync?.deliveryProjection ? sync.catalog?.routing?.lines || [] : routing.lines;
+}
 function processMasterCatalogMatches(snapshot, key) {
   return Object.values(snapshot || {})
     .flat()
@@ -2329,18 +2352,84 @@ async function deleteProcessTemplate(stageCode, templateKey) {
   bindDataInner('process-master');
   toast('流程已從草稿移除；既有製程方塊與歷史版本不受影響');
 }
+function processMasterAssignmentControls() {
+  const t = processMasterText;
+  return `<label class="field" data-i18n-skip="true"><span>${t('線別','Dây chuyền')}</span><select id="process-master-line"><option value="">${t('選擇線別','Chọn dây chuyền')}</option>${processMasterAssignmentLines().map(line => `<option value="${escapeHtml(line.code)}">${escapeHtml(line.code)} · ${escapeHtml(line.name || '')}</option>`).join('')}</select></label>
+    <label class="field" data-i18n-skip="true"><span>${t('工段','Công đoạn')}</span><select id="process-master-stage" disabled><option value="">${t('選擇工段','Chọn công đoạn')}</option></select></label>
+    <button class="button signal" type="button" id="add-master-template" data-i18n-skip="true" disabled>＋ ${t('新增流程','Thêm quy trình')}</button>
+    <button class="button ghost" type="button" id="process-master-fill-stage" data-i18n-skip="true" hidden disabled>${t('建立此工段的標準流程','Tạo mẫu chuẩn cho công đoạn này')}</button>`;
+}
+function bindProcessMasterAssignment() {
+  const line = document.querySelector('#process-master-line'), stage = document.querySelector('#process-master-stage');
+  const add = document.querySelector('#add-master-template'), fill = document.querySelector('#process-master-fill-stage');
+  if (!line || !stage || !add || !fill) return;
+  const eligible = () => processMasterAssignmentLines().find(item => item.code === line.value)?.stages.filter(item => item.active !== false) || [];
+  const selected = () => eligible().find(item => item.code === stage.value);
+  let busy = false;
+  function update() {
+    const choice = selected(), snapshot = editableProcessMasterData();
+    add.disabled = busy || !choice || !snapshot || !window.hasPermission?.('templates.create');
+    fill.hidden = !choice || !snapshot || Object.hasOwn(snapshot, choice.code);
+    fill.disabled = add.disabled || fill.hidden;
+  }
+  line.onchange = () => {
+    const choices = eligible();
+    stage.replaceChildren(new Option(processMasterText('選擇工段','Chọn công đoạn'), ''));
+    for (const item of choices) stage.add(new Option(`${item.code} · ${item.name || ''}`, item.code));
+    stage.disabled = !choices.length;
+    update();
+  };
+  stage.onchange = update;
+  async function assign(custom) {
+    const choice = selected(), before = editableProcessMasterData();
+    if (!choice || !before || busy || !window.hasPermission?.('templates.create')) return;
+    const missing = !Object.hasOwn(before, choice.code);
+    if (!custom && !missing) return;
+    busy = true;
+    update();
+    try {
+      const id = custom ? crypto.randomUUID() : '', catalogKey = `custom-${id}`;
+      const template = custom ? {
+        id: `${choice.code}-CUSTOM-${id}`, catalogKey, name: processMasterText('新流程','Quy trình mới'),
+        editorType: 'custom', mode: 'human', people: 1, machineIds: [], media: null, mediaName: '', mediaType: '', mediaItems: [],
+      } : null;
+      const patches = [], guards = [];
+      if (missing) {
+        const presets = processMasterCatalogTemplates(before).filter(row => row.presetKey);
+        const rows = mergeRequiredProcessPresets(choice, presets, true).map(row => ({
+          ...row, id: crypto.randomUUID(), machineIds: [], ...('equipment' in row ? {equipment: []} : {}),
+        }));
+        // The native local draft retains this absence guard until explicit Save.
+        patches.push({op: 'set', path: [choice.code], value: rows});
+        guards.push({path: [], value: before});
+      }
+      if (template) patches.push({op: 'insert', path: [choice.code], value: template});
+      await window.MasterDataWorkflow.shared.patch('PROCESS', patches, guards);
+      if (!add.isConnected) return;
+      repaintProcessMasterPage();
+      if (custom) {
+        const card = [...document.querySelectorAll('[data-template-key]')].find(el => el.dataset.templateKey === catalogKey);
+        card?.scrollIntoView({behavior: 'smooth', block: 'center'});
+        card?.querySelector('[data-master-name]')?.select();
+      }
+    } catch (error) { toast(window.sharedDraftErrorMessage?.(error) || error.message); }
+    finally { busy = false; if (add.isConnected) update(); }
+  }
+  add.onclick = () => assign(true);
+  fill.onclick = () => assign(false);
+}
 function processMasterView() {
   const pageMaster = currentProcessMasterData(),
-    templates = processMasterCatalogTemplates(pageMaster),
+    templates = processMasterTemplateCards(pageMaster),
     editable = Boolean(editableProcessMasterData());
 
-  return `${processMasterVersionBar()}<div class="master-toolbar process-photo-master"><div><p class="eyebrow">OPERATION MASTER</p><h2>製程編輯台可用流程</h2><p>流程核准後可供製程編輯台使用。</p></div><div class="process-master-toolbar"><div class="process-master-actions">${editable && window.hasPermission?.('templates.create') ? '<button class="button signal" type="button" id="add-master-template">＋ 新增流程</button>' : ''}</div></div></div><div class="master-template-grid flow-photo-presets">${templates
+  return `${processMasterVersionBar()}<div class="master-toolbar process-photo-master"><div><p class="eyebrow">OPERATION MASTER</p><h2>製程編輯台可用流程</h2><p>流程核准後可供製程編輯台使用。</p></div><div class="process-master-toolbar"><div class="process-master-actions">${editable && window.hasPermission?.('templates.create') ? processMasterAssignmentControls() : ''}</div></div></div><div class="master-template-grid flow-photo-presets">${templates
     .map(
-      (template, index) => {
+      ({template, stageCode}, index) => {
         const mediaItems = processTemplateMediaItems(template),
           key = processMasterTemplateKey(template),
           equipmentButton = window.ProcessEquipment?.cardButton(template) || '';
-        return `<article class="master-template photo-template" data-template-id="${escapeHtml(template.id)}" data-template-key="${escapeHtml(key)}"><div class="template-head"><span class="template-order">${index + 1}</span><div><label class="template-name-field"><span>流程名稱</span><input data-master-name value="${escapeHtml(template.name)}" maxlength="80" ${editable ? '' : 'disabled'}></label></div>${!template.presetKey ? `<label class="template-type-field" data-i18n-skip="true"><span>${processMasterText('方塊類型','Loại ô')}</span><select data-master-type ${editable?'':'disabled'}>${[['entry','開始','Bắt đầu'],['manual','一般作業','Thao tác'],['inspection','檢查','Kiểm tra'],['machine','機器','Máy'],['exit','結束','Kết thúc'],['custom','自訂','Tùy chỉnh']].map(([value,zh,vi])=>`<option value="${value}" ${value===(template.editorType||'custom')?'selected':''}>${processMasterText(zh,vi)}</option>`).join('')}</select></label>`:''}<div class="template-head-actions"><span class="template-auto-tag">${template.presetKey ? '標準流程 · 自動帶入方塊' : '自訂流程 · 自動帶入方塊'}</span>${equipmentButton}${editable && !template.presetKey && canDeleteProcessMaster() ? `<button class="button danger compact" type="button" data-delete-template="${escapeHtml(key)}">刪除流程</button>` : ''}</div></div>${mediaItems.length ? `<div class="master-template-media-grid">${mediaItems.map((item, mediaIndex) => `<figure><button type="button" class="process-template-preview" data-lightbox-src="${escapeHtml(item.src)}" data-lightbox-type="${escapeHtml(item.type||'image/png')}" data-lightbox-title="${escapeHtml(template.name)}" data-lightbox-group="template-${escapeHtml(key)}"><img decoding="async" loading="lazy" src="${escapeHtml(item.src)}" alt="${escapeHtml(template.name)}"></button>${editable?`<label class="process-template-replace" data-i18n-skip="true">${processMasterText('更換照片','Thay ảnh')}<input type="file" accept="image/*" data-master-media data-replace-index="${mediaIndex}"></label>`:''}${editable ? `<button type="button" data-remove-template-media="${mediaIndex}" aria-label="移除照片">×</button>` : ''}</figure>`).join('')}</div>` : `<div class="master-template-empty">此流程尚未設定照片</div>`}${editable ? '<label class="media-upload master-template-upload"><input data-master-media type="file" accept="image/*" multiple><span>＋ 上傳或加入更多照片</span></label>' : ''}</article>`;
+        return `<article class="master-template photo-template" data-template-id="${escapeHtml(template.id)}" data-template-key="${escapeHtml(key)}"><div class="template-head"><span class="template-order">${index + 1}</span><div><label class="template-name-field"><span>流程名稱</span><input data-master-name value="${escapeHtml(template.name)}" maxlength="80" ${editable ? '' : 'disabled'}></label></div>${!template.presetKey ? `<label class="template-type-field" data-i18n-skip="true"><span>${processMasterText('方塊類型','Loại ô')}</span><select data-master-type ${editable?'':'disabled'}>${[['entry','開始','Bắt đầu'],['manual','一般作業','Thao tác'],['inspection','檢查','Kiểm tra'],['machine','機器','Máy'],['exit','結束','Kết thúc'],['custom','自訂','Tùy chỉnh']].map(([value,zh,vi])=>`<option value="${value}" ${value===(template.editorType||'custom')?'selected':''}>${processMasterText(zh,vi)}</option>`).join('')}</select></label>`:''}<div class="template-head-actions">${stageCode ? `<small data-template-stage="${escapeHtml(stageCode)}">${escapeHtml(stageCode)}</small>` : ''}<span class="template-auto-tag">${template.presetKey ? '標準流程 · 自動帶入方塊' : '自訂流程 · 自動帶入方塊'}</span>${equipmentButton}${editable && !template.presetKey && canDeleteProcessMaster() ? `<button class="button danger compact" type="button" data-delete-template="${escapeHtml(key)}">刪除流程</button>` : ''}</div></div>${mediaItems.length ? `<div class="master-template-media-grid">${mediaItems.map((item, mediaIndex) => `<figure><button type="button" class="process-template-preview" data-lightbox-src="${escapeHtml(item.src)}" data-lightbox-type="${escapeHtml(item.type||'image/png')}" data-lightbox-title="${escapeHtml(template.name)}" data-lightbox-group="template-${escapeHtml(key)}"><img decoding="async" loading="lazy" src="${escapeHtml(item.src)}" alt="${escapeHtml(template.name)}"></button>${editable?`<label class="process-template-replace" data-i18n-skip="true">${processMasterText('更換照片','Thay ảnh')}<input type="file" accept="image/*" data-master-media data-replace-index="${mediaIndex}"></label>`:''}${editable ? `<button type="button" data-remove-template-media="${mediaIndex}" aria-label="移除照片">×</button>` : ''}</figure>`).join('')}</div>` : `<div class="master-template-empty">此流程尚未設定照片</div>`}${editable ? '<label class="media-upload master-template-upload"><input data-master-media type="file" accept="image/*" multiple><span>＋ 上傳或加入更多照片</span></label>' : ''}</article>`;
       },
     )
     .join(
@@ -3353,49 +3442,7 @@ function bindDataInner(tab) {
     updateProcessSharedStatus();
     const permissions=window.MasterDataWorkflow?.shared.permissions('PROCESS');
     for(const [id,permission]of[['#process-master-new-draft','edit'],['#save-master-data','save'],['#process-master-submit','submit'],['#process-master-withdraw','withdraw']]){const button=document.querySelector(id);if(button&&permissions?.[permission]===false)button.disabled=true;}
-    const missingStages=routing.lines.flatMap(line=>line.stages).filter(stage=>!Object.hasOwn(currentProcessMasterData(),stage.code));
-    if(missingStages.length&&editableProcessMasterData()&&window.hasPermission?.('templates.create')){
-      const button=document.createElement('button');button.type='button';button.className='button ghost';button.textContent=processMasterText('建立缺漏工段流程','Tạo mẫu cho công đoạn còn thiếu');
-      button.onclick=async()=>{if(button.disabled)return;button.disabled=true;const before=editableProcessMasterData();if(!before)return;
-        try{const next=JSON.parse(JSON.stringify(before)),source=processMasterCatalogTemplates(before);
-          for(const stage of missingStages){if(Object.hasOwn(next,stage.code))continue;next[stage.code]=mergeRequiredProcessPresets(stage,source,true).map(template=>({...template,id:crypto.randomUUID(),machineIds:[],...('equipment' in template?{equipment:[]}:{})}));}
-          const batches=missingStages.map(stage=>({patches:[{op:'set',path:[stage.code],value:next[stage.code]}],guards:[{path:[],value:before}]}));
-          // One local patch retains absence guards; only explicit Save shares it.
-          const patch={patches:batches.flatMap(batch=>batch.patches),guards:[{path:[],value:before}]};await window.MasterDataWorkflow.shared.patch('PROCESS',patch.patches,patch.guards);repaintProcessMasterPage();
-        }catch(error){toast(window.sharedDraftErrorMessage?.(error)||error.message);}finally{button.disabled=false;}
-      };document.querySelector('.process-master-actions')?.append(button);
-    }
-    const addMasterTemplate = document.querySelector('#add-master-template');
-    if (addMasterTemplate) addMasterTemplate.onclick = async () => {
-      const before = editableProcessMasterData();
-      if (!before||addMasterTemplate.disabled) return;
-      const editable=JSON.parse(JSON.stringify(before));
-      addMasterTemplate.disabled=true;
-      const timestamp = crypto.randomUUID(),
-        catalogKey = `custom-${timestamp}`;
-      routing.lines.flatMap((line) => line.stages).forEach((stage) => {
-        const list = editable[stage.code] || (editable[stage.code] = []);
-        list.push({
-          id: `${stage.code}-CUSTOM-${timestamp}`,
-          catalogKey,
-          name: processMasterText('新流程','Quy trình mới'),
-          editorType: 'custom',
-          mode: 'human',
-          people: 1,
-          machineIds: [],
-          media: null,
-          mediaName: '',
-          mediaType: '',
-          mediaItems: [],
-        });
-      });
-      try{await applyProcessMasterSnapshot(before,editable);}catch(error){toast(error.message);return;}finally{addMasterTemplate.disabled=false;}
-      document.querySelector('#data-content').innerHTML = processMasterView();
-      bindDataInner('process-master');
-      const latest = document.querySelector('.photo-template:last-child');
-      latest?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      latest?.querySelector('[data-master-name]')?.select();
-    };
+    bindProcessMasterAssignment();
     document.querySelectorAll('[data-master-name]').forEach(bindProcessMasterName);
     document.querySelectorAll('[data-master-type]').forEach(input=>input.onchange=async()=>{const before=editableProcessMasterData(),key=input.closest('[data-template-key]').dataset.templateKey;if(!before||input.disabled)return;const next=JSON.parse(JSON.stringify(before));for(const template of processMasterCatalogMatches(next,key)){template.editorType=input.value;template.mode=input.value==='machine'?'machine':'human';}input.disabled=true;try{await applyProcessMasterSnapshot(before,next);repaintProcessMasterPage();}catch(error){toast(error.message);}finally{input.disabled=false;}});
     document.querySelector('#process-master-version-choice')?.addEventListener(

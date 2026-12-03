@@ -30,3 +30,25 @@ void test('verified current refresh keeps navigation lineage, logout and foreign
  const f=await fixture(),original=f.api.identity,epoch=f.api.identityGeneration(),refresh=f.api.refresh();f.pending.at(-1)(Response.json(reply()));await refresh;assert.notEqual(f.api.identity,original);assert.equal(f.api.isNavigationIdentityCurrent(original,epoch),true);
  const foreign=f.api.prepareDestination({view:'player'});f.pending.at(-1)(Response.json(reply('player','B')));await assert.rejects(foreign);assert.equal(f.api.isNavigationIdentityCurrent(original,epoch),false);
 });
+
+void test('a restored route refreshes just the approved current catalog and keeps newer selection through a late entry read',async()=>{
+ const f=await fixture(),identity=f.api.identity,destination=f.api.destination,owner=f.api.captureDelivery(),writes=f.api.writableKeys;
+ const older=f.api.refresh(),first=f.api.refreshApprovedCatalog(11),second=f.api.refreshApprovedCatalog(11);
+ const newest=reply();newest.revision=13;newest.catalog.routing.lines=[{code:'C',stages:[{code:'C-RESTORED'}]}];newest.values.dispatchBoard='{"C":["NEW"]}';
+ f.pending[2](Response.json(newest));await second;
+ assert.equal(f.api.identity,identity);assert.equal(f.api.destination,destination);assert.equal(f.api.isCurrentDelivery(owner),true);assert.equal(f.api.revision,10);assert.equal(f.api.writableKeys,writes);assert.equal(f.localStorage.getItem('dispatchBoard'),'{"A":[]}');
+ const stale=reply();stale.revision=12;f.pending[1](Response.json(stale));await first;f.pending[0](Response.json(reply()));await older;
+ assert.equal(f.api.catalogRevision,13);assert.equal(f.api.catalog.routing.lines[0].stages[0].code,'C-RESTORED');
+ assert.equal(f.calls.length,4);assert(f.calls.every(call=>!call.o.method||call.o.method==='GET'));
+});
+void test('a catalog refresh refuses stale, foreign-destination and revoked deliveries',async()=>{
+ for(const fault of ['old','other-destination','changed-page','identity']){
+  const f=await fixture(),before=f.api.catalog,p=f.api.refreshApprovedCatalog(11);
+  if(fault==='changed-page'){const navigation=f.api.prepareDestination({view:'player'});f.pending[1](Response.json(reply('player')));f.api.commitDestination(await navigation);}
+  const result=fault==='other-destination'?reply('player'):fault==='identity'?reply('dashboard','other'):reply();result.revision=fault==='old'?10:11;
+  f.pending[0](Response.json(result));await assert.rejects(p);
+  if(fault==='old'||fault==='other-destination')assert.equal(f.api.catalog,before);
+  if(fault==='changed-page')assert.equal(f.api.destination.view,'player');
+  if(fault==='identity')assert.equal(f.api.requiresReload,true);
+ }
+});

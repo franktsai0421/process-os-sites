@@ -1,3 +1,7 @@
+## 2026-12-03 · 工段可用狀態
+
+LINES 核准快照中的工段可含布林欄位 `active`；既有缺少欄位的工段維持啟用。停用時保留線別、工段 ID、全域工段代碼與各 owner 的完整原始路線。可選項目是核准來源的投影。儲存及審核沿用原有 D1 修訂、R2 不變物件及工作流收據。[審核規格](../docs/specs/current/SHARED_DRAFT.md)。
+
 ## 2026-11-23 — Admin authorization, unchanged reset storage
 
 Optional native activation version 2 selects application-Admin authorization with the same exact Site/DB lineage and expiry. It is not a stored business record. Existing module reset generations, audit/tombstones and actor-bound receipts are unchanged; no new SQL, JSON business fields or migration. [Contract](../docs/acceptance/routine-admin-reset-20261123.md).

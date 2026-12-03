@@ -33,13 +33,15 @@
   const candidates = () => catalog.products.filter(p => p.line === line && p.category === group && p.stages.includes(stage));
   let showRouteExtras=false;
   function routeStageCodes(source = catalog, selectedLine = line, selectedGroup = group) {
+    const lineStages = source.stages.filter(s => s.line === selectedLine && s.active !== false);
+    const available = new Set(lineStages.map(s => s.code));
     const configured = source.groups.find(g => g.line === selectedLine && g.name === selectedGroup)?.defaultStages;
-    if (Array.isArray(configured)) return [...configured];
+    if (Array.isArray(configured)) return configured.filter(code => available.has(code));
     const products = source.products.filter(p => p.line === selectedLine && p.category === selectedGroup);
     if (!products.length) return [];
-    const stages = source.stages.filter(s => s.line === selectedLine);
-    return window.MasterAdminUI.maximumRoute({lines:[{code:selectedLine, stages}]}, selectedLine, products).stages;
+    return window.MasterAdminUI.maximumRoute({lines:[{code:selectedLine, stages:lineStages}]}, selectedLine, products).stages.filter(code => available.has(code));
   }
+  const canAssignSelectedStage = () => routeStageCodes().includes(stage);
   function outsideStageCodes(routes = routeStageCodes()) {
     const visible = new Set(routes);
     return [...new Set(snapshot().errors.filter(e => !e.deleted && !visible.has(e.stageCode)).map(e => e.stageCode))];
@@ -1018,11 +1020,11 @@
         <label>${t('工段','Công đoạn')}<select id="ipqcab-stage">${groupStages().map(s=>`<option value="${h(s.code)}" ${s.code===stage?'selected':''}>${h(s.code)} · ${h(s.name)}</option>`).join('')||`<option value="">${t('群組尚未設定工段','Nhóm chưa có công đoạn')}</option>`}</select></label></section>
       ${outsideStageCodes().length?`<p class="ipqcab-card"><button type="button" id="ipqcab-route-extras">${showRouteExtras?t('只看目前群組工段','Chỉ xem công đoạn hiện tại'):t('查看路線外既有標準','Xem tiêu chuẩn ngoài tuyến')} (${outsideStageCodes().length})</button> ${t('保留原標準與引用，不會因路線調整而刪除。','Giữ tiêu chuẩn và tham chiếu khi đổi tuyến.')}</p>`:''}
       ${!scope()?.versions.length?`<p class="ipqcab-card" data-ab-empty-scope>${t('此群組尚無已存標準。開始修改只建立本機草稿，完成後請按「存取草稿」。','Nhóm này chưa có tiêu chuẩn đã lưu. Bắt đầu sửa chỉ tạo bản nháp cục bộ; hoàn tất rồi chọn “Lưu bản nháp”.')}</p>`:''}
-      <section class="ipqcab-card"><div class="ipqcab-heading"><h3>${t('錯誤代碼','Mã lỗi')}</h3>${editing()&&permittedAction('create')?`<button type="button" id="ipqcab-add-error">＋${t('新增錯誤代碼','Thêm mã lỗi')}</button>`:''}</div>
+      <section class="ipqcab-card"><div class="ipqcab-heading"><h3>${t('錯誤代碼','Mã lỗi')}</h3>${editing()&&permittedAction('create')&&canAssignSelectedStage()?`<button type="button" id="ipqcab-add-error">＋${t('新增錯誤代碼','Thêm mã lỗi')}</button>`:''}</div>
         <div class="ipqcab-error-list">${errors().map(e=>`<div class="ipqcab-error ${e.id===errorId?'selected':''}"><button type="button" data-ab-error="${h(e.id)}"><b>${h(e.code)}</b><span>${h(e.name)}</span></button>
           <button type="button" data-ab-view-error="${h(e.id)}">${t('查看','Xem')}</button>${editing()?`<button type="button" data-ab-edit-error="${h(e.id)}">${t('修改','Sửa')}</button><button type="button" data-ab-delete-error="${h(e.id)}">${t('刪除','Xóa')}</button>`:''}</div>`).join('') || `<p>${t('此工段尚無錯誤代碼','Chưa có mã lỗi')}</p>`}</div></section>
       <section class="ipqcab-card"><div class="ipqcab-heading"><h3>${t('檢查項目','Hạng mục kiểm tra')} ${chosenError()?`· ${h(chosenError().code)}`:''}</h3>
-        ${editing()&&permittedAction('create')&&chosenError()?`<button type="button" id="ipqcab-add-item">＋${t('新增檢查項目','Thêm hạng mục')}</button>`:''}</div>
+        ${editing()&&permittedAction('create')&&canAssignSelectedStage()&&chosenError()?`<button type="button" id="ipqcab-add-item">＋${t('新增檢查項目','Thêm hạng mục')}</button>`:''}</div>
         ${list.map(i=>`<article class="ipqcab-item"><div class="ipqcab-item-photos">${photoButtons(i.standardPhotos,i.id,'standard')}${photoButtons(i.methodPhotos,i.id,'method')}${!i.standardPhotos.length&&!i.methodPhotos.length?'◇':''}</div>
           <div><b>${h(i.code)}</b><p>${h(i.standard) || `<span class="ipqcab-missing">${t('標準待補','Thiếu tiêu chuẩn')}</span>`}</p>
             <div class="ipqcab-item-meta"><span class="ipqcab-enabled-tag">${i.isEnabled?t('啟用','Bật'):t('停用','Tắt')}</span>${i.inspectionMode==='equipment'?`<a class="ipqcab-equipment-preview" href="/process/?system=quality&view=data&dataTab=quality-routine-equipment&equipmentId=${encodeURIComponent(i.equipmentId)}" target="_blank" rel="noopener" title="${h(t('查看檢具資訊','Xem thiết bị'))}">${i.equipmentSnapshot?.photoId?`<img decoding="async" loading="lazy" src="/api/routine-equipment/photo?id=${h(i.equipmentSnapshot.photoId)}" alt="">`:'◇'}<span><b>${h(i.equipmentSnapshot?.assetCode || '')} / ${h(i.equipmentSnapshot?.pieceMark || '')}</b><span>${h(i.equipmentSnapshot?.name || t('檢具資訊待補','Chờ thông tin thiết bị'))}</span></span></a>`:`<span>${t('目視檢查','Kiểm tra trực quan')}</span>`}<small>${t('頻率','Tần suất')}: ${i.rules.length?i.rules.map(ruleLabel).map(h).join(' / '):t('未設定','Chưa thiết lập')}</small></div>
@@ -1256,7 +1258,11 @@
     item.methodText = root.querySelector('#ab-method')?.value ?? item.methodText;
     item.inspectionMode = root.querySelector('[name="ab-mode"]:checked')?.value || item.inspectionMode;
     item.isEnabled = !!root.querySelector('#ab-enabled')?.checked;
-    item.productCodes = [...root.querySelectorAll('[data-ab-item-product]:checked')].map(input=>input.dataset.abItemProduct);
+    // Keep the saved order and invisible links unless a rendered checkbox explicitly changes them.
+    const selections = [...root.querySelectorAll('[data-ab-item-product]')];
+    const removed = new Set(selections.filter(input => !input.checked).map(input => input.dataset.abItemProduct));
+    item.productCodes = item.productCodes.filter(code => !removed.has(code));
+    for (const input of selections) if (input.checked && !item.productCodes.includes(input.dataset.abItemProduct)) item.productCodes.push(input.dataset.abItemProduct);
     if (item.inspectionMode === 'visual') item.equipmentId = '';
     root.querySelectorAll('[data-ab-photo-note]').forEach(input=>{
       const [kind,index] = input.dataset.abPhotoNote.split(':');
@@ -1297,9 +1303,9 @@
     listenWorking(q('#ipqcab-save'),'click',()=>save());
     listenWorking(q('#ipqcab-submit'),'click',()=>void save('submit'));
     listenWorking(q('#ipqcab-withdraw'),'click',()=>write('withdraw'));
-    listenWorking(q('#ipqcab-add-error'),'click',()=>{if(!permittedAction('create'))return;startLocal();modal={type:'new-error',name:''};draw();q('#ab-error-name')?.focus();});
+    listenWorking(q('#ipqcab-add-error'),'click',()=>{if(!permittedAction('create')||!canAssignSelectedStage())return;startLocal();modal={type:'new-error',name:''};draw();q('#ab-error-name')?.focus();});
     listenWorking(q('#ipqcab-add-item'),'click',async()=>{
-      if(!permittedAction('create'))return;startLocal();
+      if(!permittedAction('create')||!canAssignSelectedStage())return;startLocal();
       const id='local-'+crypto.randomUUID();modalBase=clone(working);modalGeneration=scope()?.workflow?.generation||null;
       const code = window.suggestQualityItemCode(chosenError().code, [...(control.reservedItemCodes || []), ...moduleItemRows(true).map(row=>row.code)]);
       working.items.push({id,code,errorId,standard:'',methodText:'',inspectionMode:'visual',equipmentId:'',equipmentSnapshot:null,isEnabled:true,rules:[],standardPhotos:[],methodPhotos:[],productCodes:[],sourceRows:[],sourceTool:'',sourceMethod:'',sourceFrequency:'',reason:'',deleted:false});modal={type:'item',id};draw();

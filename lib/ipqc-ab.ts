@@ -29,7 +29,7 @@ export type AbScope = { line: string; group: string; activeVersionId: string | n
 export type AbControl = { schemaVersion: 1; scopes: Record<string, AbScope>;
   source: null | { fileName: string; sha256: string; rows: number; importedRelations: number; builtAt: string };
   reservedErrorCodes: string[]; reservedItemCodes: string[] };
-export type AbProduct = { code: string; name: string; category: string; line: string; stages: string[] };
+export type AbProduct = { code: string; name: string; category: string; line: string; stages: string[]; inactiveStages?:string[] };
 export type AbCatalog = { groups: Array<{ line: string; name: string; defaultStages?:string[] }>; products: AbProduct[];
   stages: Array<{ line: string; code: string; name: string }> };
 
@@ -51,15 +51,17 @@ export function parseAbControl(raw?: string, prepared?:unknown): AbControl {
 export const openAb = (scope?: AbScope) => scope?.versions.find(v => ['draft','pending','pending-test'].includes(v.status));
 export const activeAb = (scope?: AbScope) => scope?.versions.find(v => v.id === scope.activeVersionId);
 
-export function catalogFromMaster(raw?: string): AbCatalog {
+export function catalogFromMaster(raw?: string,validation=false): AbCatalog {
   const master = raw ? JSON.parse(raw) : null;
-  const active = hasIndependentMasterLines(master)
-    ? approvedMasterPageCatalog(master, 'AB').content : master?.active?.AB;
+  const independent=hasIndependentMasterLines(master);
+  const active = independent
+    ? approvedMasterPageCatalog(master, 'AB',validation?'validation':'selectable').content : master?.active?.AB;
   if (!active || !Array.isArray(active.products) || !Array.isArray(active.lines))
     throw Error('中控 AB 主資料無法讀取；不建立 IPQC-AB 對應');
   const products: AbProduct[] = active.products.filter((p: AbProduct) => ['A','B'].includes(p.line))
     .map((p: AbProduct) => ({ code: String(p.code), name: String(p.name || ''),
-      category: String(p.category || ''), line: String(p.line), stages: Array.isArray(p.stages) ? p.stages : [] }));
+      category: String(p.category || ''), line: String(p.line), stages: Array.isArray(p.stages) ? p.stages : [],
+      ...(independent && validation ? {inactiveStages:p.inactiveStages} : {}) }));
   const groups = new Map<string, { line: string; name: string; defaultStages?:string[] }>();
   for (const group of active.categoryGroups || []) if (['A','B'].includes(group.line) && group.name)
     groups.set(scopeKey(group.line, group.name), { line: group.line, name: group.name, ...(Array.isArray(group.defaultStages)?{defaultStages:group.defaultStages}:{}) });
@@ -114,7 +116,7 @@ export function validRules(rules: unknown, working=false): rules is AbRule[] {
   }) && new Set(rules.map(rule => rule.id)).size === rules.length;
 }
 export function checkedAbSnapshot(version: AbVersion, incoming: unknown, catalog: AbCatalog,
-  line: string, group: string, working=false, activeErrors:AbError[]|null=version.snapshot.errors): AbSnapshot {
+  line: string, group: string, working=false, activeErrors:AbError[]|null=version.snapshot.errors, approved?:AbSnapshot): AbSnapshot {
   const raw = incoming as AbSnapshot;
   if (!raw || !Array.isArray(raw.errors) || !Array.isArray(raw.items) ||
       raw.errors.length !== version.snapshot.errors.length || raw.items.length !== version.snapshot.items.length)
@@ -153,7 +155,8 @@ export function checkedAbSnapshot(version: AbVersion, incoming: unknown, catalog
           const invalid=!p || p.line !== line || p.category !== group || !p.stages.includes(parent.stageCode);
           // Keep old invalid links repairable in working; new invalid links and
           // submission/approval still fail. Never silently delete old products.
-          return invalid&&!(working&&prior.productCodes.includes(code));
+          return invalid&&!(working&&prior.productCodes.includes(code))&&
+            !retainedAbBinding(approved,i,parent,p);
         })) throw Error(`${prior.code} 的產品與中控線別、群組或工段不符`);
     return { ...prior, ...(i.code!==prior.code && !prior.sourceCode && (prior.sourceImport || prior.sourceRows.length) ? {sourceCode:prior.code} : {}), code:i.code, standard: i.standard, methodText: i.methodText,
       inspectionMode: i.inspectionMode, equipmentId: i.inspectionMode === 'equipment' ? i.equipmentId : '',
@@ -167,7 +170,12 @@ export function checkedAbSnapshot(version: AbVersion, incoming: unknown, catalog
   return { errors, items };
 }
 
-export function submissionIssues(snapshot: AbSnapshot, catalog: AbCatalog, line: string, group: string) {
+function retainedAbBinding(approved:AbSnapshot|undefined,item:AbItem,parent:AbError,product:AbProduct|undefined){
+  if(!approved || !product?.inactiveStages?.includes(parent.stageCode) || product.line!==parent.line || product.category!==parent.group)return false;
+  return approved.errors.some(e=>!e.deleted && e.id===parent.id && e.stageCode===parent.stageCode && e.line===parent.line && e.group===parent.group) &&
+    approved.items.some(i=>!i.deleted && i.id===item.id && i.errorId===parent.id && i.productCodes.includes(product.code));
+}
+export function submissionIssues(snapshot: AbSnapshot, catalog: AbCatalog, line: string, group: string, approved?:AbSnapshot) {
   const issues: Array<{ itemId?: string; errorId?:string; code: string; reason: string; issueCode:string; blocking:boolean;field:string }> = [];
   const errors = snapshot.errors.filter(e => !e.deleted);
   for (const error of errors) {
@@ -177,7 +185,8 @@ export function submissionIssues(snapshot: AbSnapshot, catalog: AbCatalog, line:
     for (const p of candidates) if (!assigned.has(p.code))
       issues.push({ errorId:error.id,code:error.code, reason:`產品 ${p.code} 尚未涵蓋`,issueCode:'IPQC_PRODUCT_COVERAGE',blocking:false,field:'productCodes' });
     for(const item of snapshot.items.filter(i=>!i.deleted&&i.errorId===error.id)){
-      const invalid=item.productCodes.filter(code=>!candidates.some(p=>p.code===code));
+      const invalid=item.productCodes.filter(code=>!candidates.some(p=>p.code===code) &&
+        !retainedAbBinding(approved,item,error,catalog.products.find(p=>p.code===code)));
       if(invalid.length)issues.push({itemId:item.id,code:item.code,reason:`產品與中控線別、群組或工段不符：${invalid.join('、')}`,issueCode:'PRODUCT_ROUTE_INVALID',blocking:true,field:'productCodes'});
       if(item.rules.length&&!validRules(item.rules))issues.push({itemId:item.id,code:item.code,reason:'已填檢查頻率格式不合法',issueCode:'FREQUENCY_INVALID',blocking:true,field:'rules'});
     }
@@ -191,4 +200,4 @@ export function submissionIssues(snapshot: AbSnapshot, catalog: AbCatalog, line:
   }
   return issues;
 }
-export function abDraftIssues(snapshot:AbSnapshot,catalog:AbCatalog,line:string,group:string):DraftIssue[]{return submissionIssues(snapshot,catalog,line,group).map(i=>({kind:i.blocking?'error':'missing',code:i.issueCode,path:[i.itemId?'items':'errors',{id:(i.itemId||i.errorId)!},i.field],message:i.reason}));}
+export function abDraftIssues(snapshot:AbSnapshot,catalog:AbCatalog,line:string,group:string,approved?:AbSnapshot):DraftIssue[]{return submissionIssues(snapshot,catalog,line,group,approved).map(i=>({kind:i.blocking?'error':'missing',code:i.issueCode,path:[i.itemId?'items':'errors',{id:(i.itemId||i.errorId)!},i.field],message:i.reason}));}

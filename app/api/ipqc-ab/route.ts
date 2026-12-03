@@ -217,7 +217,7 @@ export async function POST(request: Request) {
     const control = copyAb(parseAbControl(state.values[KEY]));
     if(['seed','reimport'].includes(action)&&Object.values(control.scopes).some(s=>'workflow'in s))return reply({error:'WORKFLOW_V3_REQUIRED'},409);
     if('workflow'in(control.scopes[scopeKey(clean(body.line),clean(body.group))]||{}))return reply({error:'WORKFLOW_V3_REQUIRED'},409);
-    const catalog = catalogFromMaster(state.values.masterDataControl);
+    const catalog = catalogFromMaster(state.values.masterDataControl,true);
     const at = new Date().toISOString();
     let importReport: ReturnType<typeof mergeAbImport> | undefined;
     if (action === 'reimport') {
@@ -275,7 +275,7 @@ export async function POST(request: Request) {
         } else if (opened.status !== 'draft') return reply({ error:'此類別沒有可編輯草稿' },409);
         if (['save','submit','submit-test'].includes(action)) {
           let snapshot:AbSnapshot;
-          try { snapshot=checkedAbSnapshot(opened,body.snapshot,catalog,line,group,action==='save',active?.snapshot.errors || []); }
+          try { snapshot=checkedAbSnapshot(opened,body.snapshot,catalog,line,group,action==='save',active?.snapshot.errors || [],active?.snapshot); }
           catch(error) { return reply({error:error&&typeof error==='object'&&'message'in error&&typeof error.message==='string'?error.message:'草稿格式錯誤'},422); }
           prepareItemCodes(snapshot,opened.snapshot,active?.snapshot||{errors:[],items:[]},'code',()=>abItemCodePeers(control,scopeKey(line,group)));
           validateEquipment(snapshot,opened.snapshot,state.values);
@@ -285,9 +285,9 @@ export async function POST(request: Request) {
             if (opened.baseVersionId !== scope.activeVersionId)
               return reply({ error:'生效版本已變更，請核對草稿差異' },409);
             if (action === 'submit') {
-              const issues = submissionIssues(snapshot,catalog,line,group);
+              const issues = submissionIssues(snapshot,catalog,line,group,active?.snapshot);
               if (issues.some(i=>i.blocking)) return reply({ error:'送審驗證未通過', issues:issues.filter(i=>i.blocking) },422);
-              opened.contentIssues={policy:'ipqc-completeness-v1',issues:abDraftIssues(snapshot,catalog,line,group).filter(i=>i.kind==='missing')};
+              opened.contentIssues={policy:'ipqc-completeness-v1',issues:abDraftIssues(snapshot,catalog,line,group,active?.snapshot).filter(i=>i.kind==='missing')};
             }
             if (JSON.stringify(snapshot) !== JSON.stringify(active?.snapshot || {errors:[],items:[]}) && !clean(body.reason).trim())
               return reply({ error:'有實際資料差異時需填寫變更理由' },422);
@@ -329,7 +329,7 @@ export async function POST(request: Request) {
         } else if (reviewing) {
           if (action === 'approve' && opened.status === 'pending') {
             validateItemCodes(opened.snapshot,active?.snapshot||{errors:[],items:[]},active?.snapshot||{errors:[],items:[]},'code',()=>abItemCodePeers(control,scopeKey(line,group)));
-            const issues=submissionIssues(opened.snapshot,catalog,line,group).filter(i=>i.blocking);if(issues.length)return reply({error:'核准驗證未通過',issues},422);
+            const issues=submissionIssues(opened.snapshot,catalog,line,group,active?.snapshot).filter(i=>i.blocking);if(issues.length)return reply({error:'核准驗證未通過',issues},422);
             if (active) active.status = 'superseded';
             opened.status = 'approved'; scope.activeVersionId = opened.id;
           } else if (action === 'approve') opened.status = 'tested';

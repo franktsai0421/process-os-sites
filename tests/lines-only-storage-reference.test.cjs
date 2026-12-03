@@ -108,23 +108,26 @@ test('mixed records hydrate all approval evidence while preserving caller-select
     compact.versions.find(v=>v.scope==='C').snapshot.__immutableBody.sha256);
 });
 
-test('mixed references protect open original catalog and PROCESS bodies, including empty template slots',async t=>{
+test('mixed references protect live catalog, nonempty and explicit empty PROCESS slots; closed or absent slots stay unreferenced',async t=>{
   const f=await fixture(false);t.after(()=>f.close());
   const root=mixedRoot(f),flow=root.workflowScopes.C;
   const product=code=>({products:[{id:code,code,stages:[code]}]});
   flow.saved={content:product('catalog-saved')};
   flow.cases=[{id:'open',status:'pending',content:product('catalog-case')}];
-  root.active.PROCESS={'process-active':[]};
+  const managed=stage=>({[stage]:[{id:stage+'-template',name:'Managed template'}],[stage+'-empty']:[]});
+  root.active.PROCESS=managed('process-active');
   root.versions.find(v=>v.scope==='PROCESS').snapshot=structuredClone(root.active.PROCESS);
   root.workflowScopes.PROCESS={scope:'master:PROCESS',active:{id:'approved-PROCESS',content:structuredClone(root.active.PROCESS)},
-    working:{'process-working':[]},saved:{content:{'process-saved':[]}},
-    cases:[{id:'open',status:'pending',content:{'process-case':[]}},
-      {id:'closed',status:'withdrawn',content:{'process-closed':[]}}]};
-  root.versions.push({id:'open-process',status:'pending-test',scope:'PROCESS',snapshot:{'process-version':[]}});
+    working:managed('process-working'),saved:{content:managed('process-saved')},
+    cases:[{id:'open',status:'pending',content:managed('process-case')},
+      {id:'closed',status:'withdrawn',content:managed('process-closed')}]};
+  root.versions.push({id:'open-process',status:'pending-test',scope:'PROCESS',snapshot:managed('process-version')});
   const protectedCodes=['catalog-saved','catalog-case','process-active','process-working','process-saved','process-case','process-version'];
   const {stageReferences}=f.load('lib/master-stage-references.ts');
-  const rows=stageReferences({[key]:JSON.stringify(root)},[...protectedCodes,'process-closed']).references;
-  assert.deepEqual(new Set(rows.map(r=>r.stage)),new Set(protectedCodes));
+  const emptySlots=protectedCodes.filter(code=>code.startsWith('process-')).map(code=>code+'-empty');
+  const liveCodes=[...protectedCodes,...emptySlots];
+  const rows=stageReferences({[key]:JSON.stringify(root)},[...liveCodes,'process-closed','process-closed-empty','absent']).references;
+  assert.deepEqual(new Set(rows.map(r=>r.stage)),new Set(liveCodes));
   root.active.PROCESS={};
   assert.throws(()=>stageReferences({[key]:JSON.stringify(root)},['process-active']),/PROCESS_EFFECTIVE_BASELINE_CONFLICT/);
 });

@@ -44,6 +44,11 @@
   // Display only: retain raw transport/classifier/receipt errors.
   window.sharedDraftErrorMessage = (error, language = document.documentElement.lang) => {
     const messages = {
+      INACTIVE_STAGE_REFERENCE:['工段已停用。請在原資料頁調整這筆引用，或等工段恢復並核准後再試。','Công đoạn đã ngừng sử dụng. Hãy điều chỉnh tham chiếu trên trang dữ liệu gốc hoặc thử lại sau khi việc khôi phục công đoạn được duyệt.'],
+      STAGE_CODE_RESERVED:['此代碼已有舊工段紀錄。請恢復原工段，或為新工段使用其他代碼。','Mã đã thuộc một công đoạn trước đây. Hãy khôi phục công đoạn gốc hoặc chọn mã khác cho công đoạn mới.'],
+      STAGE_CODE_INVALID:['請確認工段代碼未重複；新代碼可用英文、數字、連字號及底線。','Hãy kiểm tra mã không bị trùng. Mã mới dùng chữ Latin, số, dấu gạch ngang hoặc gạch dưới.'],
+      STAGE_HISTORY_UNAVAILABLE:['無法核對歷史工段代碼。請重新載入後再試。','Chưa xác minh được mã công đoạn trong lịch sử. Hãy tải lại rồi thử lại.'],
+      STAGE_ACTIVE_INVALID:['工段的啟用狀態無法辨識，請重新載入後核對。','Không nhận diện được trạng thái công đoạn. Hãy tải lại để kiểm tra.'],
       ITEM_CODE_REQUIRED:['請輸入檢查項目編號。','Vui lòng nhập mã hạng mục kiểm tra.'],
       ITEM_CODE_DUPLICATE:['此檢查項目編號已被使用。','Mã hạng mục kiểm tra này đã được sử dụng.'],
       ERROR_CODE_REQUIRED:['請輸入錯誤代碼。','Vui lòng nhập mã lỗi.'],
@@ -86,6 +91,9 @@
     const raw = typeof error === 'string' ? error : error?.message || String(error ?? '');
     const code = Object.hasOwn(messages, error?.code) ? error.code : raw;
     const message = Object.hasOwn(messages, code) ? messages[code][language === 'vi' ? 1 : 0] : raw;
+    if (code === 'INACTIVE_STAGE_REFERENCE' && typeof error?.details?.stage === 'string' && error.details.stage.trim()) {
+      return error.details.stage + ' · ' + message;
+    }
     if ((code === 'ERROR_CODE_DUPLICATE' || code === 'ITEM_CODE_DUPLICATE') && error?.details?.fqcOwnerSource) {
       const {fqcOwnerSource, otherApproved} = error.details;
       const labels = {
