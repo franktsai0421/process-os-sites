@@ -1,7 +1,11 @@
 // Explicit isolated conversion format. Immutable snapshot bodies are separate
 // from live aggregates; workflow requests need not reconstruct old history.
 import {effectiveDeliveryValue} from './effective-delivery.mjs';
-type Bucket={get(key:string):Promise<{text():Promise<string>;size?:number;body?:{cancel():Promise<unknown>}}|null>;put(key:string,value:string,options?:{httpMetadata:{contentType:string}}):Promise<unknown>};
+import {hasIndependentMasterLines} from './master-layout.mjs';
+import {currentLinesFirstUse} from './master-current-lines';
+import {beginBasis, parseBeginIdentity, recordBegin} from './workflow-begin';
+import {createSharedDraft, DraftConflict, sameDraftValue} from './shared-draft';
+type Bucket={get(key:string):Promise<{text():Promise<string>;size?:number;body?:{cancel():Promise<unknown>}}|null>;put(key:string,value:string,options?:{httpMetadata:{contentType:string};onlyIf?:{etagDoesNotMatch:string}}):Promise<unknown>};
 type Ref={key:string;sha256:string};
 export type AllocationIndex={version:1;errors:Record<string,string>[];items:Record<string,string>[];equipment:{assetCode:string;pieceMark:string}[];categories:{code:string}[]};
 type Envelope={__processRecords:{version:1;values:Record<string,Ref>;legacySources?:Record<string,Ref>;allocations?:Record<string,Ref>};platformUsers?:string;maintenanceMode?:string};
@@ -202,16 +206,17 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
  // snapshots hydrated until their adapters support trusted lazy projections;
  // never skip their validation merely to report lower memory consumption.
  const fullVersionReaders=new Set(['qualityMasterControl','iqcMasterControl','ipqcCMasterControl','ipqcABMasterControl','routineEquipmentControl']);
- let deferVersions=true;
+ let deferVersions=true, readingMaster=false;
  // Bound to object identities in this request's verified compact master root. A
  // hash shared with the active workflow still hydrates wherever it is required.
  const archivedBodies=linesOwnerWrite?new WeakSet<object>():undefined;
  function retainOtherOwnerHistory(master:unknown){
-  if(!archivedBodies||!object(master)||master.pageDraftLayout!=='page-v1'||!object(master.workflowScopes))return;
+  if(!archivedBodies||!object(master)||!hasIndependentMasterLines(master))return;
+  const flows=object(master.workflowScopes)?master.workflowScopes:{};
   const originalOwners=['AB','C','PROCESS'];
   const retain=(body:unknown)=>{if(reference(body))archivedBodies.add(body);};
   for(const owner of originalOwners){
-   const flow=master.workflowScopes[owner];
+   const flow=flows[owner];
    if(!object(flow)||flow.scope!=='master:'+owner)continue;
    if(Array.isArray(flow.saves))for(const save of flow.saves)if(object(save))retain(save.content);
    if(Array.isArray(flow.cases))for(const item of flow.cases){
@@ -247,7 +252,11 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
    // scopes have the authorized on-demand history endpoint needed for laziness.
     if(Array.isArray(v.versions))for(const row of v.versions.filter(object)){
     const adopted=!!v.workflow||(typeof row.scope==='string'&&object(v.workflowScopes)&&!!v.workflowScopes[row.scope]);
-    if(!adopted&&typeof row.id==='string'&&!ids.includes(row.id))ids.push(row.id);
+    // Matching active and approved content can have different immutable hashes
+    // (for example, a legacy writer reordered object properties). Compare all
+    // approvals after hydration, retaining the normal archival policy for dependencies.
+    const mixedApproval=readingMaster&&parent===''&&Object.hasOwn(v,'linesDraftLayout')&&row.status==='approved';
+    if((!adopted||mixedApproval)&&typeof row.id==='string'&&!ids.includes(row.id))ids.push(row.id);
    }
     for(const [key,value]of Object.entries(v))next[key]=await visit(value,key,ids,inheritedDeferred);
     return next;}return v;
@@ -299,6 +308,7 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
   if(bodyKeys&&!bodyKeys.has(key)){if(original.includes('"__immutableBody"'))JSON.parse(original);continue;}
   known.add(ref.sha256);const raw=options.projectValue?await options.projectValue(key,original):original;
   if(raw===undefined)continue;
+  readingMaster=key==='masterDataControl'&&!options.effectiveOnly&&!options.projectValue;
   if((key===options.modelKey||options.readOnlyModelKeys?.includes(key))&&!options.effectiveOnly&&!options.projectValue){const parsed=JSON.parse(raw);
    if(linesOwnerWrite&&key==='masterDataControl')retainOtherOwnerHistory(parsed);
    models.set(key,await visit(parsed,'',[],options.metadataOnlyModel===true&&key===options.modelKey));values[key]=raw;}
@@ -520,6 +530,214 @@ export async function prepareCatalogReview(bucket:Bucket,row:{revision:number;va
  }};
 }
 
+// The first Begin is additive. Read the original index, preserve every historical
+// slot as stored, and open only the bodies that prove today's three approvals.
+const originalMasterScopes=['AB','C','PROCESS'];
+const firstUseMaster='masterDataControl';
+const firstUseAuth=[...identityReadKeys,'processAccessControl'];
+const firstUseUnavailable=():never=>{throw new DraftConflict('MASTER_PAGE_CUTOVER_REQUIRED',409);};
+function firstUseShape(root:unknown): asserts root is {active:Record<string,unknown>;versions:Record<string,unknown>[];workflowScopes?:Record<string,unknown>;[k:string]:unknown}{
+ if(!object(root)||!object(root.active)||!Array.isArray(root.versions)||!root.versions.every(object)||
+    Object.hasOwn(root,'workflowScopes')&&!object(root.workflowScopes))firstUseUnavailable();
+}
+function currentStoredBody(value:unknown){
+ if(!reference(value)||Object.keys(value.__immutableBody).length!==2)return firstUseUnavailable();
+ return value.__immutableBody;
+}
+const oversizedFirstUseProbe=Symbol('unclassified oversized master');
+function firstUseRecordBudget(bucket:Bucket){
+ const cache=new Map<string,string>();let bytes=0;
+ async function get(ref:Ref,probeLayout=false){
+  if(!valid(ref)||Object.keys(ref).length!==2)return firstUseUnavailable();
+  const hit=cache.get(ref.key);if(hit!==undefined)return hit;
+  if(cache.size>=48)return firstUseUnavailable();
+  const object=await bucket.get(ref.key);if(!object)return firstUseUnavailable();
+  const fits=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<=4*1024**2&&bytes+n<=16*1024**2;
+  if(object.size!==undefined&&!fits(object.size)){
+   void object.body?.cancel().catch(()=>{});if(probeLayout)throw oversizedFirstUseProbe;return firstUseUnavailable();
+  }
+  const raw=await object.text(),n=encoder.encode(raw).length;
+  if(probeLayout&&!fits(n))throw oversizedFirstUseProbe;
+  if(!fits(n)||object.size!==undefined&&n!==object.size||await hash(raw)!==ref.sha256)return firstUseUnavailable();
+  cache.set(ref.key,raw);bytes+=n;return raw;
+ }
+ return get;
+}
+function hasStoredMarker(value:unknown):boolean{
+ if(!value||typeof value!=='object')return false;
+ if(['__immutableBody','__immutableComponents','__liveContent','__processRecords','__processR2','__processChunks'].some(key=>Object.hasOwn(value,key)))return true;
+ return Object.values(value).some(hasStoredMarker);
+}
+function validFirstUseCompact(value:unknown):boolean{
+ if(!value||typeof value!=='object')return true;
+ if(Object.hasOwn(value,'__immutableBody'))return !!currentStoredBody(value);
+ if(['__immutableComponents','__liveContent','__processRecords','__processR2','__processChunks'].some(key=>Object.hasOwn(value,key)))return false;
+ return Object.values(value).every(validFirstUseCompact);
+}
+async function newFirstUseRecord(bucket:Bucket,value:unknown){
+ const raw=JSON.stringify(value),bytes=encoder.encode(raw).length;
+ if(bytes>4*1024**2)return firstUseUnavailable();
+ const sha256=await hash(raw),ref={key:prefix+sha256+'.json',sha256};
+ // A pre-existing key is reusable only if the stored bytes actually match.
+ // A concurrent creator may win the conditional put; verify its bytes too.
+ const existing=await bucket.get(ref.key);
+ if(existing){
+  if(existing.size!==undefined&&existing.size!==bytes){void existing.body?.cancel().catch(()=>{});return firstUseUnavailable();}
+  if(await existing.text()!==raw)return firstUseUnavailable();
+ }else{
+  await bucket.put(ref.key,raw,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+  const saved=await bucket.get(ref.key);
+  if(!saved||saved.size!==undefined&&saved.size!==bytes){void saved?.body?.cancel().catch(()=>{});return firstUseUnavailable();}
+  if(await saved.text()!==raw)return firstUseUnavailable();
+ }
+ return ref;
+}
+export async function prepareCurrentLinesFirstUse(bucket:Bucket,row:{revision:number;values:string}){
+ if(!Number.isSafeInteger(row.revision)||row.revision<0||row.revision>=Number.MAX_SAFE_INTEGER)return firstUseUnavailable();
+ // Null delegates to the established-owner adapter, which requires a real
+ // marker. Unsupported storage can never enable a virtual first-use owner.
+ if(encoder.encode(row.values).length>4*1024**2)return null;
+ const stored=JSON.parse(row.values),get=firstUseRecordBudget(bucket);
+ if(!object(stored))return firstUseUnavailable();
+ if(Object.hasOwn(stored,'__processR2')||Object.hasOwn(stored,'__processChunks'))return null;
+ const records=Object.hasOwn(stored,'__processRecords');
+ // Inspect the layout before any historical decoding or compatibility fallback.
+ const head=records&&object(stored.__processRecords)&&object(stored.__processRecords.values)
+  ?stored.__processRecords.values[firstUseMaster]:undefined;
+ let raw:unknown;
+ try{raw=records?(valid(head)?await get(head,true):firstUseUnavailable()):stored[firstUseMaster];}
+ catch(error){if(error===oversizedFirstUseProbe)return null;throw error;}
+ if(typeof raw!=='string')return firstUseUnavailable();
+ if(encoder.encode(raw).length>4*1024**2)return null;
+ const original=JSON.parse(raw);firstUseShape(original);
+ let adopted=false;
+ try{adopted=hasIndependentMasterLines(original);}catch{return firstUseUnavailable();}
+ if(adopted){
+  // Incomplete markers cannot force the generic reader to hydrate old history.
+  const pages=original.pageDraftLayout==='page-v1'?['LINES','AB.catalog','C.catalog']:['LINES'];
+  if(pages.some(owner=>!object(original.active[owner])||!original.versions.some(v=>v.scope===owner&&v.status==='approved')))return firstUseUnavailable();
+  return null;
+ }
+ if(['linesDraftLayout','pageDraftLayout','page','legacyPageSources'].some(k=>Object.hasOwn(original,k))||
+    Object.keys(original.active).some(s=>!originalMasterScopes.includes(s))||
+    Object.keys(original.workflowScopes||{}).some(s=>!originalMasterScopes.includes(s))||
+    original.versions.some(v=>!originalMasterScopes.includes(String(v.scope))))return firstUseUnavailable();
+ const envelope=records?await canonicalOverlayEnvelope(row.values):null;
+ if(records&&(!envelope||envelope.__processRecords.allocations?.[firstUseMaster]||!validFirstUseCompact(original))||
+    !records&&(Object.keys(stored).some(k=>typeof stored[k]!=='string')||hasStoredMarker(original)))return firstUseUnavailable();
+ const selections=originalMasterScopes.map(scope=>{
+  const flow=original.workflowScopes?.[scope],approved=original.versions.filter(v=>v.scope===scope&&v.status==='approved');
+  if(flow!==undefined&&(!object(flow)||!object(flow.active)))return firstUseUnavailable();
+  const pinned=object(flow)&&object(flow.active)?flow.active.id:undefined;
+  const matching=flow===undefined?approved:approved.filter(v=>v.id===pinned);
+  if(matching.length!==1||!object(original.active[scope]))return firstUseUnavailable();
+  return {scope,index:original.versions.indexOf(matching[0])};
+ });
+ const model=JSON.parse(raw) as typeof original;
+ if(records){
+  const parsed=new Map<string,unknown>();
+  const open=async(slot:unknown)=>{
+   const ref=currentStoredBody(slot);
+   if(!parsed.has(ref.key)){
+    const decoded=JSON.parse(await get(ref));if(!object(decoded)||hasStoredMarker(decoded))return firstUseUnavailable();
+    parsed.set(ref.key,decoded);
+   }
+   return parsed.get(ref.key);
+  };
+  for(const {scope,index} of selections){
+   model.active[scope]=await open(model.active[scope]);
+   model.versions[index].snapshot=await open(model.versions[index].snapshot);
+   const flow=model.workflowScopes?.[scope];
+   if(object(flow)&&object(flow.active)){
+    flow.active.content=await open(flow.active.content);
+    flow.working=await open(flow.working);
+    if(!Array.isArray(flow.cases))return firstUseUnavailable();
+    const reviews=flow.cases.filter(c=>object(c)&&c.id===model.versions[index].id);
+    if(reviews.length>1)return firstUseUnavailable();
+    if(reviews.length){
+     const reviewed=reviews[0];
+     // Use this selected approval's already verified body. An unrelated
+     // archive object cannot impersonate the immutable approved snapshot.
+     if(!sameDraftValue(currentStoredBody(reviewed.content),currentStoredBody(original.versions[index].snapshot)))return firstUseUnavailable();
+     reviewed.content=model.versions[index].snapshot;
+    }
+    if(scope==='PROCESS')continue;
+    // Only matching open slots can prove live unrelated catalog work. Never
+    // open historical saves, closed cases, linked PROCESS or attachment bodies.
+    if(flow.saved!==null){
+     if(!object(flow.saved)||typeof flow.saved.id!=='string'||!Array.isArray(flow.saves))return firstUseUnavailable();
+     const savedId=flow.saved.id,archives=flow.saves.filter(s=>object(s)&&s.id===savedId);
+     if(archives.length!==1)return firstUseUnavailable();
+     flow.saved.content=await open(flow.saved.content);
+     archives[0].content=await open(archives[0].content);
+    }
+    const liveVersions=model.versions.filter(v=>v.scope===scope&&['draft','pending'].includes(String(v.status)));
+    if(liveVersions.length>1||!Array.isArray(flow.cases))return firstUseUnavailable();
+    for(const version of liveVersions)version.snapshot=await open(version.snapshot);
+    const pending=flow.cases.filter(c=>object(c)&&c.status==='pending');
+    if(flow.pendingId===null?pending.length!==0:pending.length!==1||pending[0].id!==flow.pendingId||
+       liveVersions[0]?.id!==flow.pendingId||Object.hasOwn(pending[0],'linkedProcess'))return firstUseUnavailable();
+    for(const review of pending){
+     review.content=await open(review.content);
+     review.before=await open(review.before);
+    }
+   }
+  }
+ }
+ const proof=JSON.stringify(model);
+ const authValues:Record<string,string>={};
+ let recordStorage:RecordStorage|undefined;
+ if(envelope){
+  // Keep normal authorization decoding and restrict its storage capability to
+  // explicitly selected identity/policy roots and their genuine dependencies.
+  const authBucket={...bucket,get:async(key:string)=>{
+   const sha256=key.slice(prefix.length,-5),raw=await get({key,sha256});return {text:async()=>raw};
+  }};
+  const identity=await decodeRecordValues(authBucket,envelope,{keys:firstUseAuth,deferHistory:true});
+  Object.assign(authValues,identity.values);recordStorage=identity.recordStorage;
+  recordStorage.models.set(firstUseMaster,model);
+ }else for(const key of firstUseAuth)if(typeof stored[key]==='string')authValues[key]=stored[key] as string;
+ const state={revision:row.revision,values:{...authValues,[firstUseMaster]:raw},recordStorage};
+ let consumed=false;
+ return {state,expectedStoredValues:row.values,async encode(next:unknown){
+  if(consumed)return firstUseUnavailable();consumed=true;firstUseShape(next);
+  const prior=JSON.parse(proof),candidate=currentLinesFirstUse(prior);
+  if(!candidate||!object(candidate.active)||!Array.isArray(candidate.versions)||next.linesDraftLayout!=='lines-v1'||
+     !object(next.workflowScopes)||!object(next.workflowScopes.LINES))return firstUseUnavailable();
+  const scope='LINES',flow=next.workflowScopes.LINES,baseline=candidate.versions.at(-1),
+   own=next.versions.filter(v=>v.scope===scope),draft=own[1],approved=candidate.active.LINES;
+  if(own.length!==2||!sameDraftValue(own[0],baseline)||!sameDraftValue(next.active.LINES,approved)||
+     !object(baseline)||!object(flow.active)||flow.scope!=='master:LINES'||flow.schemaVersion!==3||
+     flow.revision!==0||flow.active.id!==baseline.id||flow.baseId!==baseline.id||!sameDraftValue(flow.active.content,approved)||
+     !sameDraftValue(flow.working,approved)||flow.saved!==null||flow.pendingId!==null||!Array.isArray(flow.saves)||flow.saves.length||
+     !Array.isArray(flow.cases)||flow.cases.length||!object(flow.receipts)||Object.keys(flow.receipts).length!==1||
+     draft?.id!=='shared-'+flow.generation||draft.status!=='draft'||draft.baseVersionId!==baseline.id||
+     draft.revision!==0||!sameDraftValue(draft.snapshot,approved))return firstUseUnavailable();
+  const [operationId]=Object.keys(flow.receipts);
+  const seed={activeVersionId:baseline.id as string,versions:[]};
+  const begin=parseBeginIdentity({action:'begin-v1',begin:{operationId,basis:beginBasis(seed)}});
+  if(!begin||typeof flow.generation!=='string'||typeof draft.creatorId!=='string'||!draft.creatorId||
+     prior.versions.some((v:Record<string,unknown>)=>v.id===draft.id))return firstUseUnavailable();
+  const expectedFlow=createSharedDraft('master:LINES',approved,seed.activeVersionId,flow.generation);
+  recordBegin({...seed,workflow:expectedFlow},begin,draft.creatorId,false);
+  if(!sameDraftValue(flow,expectedFlow))return firstUseUnavailable();
+  const restore={...next,active:{...next.active},versions:next.versions.filter(v=>v.scope!==scope),workflowScopes:{...next.workflowScopes}};
+  Reflect.deleteProperty(restore,'linesDraftLayout');delete restore.active.LINES;delete restore.workflowScopes.LINES;
+  if(!Object.hasOwn(prior,'workflowScopes'))Reflect.deleteProperty(restore,'workflowScopes');
+  if(!sameDraftValue(restore,JSON.parse(proof)))return firstUseUnavailable();
+  if(!envelope)return JSON.stringify({...stored,[firstUseMaster]:JSON.stringify(next)});
+  const content={__immutableBody:await newFirstUseRecord(bucket,approved)};
+  // Encode only two new version bodies (identical), the new active and the
+  // empty first workflow. Every existing slot is copied from its compact source.
+  const newRoot={...original,linesDraftLayout:'lines-v1',active:{...original.active,LINES:content},
+   versions:[...original.versions,...own.map(v=>({...v,snapshot:content}))],
+   workflowScopes:{...original.workflowScopes,LINES:{...flow,working:content,active:{...flow.active,content}}}};
+  const newHead=await newFirstUseRecord(bucket,newRoot);
+  return JSON.stringify({...envelope,__processRecords:{...envelope.__processRecords,
+   values:{...envelope.__processRecords.values,[firstUseMaster]:newHead}}});
+ }};
+}
+
 // An independent LINES command writes only the master root. All own versions,
 // saves and cases remain fully hydrated for equality, ID and receipt checks.
 // Protected catalog and PROCESS working, saved and pending bodies stay live.
@@ -532,7 +750,7 @@ export async function prepareLinesOwnerWrite(bucket:Bucket,row:{revision:number;
  if(!manifest.values[key]||manifest.allocations?.[key])return null;
  const selected=await decodeRecordValuesCore(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],modelKey:key},undefined,undefined,true);
  const model=selected.recordStorage.models.get(key);
- if(!object(model)||model.pageDraftLayout!=='page-v1')return null;
+ if(!object(model)||!hasIndependentMasterLines(model))return null;
  let values=selected.values;
  if(needsEditor(model)){
   // An adopted editor owns its active/open operation references. The earlier

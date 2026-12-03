@@ -3,6 +3,8 @@ import {readState,companyReader,publicState} from './process-state';
 import {projectCompanyState} from './site-security.mjs';
 import {identityKeys,authorizedDeliveryKeys} from './delivery-read-plan.mjs';
 import {decodeRecordValues,isImmutableRecordBody} from './state-records';
+import {isLinesOnlyMaster,approvedMasterPageCatalog,approvedMasterProcessSource} from './master-approved-pages';
+import {effectiveDeliveryValue} from './effective-delivery.mjs';
 
 // Request-local only. Preserve the existing public/role projection, including
 // legacy editor references; prune private bodies BEFORE fetching/hydrating them.
@@ -29,6 +31,7 @@ export async function visibleAssetReference(
   .filter(key=>!identityKeys.includes(key));
  for(const key of keys){
   let projectAfterHydration=false;
+  let mixedScopes:('AB'|'C'|'PROCESS')[]|undefined;
   const decoded=await decodeRecordValues(env.STATE_ARCHIVE,envelope,{
    keys:[key],deferHistory:true,deferDependencyHistory:true,
    projectValue:async(name,raw)=>{
@@ -39,6 +42,19 @@ export async function visibleAssetReference(
     // version metadata; normally encoded records compare matching SHA refs.
     if(name==='masterDataControl'){
      const master=JSON.parse(raw);
+     if(isLinesOnlyMaster(master)){
+      // Ask the ordinary company projection which original scopes this reader may see.
+      const selection=await projectCompanyState({revision:auth.revision,values:{[name]:JSON.stringify({active:master.active})}},reader.actor,reader.canRead);
+      mixedScopes=Object.keys(JSON.parse(selection.values[name]||'{}').active||{}) as typeof mixedScopes;
+      const owners=new Set<string>(mixedScopes);
+      if(owners.has('AB')||owners.has('C'))owners.add('LINES');
+      const effective=effectiveDeliveryValue(master,name);
+      const selected=(slots:Record<string,unknown>)=>Object.fromEntries(Object.entries(slots||{}).filter(([scope])=>owners.has(scope)));
+      // All selected candidates need hydration, including equivalent JSON bodies with
+      // different hashes. This list is approval proof, outside the lazy history reader.
+      return JSON.stringify({linesDraftLayout:effective.linesDraftLayout,active:selected(effective.active),
+       workflowScopes:selected(effective.workflowScopes),approvals:effective.versions.filter((v:{scope:string})=>owners.has(v.scope))});
+     }
      projectAfterHydration=!!master.workflowScopes&&Array.isArray(master.versions)&&master.versions.some((version:{scope:string;status:string;snapshot:unknown})=>
       Object.hasOwn(master.workflowScopes,version.scope)&&version.status==='approved'&&
       isImmutableRecordBody(version.snapshot)!==isImmutableRecordBody(master.active?.[version.scope]));
@@ -48,6 +64,22 @@ export async function visibleAssetReference(
   });
   // The public projection removes adoption markers, so it must not be run a
   // second time on its own output. Only the selected visible bodies were read.
+  if(mixedScopes){
+   const compact=JSON.parse(decoded.values.masterDataControl);
+   const master={...compact,versions:compact.approvals},active:Record<string,unknown>={},approvedIds=new Set<string>();
+   for(const scope of mixedScopes){
+    if(scope==='PROCESS'){
+     const source=approvedMasterProcessSource(master);
+     active.PROCESS=source.content;approvedIds.add(source.versionId);
+    }else{
+     const catalog=approvedMasterPageCatalog(master,scope);
+     active[scope]=catalog.content;approvedIds.add(catalog.sources.catalog.versionId);
+    }
+   }
+   const versions=master.versions.filter((v:{id:string})=>approvedIds.has(v.id));
+   if(await matches({...identityValues,masterDataControl:JSON.stringify({active,versions})}))return true;
+   continue;
+  }
   const visible=projectAfterHydration?(await project({...auth.values,...decoded.values})).values:decoded.values;
   if(await matches({...identityValues,...visible}))return true;
  }

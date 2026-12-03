@@ -1,4 +1,4 @@
-import {approvedMasterPageCatalog} from './master-approved-pages';
+import {approvedMasterPageCatalog,approvedMasterProcessSource,isLinesOnlyMaster} from './master-approved-pages';
 type Row=Record<string,unknown>;
 const str=(v:unknown)=>typeof v==='string'?v:typeof v==='number'?String(v):'';
 const object=(v:unknown):Row=>v&&typeof v==='object'&&!Array.isArray(v)?v as Row:{};
@@ -26,10 +26,32 @@ function collectReferences(values:Record<string,string>,codes:string[],previous?
   const operations=(value:unknown,source:string)=>{const record=object(value);for(const [stage,list]of Object.entries(object(record.stages)))for(const op of rows(list))add(stage,source,str(op.id||op.number),'operation','editor',op,record);
     for(const workspace of rows(record.workspaces))operations(workspace,source+'/'+str(workspace.id));};
   const master=object(preparedMaster??parse(values.masterDataControl));
-  for(const [scope,content]of Object.entries(object(master.active)))if(scope!=='PROCESS'&&(master.pageDraftLayout!=='page-v1'||['AB','C'].includes(scope)))catalog(master.pageDraftLayout==='page-v1'?approvedMasterPageCatalog(master as Parameters<typeof approvedMasterPageCatalog>[0],scope as 'AB'|'C').content:content,'master:active:'+scope,scope.toLowerCase());
+  const mixed=isLinesOnlyMaster(master),independent=mixed||master.pageDraftLayout==='page-v1';
+  const source=(scope:string,content:unknown,label:string)=>{
+    if(mixed&&scope==='PROCESS'){
+      // An empty stage still owns a PROCESS template slot. Its writer checks
+      // every stage key against the effective topology on the next mutation.
+      for(const stage of Object.keys(object(content)))add(stage,label,stage,'process-stage','process',{id:stage});
+    }else catalog(content,label,scope.toLowerCase());
+  };
+  if(mixed){
+    const process=approvedMasterProcessSource(master as Parameters<typeof approvedMasterProcessSource>[0]);
+    source('PROCESS',process.content,'master:active:PROCESS');
+  }
+  for(const [scope,content]of Object.entries(object(master.active))){
+    if(independent&&(scope==='AB'||scope==='C'))source(scope,approvedMasterPageCatalog(master as Parameters<typeof approvedMasterPageCatalog>[0],scope).content,'master:active:'+scope);
+    else if(!independent&&scope!=='PROCESS')source(scope,content,'master:active:'+scope);
+  }
   const retired=(scope:unknown)=>master.pageDraftLayout==='page-v1'&&['AB','C'].includes(str(scope));
-  for(const v of rows(master.versions))if(!retired(v.scope)&&['draft','pending','pending-test'].includes(String(v.status)))catalog(v.snapshot,'master:'+String(v.id),str(v.scope).toLowerCase());
-  for(const [scope,value]of Object.entries(object(master.workflowScopes))){if(retired(scope))continue;const flow=object(value);catalog(flow.working,'master:working:'+scope,scope.toLowerCase());catalog(object(flow.saved).content,'master:saved:'+scope,scope.toLowerCase());}
+  for(const v of rows(master.versions))if(!retired(v.scope)&&['draft','pending','pending-test'].includes(String(v.status)))source(str(v.scope),v.snapshot,'master:'+String(v.id));
+  for(const [scope,value]of Object.entries(object(master.workflowScopes))){
+    if(retired(scope))continue;
+    const flow=object(value);
+    source(scope,flow.working,'master:working:'+scope);source(scope,object(flow.saved).content,'master:saved:'+scope);
+    if(mixed&&['AB','C','PROCESS'].includes(scope))for(const item of rows(flow.cases)){
+      if(item.status==='pending')source(scope,item.content,'master:pending:'+scope+':'+str(item.id));
+    }
+  }
   if(previous)catalog(previous,'master:previous-working','current');
   if(!values.processAuthoringControl){
     for(const version of rows(parse(values.approvalVersions)))if(['approved','draft','pending','pending-test'].includes(String(version.status)))operations(version,'editor:'+String(version.status)+':'+String(version.id));

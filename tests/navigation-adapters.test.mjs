@@ -12,7 +12,7 @@ function masterTabFixture(tab,{registered=false,selected,projected=true,master=f
  const box={state,control,URL,location:{href:'https://fixture.invalid/process/?view=data&dataTab='+tab},document:{documentElement:{lang:'zh',dataset:{}},querySelector:selector=>selector==='#data-content'?content:null},hasPermission:()=>false,history:{pushState(){throw Error('UNEXPECTED_HISTORY_WRITE');}},fetch(){throw Error('UNEXPECTED_READ');},localStorage:{setItem(){throw Error('UNEXPECTED_STORAGE_WRITE');}},bindData:null,bindTabButtons:()=>calls.push('tabs'),bindMaster:()=>calls.push('master'),sharedLoaded:new Set(),sharedLoading:new Set()};
  box.window=box;box.MutationObserver=class{observe(){}};box.ProcessSync={deliveryProjection:projected};if(registered)box.ProcessDualSystem={renderQualityDataTab:value=>calls.push(['quality',value])};
  vm.createContext(box);vm.runInContext(source('master-admin-ui.js'),box,{filename:'master-admin-ui.js'});
- const admin=box.MasterAdminUI.install({state,control,versions:()=>[],draft:()=>null,pending:()=>null,shared:{flow:()=>null,permissions:()=>({})}});box.masterView=admin.masterView;
+ const admin=box.MasterAdminUI.install({state,control,versions:()=>[],draft:()=>null,pending:()=>null,shared:{flow:()=>null,permissions:()=>({}),routeLines:()=>[]}});box.masterView=admin.masterView;
  const text=source('master-data.js');for(const [start,end]of [['  function selectDataTab(','  function bindTabButtons('],['  bindData = function () {',"  window.addEventListener('popstate'"]]){
   const offset=text.indexOf(start);assert(offset>=0&&text.indexOf(end,offset)>offset);vm.runInContext(part(text,start,end),box,{filename:'master-data.js',lineOffset:text.slice(0,offset).split('\n').length-1});
  }
@@ -24,6 +24,14 @@ for(const tab of ['AB','C','line-admin'])void test('owned master destination '+t
  f.box.ProcessMasterPages={mount(element,options){mounts.push({element,page:options.page});}};
  f.box.selectDataTab(tab,true);assert.equal(mounts.length,1);assert.equal(mounts[0].element,f.content);assert.equal(mounts[0].page,tab==='line-admin'?'LINES':tab);assert.equal(f.content.dataset.activeTab,tab);assert.equal(f.state.dataTab,tab);
  assert.equal(writes.length,tab==='AB'?0:1);if(writes.length){assert.equal(new URL(writes[0].url).searchParams.get('dataTab'),tab);assert.equal(writes[0].state.retained,true);assert.equal(writes[0].state.dataTab,tab);}
+});
+for(const tab of ['AB','C','line-admin'])void test('LINES-only layout keeps native catalog entry for '+tab,()=>{
+ const f=masterTabFixture(tab,{master:true}),mounts=[];f.control.linesDraftLayout='lines-v1';
+ f.box.ProcessMasterPages={mount(element,options){assert.equal(element,f.content);mounts.push(options.page);}};
+ f.box.selectDataTab(tab,false);
+ assert.equal(f.state.dataTab,tab);assert.equal(f.content.dataset.activeTab,tab);
+ if(tab==='line-admin')assert.deepEqual(mounts,['LINES']);
+ else{assert.deepEqual(mounts,[]);assert(f.calls.includes('master'));assert.match(f.content.innerHTML,/master-organized/);}
 });
 for(const tab of ['quality-fqc','quality-iqc','quality-ipqc-ab','quality-ipqc-c','quality-mold-equipment','quality-routine-equipment','quality-routine-reports'])void test('cold destination '+tab+' never falls back to an absent master scope',()=>{
  for(const registered of [false,true]){
@@ -123,7 +131,7 @@ void test('actual account malformed successful ACK stays guarded and describes n
 void test('changed persistent-navigation executable references have coherent new cache versions',()=>{
  const expected={
   'page-draft-merge.js':'20261114-lines-flow-review1',
-  'master-page-editor.js':'20261203-lines-stage-review1',
+  'master-page-editor.js':'20261203-lines-first-use1',
   'master-reference-viewer.js':'20261030-pr5152-integrated1',
   'editor-line-selection.js':'20261110-process-integration2',
   'app.js':'20261125-machine-reference2',
@@ -139,8 +147,8 @@ void test('changed persistent-navigation executable references have coherent new
   'ipqc-ab.js':'20261201-ab-save-frequency',
   'ipqc-c.js':'20261126-full-item-code1',
   'iqc-master.js':'20261202-equipment-catalog',
-  'master-data.js':'20261114-lines-flow-review1',
-  'master-shared-client.js':'20261114-lines-flow-review1',
+  'master-data.js':'20261203-lines-first-use1',
+  'master-shared-client.js':'20261203-lines-only1',
   'permission-controls.js':'20261029-dispatch-rights1',
   'process-authoring-v3.js':'20261127-canvas-recovery',
   'quality-review-overview.js':'20261101-quality-review-admission1',
@@ -161,7 +169,7 @@ void test('changed persistent-navigation executable references have coherent new
   'data-safety-ui.js':'20261110-account-priority-candidate',
   'process-equipment.js':'20261126-draft-equipment',
   'process-editor.js':'20261125-machine-reference2',
-  'master-review.js':'20261202-lines-review',
+  'master-review.js':'20261203-lines-only1',
   'process-ipqc.css':'20261114-ipqc-assignment2',
   'process-equipment.css':'20261125-usage-index1',
   'photo-viewer.css':'20261029-photo2',

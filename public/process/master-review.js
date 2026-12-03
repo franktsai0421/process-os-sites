@@ -12,7 +12,13 @@
     ...(Array.isArray(catalog.products)?host.MasterAdminUI?.categoryEntries(catalog)||[]:[]).map(g=>({key:'category:'+g.line+':'+g.name,kind:t('類別','Nhóm'),code:g.line,value:g.name+' · '+(Array.isArray(g.defaultStages)?t('預設路線：','Tuyến mặc định: ')+(g.defaultStages.join(' → ')||t('空路線','Tuyến trống')):g.defaultStages===null?t('已移除預設，保留產品路線','Đã bỏ mặc định, giữ tuyến sản phẩm'):t('尚未設定群組路線','Chưa đặt tuyến nhóm'))}))
   ];}
   function diff(next,previous){const before=new Map(rows(previous).map(r=>[r.key,r])),after=new Map(rows(next).map(r=>[r.key,r]));return [...new Set([...before.keys(),...after.keys()])].flatMap(key=>{const a=before.get(key),b=after.get(key);if(a&&b&&(a.fingerprint||a.value)===(b.fingerprint||b.value))return [];const mediaOnly=a&&b&&a.value===b.value;return [{kind:(b||a).kind,code:(b||a).code,type:!a?'add':!b?'delete':'edit',before:a?.value||'—',after:(b?.value||'—')+(mediaOnly?t('（照片或詳細內容已更新）',' (Đã cập nhật ảnh hoặc chi tiết)'):'')}];});}
-  const readableScopes=()=> (host.MasterDataWorkflow?.control()?.pageDraftLayout==='page-v1'?['AB.catalog','C.catalog','LINES','PROCESS']:['AB','C','PROCESS']).filter(scope=>host.hasPermission?.({AB:'ab.view',C:'c.view','AB.catalog':'ab.view','C.catalog':'c.view',LINES:'lines.view',PROCESS:'templates.view'}[scope])===true);
+  function readableScopes(){
+    const root=host.MasterDataWorkflow?.control();
+    let scopes=['AB','C','PROCESS'];
+    if(root?.pageDraftLayout==='page-v1'&&root.linesDraftLayout===undefined)scopes=['AB.catalog','C.catalog','LINES','PROCESS'];
+    else if(root?.linesDraftLayout==='lines-v1'&&root.pageDraftLayout===undefined)scopes=['AB','C','LINES','PROCESS'];
+    return scopes.filter(scope=>host.hasPermission?.({AB:'ab.view',C:'c.view','AB.catalog':'ab.view','C.catalog':'c.view',LINES:'lines.view',PROCESS:'templates.view'}[scope])===true);
+  }
   function install({state,control,persist: _persist,record: _record,validateCatalog: _validateCatalog,applyActive,showVersion: _showVersion,shared}){
     let busy=false,error='',owner='',epoch=0;
     const bodies=new Map(),requests=new Map();

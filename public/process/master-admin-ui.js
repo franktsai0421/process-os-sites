@@ -100,6 +100,13 @@
     }
     function selected() { return versions().find(v => v.id === ui.versions[state.masterScope]) || draft() || pending() || versions()[0]; }
     function current() { return selected()?.snapshot || control.active[state.masterScope]; }
+    function routeCatalog() {
+      const version=selected(),catalog=current();
+      if(control.linesDraftLayout!=='lines-v1'||control.pageDraftLayout!==undefined||
+         (version && !['draft','approved'].includes(version.status)))return catalog;
+      // Route choices are effective references. Keep working, guards and archived versions native.
+      return {...catalog,lines:shared.routeLines(state.masterScope)};
+    }
     function editable() { return selected()?.status === 'draft'&&shared.permissions(state.masterScope)?.edit!==false ? selected().snapshot : null; }
     const stamp = value => window.VersionDraftUI?.date(value) || '—';
     function historyEntryHTML(event) {
@@ -220,10 +227,10 @@
       })) {ui.category='';redraw();}
     }
     function routeDiagram(stages,line){
-      const definitions=current().lines.find(l=>l.code===line)?.stages||[];
+      const definitions=routeCatalog().lines.find(l=>l.code===line)?.stages||[];
       return `<ol class="master-route-diagram">${stages.map((code,i)=>`<li><span class="master-route-number">${i+1}</span><span><code>${h(code)}</code><small>${val(definitions.find(s=>s.code===code)?.name||code)}</small></span></li>`).join('')}</ol>`;
     }
-    function productRouteSummary(product,info=groupRoute(current(),product.line,product.category)){
+    function productRouteSummary(product,info=groupRoute(routeCatalog(),product.line,product.category)){
       const follows=info.inherited.includes(product),matches=info.configured&&sameRoute(product.stages,info.stages);
       const label=follows?t('跟隨群組預設','Theo mặc định của nhóm'):t('獨立設定','Cài đặt riêng');
       const note=!follows&&matches?t('目前路線與群組相同','Tuyến hiện trùng với nhóm'):'';
@@ -232,7 +239,7 @@
     function groupRoutePanel(){
       const groups=categoryEntries(current()).filter(g=>(!ui.line||g.line===ui.line)&&g.name===ui.category);
       if(!groups.length)return `<section class="master-group-route"><h3>${t('群組製程路線','Tuyến mặc định của nhóm')}</h3><p>${t('先選擇上方類別，查看或設定共同路線；各產品可另設例外。','Chọn nhóm phía trên để xem hoặc đặt tuyến chung; mỗi sản phẩm có thể dùng tuyến ngoại lệ.')}</p></section>`;
-      return groups.map(g=>{const info=groupRoute(current(),g.line,g.name),different=!sameRoute(info.stages,info.maximum),maximumAdopted=info.configured&&!different;
+      return groups.map(g=>{const info=groupRoute(routeCatalog(),g.line,g.name),different=!sameRoute(info.stages,info.maximum),maximumAdopted=info.configured&&!different;
         return `<section class="master-group-route" data-route-group="${h(g.line+':'+g.name)}"><header><div><h3>${h(g.line)} · ${h(g.name)}</h3><span class="master-route-state">${info.configured?t('群組預設路線 · 核准後決定畫布','Tuyến mặc định · quyết định sơ đồ sau khi duyệt'):t('尚無預設 · 採用產品最大聯集','Chưa có mặc định · dùng tuyến đầy đủ')}</span></div><div class="master-row-actions">${small(t('查看','Xem'),`data-group-route-view="${h(g.name)}" data-route-line="${h(g.line)}"`)}${editable()?`${!maximumAdopted?small(t('採用最大路線','Dùng tuyến đầy đủ'),`data-group-route-maximum="${h(g.name)}" data-route-line="${h(g.line)}"`):''}${small(t('修改路線','Sửa tuyến'),`data-group-route-edit="${h(g.name)}" data-route-line="${h(g.line)}"`)}`:''}${canDelete()&&info.configured?small(t('移除預設','Bỏ mặc định'),`data-group-route-remove="${h(g.name)}" data-route-line="${h(g.line)}"`):''}</div></header>
         ${routeDiagram(info.configured?info.stages:info.maximum,g.line)}<p>${t('已設定的群組預設決定核准後畫布；未設定時使用產品最大聯集。產品例外保留各自路線。','Tuyến mặc định đã đặt quyết định sơ đồ sau duyệt; nếu chưa đặt, dùng tuyến đầy đủ. Giữ tuyến ngoại lệ từng sản phẩm.')}</p>
         ${info.conflicts.length?`<p class="master-route-warning">${t('部分產品順序不同，原路線保留：','Một số sản phẩm có thứ tự khác; giữ tuyến gốc: ')}${info.conflicts.map(h).join('、')}</p>`:''}
@@ -242,13 +249,13 @@
       }).join('');
     }
     async function adoptMaximumRoute(line,name){
-      const info=groupRoute(current(),line,name);
+      const info=groupRoute(routeCatalog(),line,name);
       if(!confirm(t(`採用最大路線 ${info.maximum.join(' → ')}？保留 ${info.products.length} 個產品原路線；相同者使用預設，不同者保留例外。`,`Dùng tuyến đầy đủ ${info.maximum.join(' → ')}? Giữ tuyến của ${info.products.length} sản phẩm; tuyến trùng dùng mặc định, tuyến khác giữ ngoại lệ.`)))return;
       if(await commit('採用群組最大路線',line+' · '+name,c=>setGroupRoute(c,line,name,info.maximum,true)))redraw();
     }
     function editGroupRoute(line,name,readonly=false){
-      const info=groupRoute(current(),line,name),route=[...info.stages];
-      const stages=current().lines.find(l=>l.code===line)?.stages||[];
+      const info=groupRoute(routeCatalog(),line,name),route=[...info.stages];
+      const stages=routeCatalog().lines.find(l=>l.code===line)?.stages||[];
       const body=`<p>${t('核准後依群組預設顯示畫布；未設定預設才採產品最大聯集。產品例外維持各自路線。隱藏工段保留原流程，重新加入可恢復。','Sau khi duyệt, sơ đồ dùng tuyến mặc định của nhóm; nếu chưa đặt, dùng tuyến đầy đủ. Giữ tuyến ngoại lệ. Công đoạn ẩn giữ nội dung và hiện lại khi thêm lại.')}</p>${readonly?routeDiagram(route,line):`<section class="master-route-picker"><div class="master-route-add"><select aria-label="${t('可選工段','Công đoạn có sẵn')}" data-group-stage></select>${small(t('加入工段','Thêm công đoạn'),'data-group-add')}</div><ol data-group-route-list></ol></section>`}<details open><summary>${t('本次沿用產品','Sản phẩm theo mặc định')} · ${info.inherited.length}</summary><p>${info.inherited.map(p=>h(p.code)).join('、')||'—'}</p></details><details><summary>${t('保留獨立設定產品','Giữ sản phẩm cài đặt riêng')} · ${info.independent.length}</summary><p>${info.independent.map(p=>h(p.code)).join('、')||'—'}</p></details>`;
       modal(t('群組製程路線','Tuyến mặc định của nhóm')+' · '+h(line)+' / '+h(name),body,readonly?null:async()=>{
         const removed=info.inherited.filter(p=>p.stages.some(s=>!route.includes(s)));
@@ -264,13 +271,13 @@
     }
     async function removeGroupRoute(line,name){
       if(!canDelete())return;
-      const info=groupRoute(current(),line,name);
+      const info=groupRoute(routeCatalog(),line,name);
       if(!window.confirmMasterDeletion(t(`移除 ${line} / ${name} 的預設路線設定？${info.products.length} 個產品保留目前路線，改為個別設定。既有工段、IPQC 標準、製程與歷史不刪除。`,`Bỏ tuyến mặc định ${line} / ${name}? Giữ tuyến hiện tại cho ${info.products.length} sản phẩm dưới dạng riêng. Không xóa công đoạn, tiêu chuẩn IPQC, quy trình hoặc lịch sử.`)))return;
       if(await commit('移除群組預設路線',`${line} · ${name}`,c=>setGroupRoute(c,line,name,null)))redraw();
     }
     function editProduct(original) {
       if(!editable()) return;
-      const catalog = current(), product = copy(original || {code:'',name:'',specification:'',unit:'待補',line:ui.line || catalog.lines[0]?.code,category:ui.category || '待補',stages:[]});
+      const catalog = routeCatalog(), product = copy(original || {code:'',name:'',specification:'',unit:'待補',line:ui.line || catalog.lines[0]?.code,category:ui.category || '待補',stages:[]});
       const initialGroup=groupRoute(catalog,product.line,product.category);
       let mode=original?(product.routeMode||'exception'):(initialGroup.configured?'group':'exception');
       let route = mode==='group'?[...initialGroup.stages]:[...product.stages],adoptRoute=null,routeChoice=false;
@@ -365,7 +372,7 @@
       return `<details class="master-line-editor" ${ui.linesOpen?'open':''}><summary>${t('線別與工段管理','Quản lý chuyền và công đoạn')} · ${lines.length}</summary><div class="master-lines-toolbar">${t('在既有線別中管理工段；新增、修改需先建立草稿。','Quản lý công đoạn trong chuyền hiện có; tạo bản nháp để thêm hoặc sửa.')}</div>${editable()&&deletionNote()?`<p class="master-permission-note">${deletionNote()}</p>`:''}${lines.map(line=>`<section class="master-line-block"><div class="master-line-head"><b>${h(line.code)} · ${val(line.name)}</b><div>${editable()?`${small(t('修改','Sửa'),`data-line-edit="${h(line.code)}"`)}${canCreate()?small(t('＋ 新增工段','＋ Thêm công đoạn'),`data-stage-add="${h(line.code)}"`):''}${canDelete()?small(t('刪除線別','Xóa chuyền'),`data-line-delete="${h(line.code)}"`):''}`:''}</div></div><div class="master-stage-grid">${line.stages.map(stage=>`<article class="master-stage-card"><span><code>${h(stage.code)}</code><b>${val(stage.name)}</b></span>${editable()?`<div>${small(t('修改','Sửa'),`data-stage-edit="${h(stage.code)}" data-parent-line="${h(line.code)}"`)}${canDelete()?small('×',`data-stage-delete="${h(stage.code)}" data-parent-line="${h(line.code)}" aria-label="${t('刪除工段','Xóa công đoạn')}"`):''}</div>`:''}</article>`).join('')||`<p>${t('尚無工段，請新增。','Chưa có công đoạn, hãy thêm mới.')}</p>`}</div></section>`).join('')||`<p class="master-empty">${t('尚無線別資料','Chưa có dữ liệu chuyền')}</p>`}</details>`;
     }
     function filtered() {const q=ui.search.trim().toLocaleLowerCase();return current().products.filter(p=>(!ui.line||p.line===ui.line)&&(!ui.category||p.category===ui.category)&&(!q||Object.values(p).flat().join(' ').toLocaleLowerCase().includes(q)));}
-    function productRows() {const routeInfos=new Map();const routeInfo=p=>{const key=JSON.stringify([p.line,p.category]);if(!routeInfos.has(key))routeInfos.set(key,groupRoute(current(),p.line,p.category));return routeInfos.get(key);};const bad=new Set((state.masterValidationErrors||[]).map(e=>e.code));const products=filtered();ui.page=Math.min(ui.page,Math.max(0,Math.ceil(products.length/40)-1));return products.slice(ui.page*40,(ui.page+1)*40).map(p=>`<tr class="${bad.has(p.code)?'master-invalid-row':''}"><td>${val(p.category)}</td><td><code>${h(p.code)}</code></td><td>${val(p.name)}</td><td>${val(p.specification)}</td><td>${val(p.unit)}</td><td><span class="master-line-tag">${val(p.line)}</span></td><td>${productRouteSummary(p,routeInfo(p))}<div class="master-row-actions">${editable()?`${small(t('修改','Sửa'),`data-product-edit="${h(p.code)}"`)}${canDelete()?small(t('刪除','Xóa'),`data-product-delete="${h(p.code)}"`):''}`:''}</div></td></tr>`).join('')||`<tr><td colspan="7">${t('沒有符合的產品','Không có sản phẩm phù hợp')}</td></tr>`;}
+    function productRows() {const routeInfos=new Map();const routeInfo=p=>{const key=JSON.stringify([p.line,p.category]);if(!routeInfos.has(key))routeInfos.set(key,groupRoute(routeCatalog(),p.line,p.category));return routeInfos.get(key);};const bad=new Set((state.masterValidationErrors||[]).map(e=>e.code));const products=filtered();ui.page=Math.min(ui.page,Math.max(0,Math.ceil(products.length/40)-1));return products.slice(ui.page*40,(ui.page+1)*40).map(p=>`<tr class="${bad.has(p.code)?'master-invalid-row':''}"><td>${val(p.category)}</td><td><code>${h(p.code)}</code></td><td>${val(p.name)}</td><td>${val(p.specification)}</td><td>${val(p.unit)}</td><td><span class="master-line-tag">${val(p.line)}</span></td><td>${productRouteSummary(p,routeInfo(p))}<div class="master-row-actions">${editable()?`${small(t('修改','Sửa'),`data-product-edit="${h(p.code)}"`)}${canDelete()?small(t('刪除','Xóa'),`data-product-delete="${h(p.code)}"`):''}`:''}</div></td></tr>`).join('')||`<tr><td colspan="7">${t('沒有符合的產品','Không có sản phẩm phù hợp')}</td></tr>`;}
     function pagination(){const count=filtered().length,pages=Math.max(1,Math.ceil(count/40));return `<nav class="master-pagination" aria-label="${t('產品分頁','Trang sản phẩm')}">${small(t('上一頁','Trước'),`data-product-page="${ui.page-1}" ${ui.page===0?'disabled':''}`)}<span>${ui.page+1} / ${pages} · ${t('每頁 40 筆','40 sản phẩm / trang')}</span>${small(t('下一頁','Tiếp'),`data-product-page="${ui.page+1}" ${ui.page+1>=pages?'disabled':''}`)}</nav>`;}
     function masterView() {
       if(ui.scope!==state.masterScope){ui.scope=state.masterScope;ui.line='';ui.category='';ui.search='';}
