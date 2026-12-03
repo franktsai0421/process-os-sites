@@ -8,6 +8,12 @@ export type MasterDocumentScope = `${MasterBusinessScope}.${MasterDocumentArea}`
 type Collection = 'products' | 'categoryGroups' | 'lines';
 type Snapshot = Record<string, unknown>;
 type Row = Record<string, unknown>;
+// The same additive identity is used by preparation, working normalization and
+// read-only replay of a selector issued before the row had an explicit ID.
+export function masterCatalogRowId(collection:Collection, row:Row) {
+  return row.id || collection + ':' + (collection === 'categoryGroups' ? JSON.stringify([row.line,row.name]) : str(row.code));
+}
+
 export type MasterDocumentDescriptor = Readonly<{
   layout: 'split-v1';
   scope: MasterDocumentScope;
@@ -155,7 +161,7 @@ export function approvedMasterDocument(root: MasterDocumentPreviewRoot, descript
 
 export type MasterSplitSourceVector = { AB: string; C: string; PROCESS: string };
 type PreviewIssue = { code: string; scope: string; path?: string };
-const digest = async (value: unknown) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+export const masterDocumentDigest = async (value: unknown) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   new TextEncoder().encode(stableDraftJSON(value)))), b => b.toString(16).padStart(2, '0')).join('');
 
 // Pure, explicitly pinned preparation, with no generated workflow/version/save
@@ -180,7 +186,7 @@ export async function previewMasterDocumentSplit(root: MasterDocumentPreviewRoot
     const snapshot = sources[scope].snapshot;
     const groups = rows(Object.hasOwn(snapshot, 'categoryGroups') ? snapshot.categoryGroups : []),
       products = rows(snapshot.products), lines = rows(snapshot.lines);
-    const checkIds = (list: Row[], path: string, fallback: (row: Row) => string) => {
+    const checkIds = (list: Row[], path: string, fallback: (row: Row) => unknown) => {
       const ids = new Set<string>();
       for (const row of list) {
         const id = row.id === undefined || row.id === null || row.id === '' ? fallback(row) : row.id;
@@ -196,9 +202,9 @@ export async function previewMasterDocumentSplit(root: MasterDocumentPreviewRoot
         codes.add(String(row.code));
       }
     };
-    checkIds(products, 'products', row => 'products:' + str(row.code));
-    checkIds(groups, 'categoryGroups', row => 'categoryGroups:' + JSON.stringify([row.line, row.name]));
-    checkIds(lines, 'lines', row => 'lines:' + str(row.code));
+    checkIds(products, 'products', row => masterCatalogRowId('products',row));
+    checkIds(groups, 'categoryGroups', row => masterCatalogRowId('categoryGroups',row));
+    checkIds(lines, 'lines', row => masterCatalogRowId('lines',row));
     checkCodes(products, productCodes, 'products'); checkCodes(lines, lineCodes, 'lines');
     for (const line of lines) {
       const stages = rows(line.stages), path = 'lines/' + String(line.id || line.code) + '/stages';
@@ -254,9 +260,9 @@ export async function previewMasterDocumentSplit(root: MasterDocumentPreviewRoot
   for (const version of root.versions) if (version.status === 'pending' &&
     !root.workflowScopes?.[version.scope]) issues.push({ code: 'OPEN_REVIEW_CASE', scope: version.scope });
   return { kind: 'master-document-split-preview-v1' as const, activationAvailable: false as const,
-    sourceVector: cloneDraft(expected), rootDigest: await digest(root),
+    sourceVector: cloneDraft(expected), rootDigest: await masterDocumentDigest(root),
     sources: await Promise.all((['AB', 'C', 'PROCESS'] as const).map(async scope => ({ scope,
-      versionId: sources[scope].versionId, digest: await digest(sources[scope].snapshot),
+      versionId: sources[scope].versionId, digest: await masterDocumentDigest(sources[scope].snapshot),
       extensionKeys: scope === 'PROCESS' ? [] : Object.keys(sources[scope].snapshot)
         .filter(key => !['products', 'lines', 'categoryGroups'].includes(key)).sort() }))),
     documents: masterDocumentDescriptors.map(descriptor => approvedMasterDocument(root, descriptor)),

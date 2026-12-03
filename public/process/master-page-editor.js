@@ -20,7 +20,42 @@
   function canEdit(){return displayCurrent()&&!!flow()&&!flow().pendingId&&permissions.edit===true&&!busy&&!client.hasUnknown();}
   function reportProgress(value){progress=value;const status=container?.querySelector('[data-page-progress]');if(status)status.textContent=progress;}
   function button(parent,label,action,enabled=true){const result=node('button',label,parent);result.type='button';result.className='button ghost';result.disabled=!enabled;result.onclick=()=>void act(action,label);return result;}
-  async function act(action,label=t('載入資料','Tải dữ liệu')){if(busy)return;actionEpoch=viewEpoch;busy=true;error='';progress=label+'…';render();try{assertOwner();history?.assertMutable();await action();}catch(failure){if(owner()&&actionEpoch===viewEpoch)error=host.sharedDraftErrorMessage?.(failure)||failure.message;}finally{busy=false;progress='';if(owner()){render();if(container&&!control&&actionEpoch!==viewEpoch)void act(()=>read(true));}}}
+  function showStageReferences(details){
+   const alert=container?.querySelector('[data-stage-in-use]');
+   if(!alert||!owner())return;
+   const labels={'product-route':t('產品路線','Tuyến sản phẩm'),'group-route':t('類別路線','Tuyến nhóm'),operation:t('製程作業','Thao tác quy trình')};
+   const rows=Array.isArray(details?.references)?details.references:[];
+   const items=new Map();
+   for(const row of rows){
+    if(!row||!Object.hasOwn(labels,row.kind)||typeof row.stage!=='string'||typeof row.id!=='string'||row.module==='current')continue;
+    const source=typeof row.source==='string'?row.source:'';
+    const slot=source.startsWith('master:active:')?t('現行核准版','Bản đang áp dụng'):
+     source.startsWith('master:working:')?t('共用草稿','Bản nháp chung'):source.startsWith('master:saved:')?t('已儲存草稿','Bản nháp đã lưu'):'';
+    const key=JSON.stringify([row.stage,row.kind,row.recordId||row.id,slot||source,row.module?.replace(/\.catalog$/,'')]);
+    let item=items.get(key);
+    if(!item){item=node('p',[slot,labels[row.kind]+' '+row.id,t('工段 ','Công đoạn ')+row.stage].filter(Boolean).join(' · '),alert);items.set(key,item);}
+    if(typeof row.detailQuery!=='string'||item.querySelector('a'))continue;
+    const scope=new URLSearchParams(row.detailQuery).get('scope');
+    if(!['AB','C'].includes(scope)||row.resolveUrl!=='/process/?system=process&view=data&dataTab='+scope)continue;
+    item.append(' ');const link=node('a',t('查看引用紀錄','Xem bản ghi tham chiếu'),item);
+    link.href=row.resolveUrl+'#stage-reference='+encodeURIComponent(row.detailQuery);link.target='_blank';link.rel='noopener';
+   }
+   if(details?.hidden||details?.truncated)node('p',t('另有引用未列出。','Còn tham chiếu chưa hiển thị.'),alert);
+  }
+  async function act(action,label=t('載入資料','Tải dữ liệu')){
+   if(busy)return;actionEpoch=viewEpoch;busy=true;error='';progress=label+'…';render();
+   let impact;
+   try{assertOwner();history?.assertMutable();await action();}
+   catch(failure){
+    if(owner()&&actionEpoch===viewEpoch){
+     if(page==='LINES'&&failure.status===409&&failure.message==='STAGE_IN_USE'){error='STAGE_IN_USE';impact=failure.details;}
+     else error=host.sharedDraftErrorMessage?.(failure)||failure.message;
+    }
+   }finally{
+    busy=false;progress='';
+    if(owner()){render();if(impact&&actionEpoch===viewEpoch)showStageReferences(impact);if(container&&!control&&actionEpoch!==viewEpoch)void act(()=>read(true));}
+   }
+  }
   function change(row,key,input){input.disabled=!canEdit();input.value=Array.isArray(row[key])?row[key].join(', '):row[key]??'';input.oninput=()=>{if(!canEdit()||!owner())return;row[key]=Array.isArray(row[key])?input.value.split(',').map(value=>value.trim()).filter(Boolean):input.value;showDirty();};}
   function field(parent,label,row,key,type='text'){const cell=node('td',undefined,parent),input=node('input',undefined,cell);input.type=type;input.setAttribute('aria-label',label);change(row,key,input);return input;}
   function showDirty(){const status=container?.querySelector('[data-page-dirty]');if(status)status.textContent=dirty()?t('本機尚未存取','Thay đổi chưa lưu'):t('沒有本機修改','Không có thay đổi cục bộ');const discard=container?.querySelector('[data-page-discard]');if(discard)discard.disabled=!canEdit()||!dirty();const submit=container?.querySelector('[data-page-submit]');if(submit)submit.disabled=busy||!flow()?.saved||!!flow().pendingId||permissions.submit!==true||dirty()||client.hasUnknown();}
@@ -59,7 +94,6 @@
      const actions=node('td',undefined,r);reorder(actions,line.stages,stage,stage.code);button(actions,t('刪除工段','Xóa công đoạn'),()=>{if(confirmRemoval(t('刪除工段？存取時會重新檢查引用，核准後才套用。','Xóa công đoạn? Kiểm tra lại tham chiếu khi lưu; chỉ áp dụng sau duyệt.')))line.stages.splice(line.stages.indexOf(stage),1);},canEdit()&&permissions.delete===true);}
     button(cell,t('新增工段','Thêm công đoạn'),()=>{line.stages.push({id:crypto.randomUUID(),code:'',name:'',machine:'',assetNumber:'',operators:1});},canEdit()&&permissions.create===true);
    }
-   button(parent,t('新增線別','Thêm chuyền'),()=>{rows.push({id:crypto.randomUUID(),code:'',name:'',stages:[]});},canEdit()&&permissions.create===true);
   }
   function catalogs(parent){
    const label=node('label',t('搜尋產品 ','Tìm sản phẩm '),parent),search=node('input',undefined,label);search.type='search';search.value=filter;search.onchange=()=>{filter=search.value;render();};
@@ -115,13 +149,30 @@
    throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
   }
   async function lifecycle(action){
+   const view=viewEpoch,element=container;
    history?.assertMutable();
    if(dirty())throw Error('UNSAVED_CHANGES_SAVE_REQUIRED');if(client.hasUnknown())throw Error('UNKNOWN_OPERATION_CHECK_REQUIRED');
    const fresh=await read(),current=fresh.control.workflow,pending=current?.pendingId;
    if(!same(base,current?.working)){adopt(fresh,true);throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');}
    const reason=host.prompt(t('本次操作包含本頁整份已存內容。請輸入原因：','Thao tác áp dụng toàn bộ nội dung đã lưu của trang. Nhập lý do:'));if(reason===null)return;assertOwner();
    if(dirty())throw Error('UNSAVED_CHANGES_SAVE_REQUIRED');
-   const check=await client.read();assertOwner();if(!same(check.control?.workflow,current))throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
+   if(page==='LINES'){
+    const revision=fresh.revision;
+    if(!Number.isSafeInteger(revision)||revision<0)throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
+    const isCurrent=()=>view===viewEpoch&&container===element&&element?.isConnected&&element.dataset.activeTab==='line-admin'&&owner();
+    let check;
+    try{check=await client.read('state:'+revision,{isCurrent,requireAcceptedAccess:true});}
+    catch(failure){if(isCurrent()&&client.permission('view')===false)permissions={};throw failure;}
+    assertOwner();
+    if(!isCurrent())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');
+    const unchanged=check.unchanged===true&&check.revision===revision&&Object.keys(check).length===3;
+    const refreshed=!Object.hasOwn(check,'unchanged')&&Number.isSafeInteger(check.revision)&&check.revision>revision&&check.control?.page==='LINES'&&same(check.control.workflow,current);
+    if(!unchanged&&!refreshed)throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
+    permissions=check.permissions||{};
+    if(permissions.view!==true||permissions[action]!==true)throw Error('FORBIDDEN');
+   }else{
+    const check=await client.read();assertOwner();if(!same(check.control?.workflow,current))throw Error('DRAFT_REVISION_CHANGED_RECONFIRM');
+   }
    const self=action==='approve'&&current.cases.find(review=>review.id===pending)?.actor.id===actor.id;
    if(self&&!host.confirm(t('這是您送審的案件，確認自行審核？','Đây là hồ sơ bạn gửi. Xác nhận tự duyệt?')))return;
    const result=await client.command(current.generation,action,{reason,expectedRevision:current.revision,...(action==='submit'?host.captureSharedDraftSubmission(current):{caseId:pending}),...(self?{selfReviewConfirmed:true}:{})});adopt(result,true);if(action==='approve'){await host.MasterDataWorkflow?.loadScope?.(page==='LINES'?'LINES':page+'.catalog');assertOwner();host.MasterDataWorkflow?.applyActive?.();}
@@ -129,7 +180,11 @@
   function render(){
    if(!container||!container.isConnected||!owner()||container.dataset.activeTab!==(page==='LINES'?'line-admin':page))return;if(history?.historical())return;container.replaceChildren();container.dataset.masterPage=page;container.setAttribute('aria-busy',String(busy));
    const panel=node('section',undefined,container);panel.className='panel';panel.dataset.i18nSkip='true';node('h2',page==='LINES'?t('線別與工段管理','Chuyền và công đoạn'):page+t(' 產線與類別',' · Sản phẩm và nhóm'),panel);
-   const status=node('p','',panel);status.dataset.pageDirty='';showDirty();const activity=node('p',progress,panel);activity.dataset.pageProgress='';activity.setAttribute('role','status');activity.setAttribute('aria-live','polite');if(error){const message=node('p',error,panel);message.setAttribute('role','alert');}
+   const status=node('p','',panel);status.dataset.pageDirty='';showDirty();const activity=node('p',progress,panel);activity.dataset.pageProgress='';activity.setAttribute('role','status');activity.setAttribute('aria-live','polite');if(error){
+    const inUse=page==='LINES'&&error==='STAGE_IN_USE';
+    const message=node(inUse?'div':'p',inUse?t('工段仍有引用，未刪除。請先核對相關紀錄，再調整引用或保留工段。','Công đoạn vẫn được sử dụng nên chưa bị xóa. Hãy kiểm tra bản ghi liên quan rồi điều chỉnh tham chiếu hoặc giữ công đoạn.'):error,panel);
+    message.setAttribute('role','alert');if(inUse)message.dataset.stageInUse='';
+   }
    const toolbar=node('div',undefined,panel);toolbar.className='actions';
    button(toolbar,t('重新載入','Tải lại'),async()=>{if(dirty()&&!host.confirm(t('放棄本頁未存輸入並重載已保存草稿？','Bỏ đầu vào chưa lưu và tải lại bản nháp đã lưu?')))return;await read(true);},!busy&&!client.hasUnknown());
    button(toolbar,t('開啟草稿','Mở bản nháp'),async()=>{adopt(await client.begin(),true);},!busy&&!dirty()&&!control?.versions.some(version=>['draft','pending','pending-test'].includes(version.status))&&permissions.edit===true&&!client.hasUnknown());

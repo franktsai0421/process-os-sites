@@ -1,0 +1,49 @@
+name: Independent Lines editor restoration
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'lib/effective-delivery.mjs'
+      - 'lib/process-bootstrap.mjs'
+      - 'lib/master-workflow.ts'
+      - 'lib/master-page-workflow.ts'
+      - 'lib/master-stage-reference-response.ts'
+      - 'lib/process-state.ts'
+      - 'lib/state-records.ts'
+      - 'lib/versioned-shared-workflow.ts'
+      - 'lib/master-document-boundary.ts'
+      - 'lib/master-catalog-stage-reference.ts'
+      - 'app/api/master/stage-reference/route.ts'
+      - 'public/process/master-page-editor.js'
+      - 'public/process/master-review.js'
+      - 'scripts/prepare-master-page-candidate.cjs'
+      - 'tests/lines-cutover*'
+      - 'tests/lines-page-permission-phase.test.cjs'
+      - '.github/workflows/lines-restore.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-lines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
+      CLOUDFLARE_CF_FETCH_ENABLED: 'false'
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: node --test --test-concurrency=1 tests/lines-cutover*.test.cjs tests/abc-master-bootstrap.test.mjs tests/lines-page-permission-phase.test.cjs tests/ipqc-c-approved-catalog.test.cjs
+      - run: node scripts/test-process-page-roles.cjs
+      - run: node scripts/test-lines-flow-boundaries.cjs
+      - run: npx --no-install tsc --noEmit --incremental false
+      - run: npm run build
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: node --test --test-concurrency=1 tests/lines-cutover-entry.acceptance.mjs

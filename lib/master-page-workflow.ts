@@ -1,4 +1,7 @@
-import {can} from './process-state';
+import {env} from 'cloudflare:workers';
+import {can,readSharedStateRow} from './process-state';
+import {prepareLinesOwnerWrite} from './state-records';
+import {removedMasterStages} from './master-stage-references';
 import {approvedMasterPageSource} from './master-approved-pages';
 import {createMasterPageApprovedHistory} from './master-page-approved-history';
 import { applyDraftCommand, cloneDraft, DraftConflict, sameDraftValue, stableDraftJSON,
@@ -127,7 +130,33 @@ export function masterPageWorkflowAdapter(page:Page):WorkflowAdapter<Snapshot,Co
   }
   return {
     key:'masterDataControl',scope:'master:'+scope,preparedModel:true,permissionOnlyRead:true,approvedHistory:createMasterPageApprovedHistory(page,()=>root),
-    async access(request,state,permissions){const permissionModule=page==='LINES'?'lines':page.toLowerCase(),exchange=permissions.view&&await can(request,state,permissionModule+'.exchange');return {...permissions,import:exchange&&await can(request,state,'master.import'),export:exchange&&await can(request,state,'master.export')};},
+    async access(request,state,permissions,check=(key:string)=>can(request,state,key)){
+      const permissionModule=page==='LINES'?'lines':page.toLowerCase(),exchange=permissions.view&&await check(permissionModule+'.exchange');
+      return {...permissions,import:exchange&&await check('master.import'),export:exchange&&await check('master.export')};
+    },
+    async prepareWrite(command){
+      if(page!=='LINES'||command&&!['save','submit','approve','withdraw','return'].includes(command.action))return null;
+      const row=await readSharedStateRow();
+      if(!row)return null;
+      return prepareLinesOwnerWrite(env.STATE_ARCHIVE,row,model=>{
+        if(!command||command.action==='withdraw'||command.action==='return')return false;
+        if(command.action==='save'){
+          const edits=command.input?.batches;
+          // Consult the same batches that atomicSave applies. Unknown inputs
+          // use the full reference reader before ordinary validation rejects them.
+          return !Array.isArray(edits)||edits.some(batch=>!Array.isArray(batch?.patches)||batch.patches.some((patch:DraftPatch)=>
+            !patch||!Array.isArray(patch.path)||patch.op==='remove'||patch.op==='set'&&patch.path.at(-1)==='code'));
+        }
+        const current=model as Root,flow=current.workflowScopes?.LINES;
+        const review=command.action==='approve'&&Array.isArray(flow?.cases)?flow.cases.find(item=>item?.id===command.caseId):undefined;
+        const target=command.action==='submit'?flow?.saved?.content:review?.content;
+        // Selection alone confers no approval. The signed phase below will
+        // validate this exact active slot against its version and workflow.
+        const approved=current.active?.LINES;
+        if(!target||!approved)return true;
+        return scopes.some(part=>removedMasterStages(approved[part],target[part]).length>0);
+      });
+    },
     needsReferenceHistory:()=>true,needsFullHistory:()=>true,
     empty:()=>page === 'LINES' ? {AB:{lines:[]},C:{lines:[]}} : {products:[],categoryGroups:[]},
     photoIds:()=>[],photoPrefix:'master/photos/',
