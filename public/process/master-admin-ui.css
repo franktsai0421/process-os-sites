@@ -16,3 +16,37 @@
 
 /* Master render owns its saved viewport; late shell decoration must not re-anchor it. */
 html:has(.master-organized){overflow-anchor:none}
+
+/* The LINES owner shares the native version card with the other master editors. */
+.lines-management {min-width:0}
+.lines-management [hidden] {display:none!important}
+.lines-management .vd-actions {align-items:center;justify-content:flex-end;flex-wrap:wrap}
+.lines-management .vd-actions p {margin:0 auto 0 0;font-size:.9rem;color:#496051}
+.lines-management .vd-actions p:empty,.lines-management .actions:empty {display:none}
+.lines-management .lines-selector {display:flex;align-items:center;gap:12px;font-weight:700;color:#284d3a}
+.lines-management .lines-selector select {min-height:44px;min-width:105px;border:1px solid #9caf9f;border-radius:5px;padding:6px 12px;color:#173a29;background:white}
+.lines-management .lines-tools {margin-top:16px;border-top:1px solid #cbd7cf;padding:8px 0}
+.lines-management .lines-tools summary {width:fit-content;padding:10px 0;cursor:pointer;font-weight:600}
+.lines-management :is(button,select,summary) {min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere;scroll-margin-top:7rem}
+.lines-management .vd-actions .button {margin:0}
+@media(max-width:700px){
+ .lines-management .vd-top,.lines-management .vd-meta {display:flex;flex-wrap:wrap;gap:8px}
+ .lines-management .vd-choice,.lines-management .vd-choice select {min-width:0;max-width:100%}
+ .lines-management .vd-actions {gap:8px}
+ .lines-management .vd-actions p {width:100%}
+ .lines-management .table-wrap table {display:block;min-width:0;width:100%}
+ .lines-management .table-wrap thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .lines-management .table-wrap tbody {display:grid;gap:12px}
+ .lines-management [data-lines-stage-id] {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:12px;border:1px solid #cedbd1;border-radius:6px;background:white}
+ .lines-management [data-lines-stage-id] td {display:block;min-width:0;padding:0;border:0;white-space:normal}
+ .lines-management [data-field-label]::before {display:block;content:attr(data-field-label);font-size:.85rem;color:#496051}
+ .lines-management [data-lines-stage-id] input {box-sizing:border-box;width:100%;min-width:0;min-height:44px}
+ .lines-management [data-lines-stage-id] td:last-child {grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+}
+
+#data-content .lines-management .vd-actions .button {min-height:44px!important}
+.lines-management .vd-heading {scroll-margin-top:7rem}
+.lines-management .lines-group-head {display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin:16px 0 12px}
+.lines-management .lines-group-head h3 {width:100%;margin:0}
+.lines-management .lines-group-head label {display:grid;gap:4px;flex:1 1 12rem;min-width:0}
+.lines-management .lines-group-head input {box-sizing:border-box;width:100%;min-height:44px;border:1px solid #9caf9f;border-radius:5px;padding:6px 10px}

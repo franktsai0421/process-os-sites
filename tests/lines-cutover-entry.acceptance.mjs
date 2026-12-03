@@ -95,8 +95,8 @@ for(const [width,lang,adopted] of plan){
     await processChoices(ui,consumer);
     await operation(w,'submit');
     const initial=await owner(r),id=initial.workflow.pendingId;assert.ok(id);
-    assert.equal(await ui.button(w,'save').isEnabled(),false);
-    assert.equal(await ui.button(w,'approve').isEnabled(),false);
+    assert.equal(await ui.button(w,'save').count(),0);
+    assert.equal(await ui.button(w,'approve').count(),0);
     await queue(r,id); // Fixed payload and history are requested only after explicit queue detail.
     for(const l of letters){
       const diff=r.locator('.master-diff-scroll');
@@ -188,3 +188,10 @@ for(const [width,lang,adopted] of plan){
 import {unchangedProcessBrowser,conflictingProcessBrowser} from './lines-cutover-process-open.mjs';
 void test('first LINES Begin retains the unchanged original open PROCESS draft through review',unchangedProcessBrowser);
 void test('original LINES entry protects modified, saved and pending original PROCESS work',conflictingProcessBrowser);
+
+for(const lang of ['zh','vi'])for(const width of [320,390,1365]){
+  void test('LINES version card states and review entry '+lang+' '+width,async t=>{
+    const {verifyLinesLayout}=await import('./lines-cutover-layout.mjs');
+    await verifyLinesLayout(t,lang,width);
+  });
+}
