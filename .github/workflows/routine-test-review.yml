@@ -56,6 +56,7 @@ jobs:
           node --test --test-reporter=tap tests/review-routine-ci.test.mjs | tee "$RUNNER_TEMP/routine-classifier.tap"
           grep -Eq '^# pass ([3-9]|[1-9][0-9]+)$' "$RUNNER_TEMP/routine-classifier.tap"
           npm ci --no-audit --no-fund
+          node --test tests/routine-submit-costs.test.mjs
           npx --no-install tsc --noEmit --incremental false
           npm run build
       - name: FQC targeted regression suite

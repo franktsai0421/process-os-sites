@@ -114,7 +114,11 @@ async function encodeRecordValuesCore(bucket:Bucket,values:Record<string,string>
  let replaced=false;
  async function visit(v:unknown,parent='',equipmentModule=false):Promise<unknown>{
   if(reference(v)){if(!known.has(v.__immutableBody.sha256))throw Error('Untrusted immutable record reference');return v;}
-  if(Array.isArray(v)){const next=[];for(const item of v)next.push(await visit(item,parent==='versions'?'equipment-version':'',equipmentModule));return next;}
+  if(Array.isArray(v)){
+   const next=[];
+   for(const item of v)next.push(item!==null&&typeof item==='object'?await visit(item,parent==='versions'?'equipment-version':'',equipmentModule):item);
+   return next;
+  }
   if(object(v)){const next:Record<string,unknown>={};for(const [k,value]of Object.entries(v)){
     // All snapshots are immutable objects; their selection is handled on read.
     if(k==='active'&&Array.isArray(v.versions)&&value&&typeof value==='object'){
@@ -122,7 +126,7 @@ async function encodeRecordValuesCore(bucket:Bucket,values:Record<string,string>
     }else if((['snapshot','content','before','working'].includes(k)||equipmentModule&&parent==='equipment-version'&&['equipment','groups','categories','subcategories','issues'].includes(k))&&value&&typeof value==='object'){
       if(reference(value)){if(!known.has(value.__immutableBody.sha256))throw Error('Untrusted immutable record reference');next[k]=value;}
       else {replaced=true;next[k]={__immutableBody:await putBody(value)};}
-    }else next[k]=await visit(value,k,equipmentModule);
+    }else next[k]=value!==null&&typeof value==='object'?await visit(value,k,equipmentModule):value;
    }return next;
   }return v;
  }
@@ -142,7 +146,9 @@ async function encodeRecordValuesCore(bucket:Bucket,values:Record<string,string>
    const deferred=hasDeferred(parsed);
    if(prior||!deferred)allocations[key]=await put(JSON.stringify(allocationIndex(parsed,prior)));
   }
-  replaced=false;const compact=await visit(parsed,'',key==='routineEquipmentControl'),serialized=JSON.stringify(compact);refs[key]=await put(!replaced&&!updatedModels?.has(key)?value:serialized);
+  replaced=false;
+  const compact=await visit(parsed,'',key==='routineEquipmentControl');
+  refs[key]=await put(!replaced&&!updatedModels?.has(key)?value:JSON.stringify(compact));
  }
  return JSON.stringify({__processRecords:{version:1,values:refs,legacySources,...(Object.keys(allocations).length?{allocations}:{})},platformUsers:values.platformUsers,...(values.maintenanceMode!==undefined?{maintenanceMode:values.maintenanceMode}:{})});
 }
@@ -244,7 +250,7 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
       parent==='versions'&&deferVersions&&!['draft','pending','pending-test'].includes(typeof row.status==='string'?row.status:'')&&!activeIds.includes(typeof row.id==='string'?row.id:'')&&row.id!==options.versionId||
       parent==='cases'&&row.status!=='pending'&&row.id!==options.caseId||
       parent==='saves'&&row.id!==options.saveId);
-    for(const key of Object.keys(row))if(reference(row[key])){known.add(row[key].__immutableBody.sha256);if(!deferred&&!archivedBodies?.has(row[key]))row[key]=await body(row[key].__immutableBody);}else row[key]=await visit(row[key],key,activeIds,!!deferred);
+    for(const key of Object.keys(row))if(reference(row[key])){known.add(row[key].__immutableBody.sha256);if(!deferred&&!archivedBodies?.has(row[key]))row[key]=await body(row[key].__immutableBody);}else if(row[key]!==null&&typeof row[key]==='object')row[key]=await visit(row[key],key,activeIds,!!deferred);
     next.push(row);
    }return next;}
   if(object(v)){const next:Record<string,unknown>={},active=object(v.active)?v.active:{},ids=typeof v.activeVersionId==='string'?[v.activeVersionId]:Array.isArray(v.versions)&&v.active?v.versions.filter(object).filter(row=>{const source=typeof row.scope==='string'?active[row.scope]:null;return reference(row.snapshot)&&reference(source)&&row.snapshot.__immutableBody.sha256===source.__immutableBody.sha256;}).map(row=>typeof row.id==='string'?row.id:''):activeIds;
@@ -258,7 +264,7 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
     const mixedApproval=readingMaster&&parent===''&&Object.hasOwn(v,'linesDraftLayout')&&row.status==='approved';
     if((!adopted||mixedApproval)&&typeof row.id==='string'&&!ids.includes(row.id))ids.push(row.id);
    }
-    for(const [key,value]of Object.entries(v))next[key]=await visit(value,key,ids,inheritedDeferred);
+    for(const [key,value]of Object.entries(v))next[key]=value!==null&&typeof value==='object'?await visit(value,key,ids,inheritedDeferred):value;
     return next;}return v;
  }
  // Prefetch only adjacent selected identity aggregates, never token reads.

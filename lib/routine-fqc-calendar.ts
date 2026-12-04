@@ -1,7 +1,7 @@
 import {committed, documentJobs, itemScope} from './routine-fqc-item-period';
 /** Product/line calendar scheduling. Pure staged state changes; caller owns auth/CAS/receipt. */
 import type {RoutineFqc,Source,Job,Frequency} from './routine-fqc';
-import {periodAt,nextDate} from './routine-fqc';
+import {calendarPeriodWalker,periodAt,nextDate} from './routine-fqc';
 import {DraftConflict,cloneDraft} from './shared-draft';
 export type CalendarTimelineEntry={id:string;at:string;day:string;sources:Source[]};
 export type CalendarPolicy={version:2;scheduleUnit?:'item';adoptedAt:string;appliedVersions?:string[];transitions?:{scope:string;at:string;from:Frequency;to:Frequency|null;starts:string|null}[];scopes:Record<string,{source:Source;from:string;until?:string}>};
@@ -41,6 +41,16 @@ export function generateCalendar(c:RoutineFqc,sources:Source[],today:string,at:s
   if(!old.until){old.until=changeDay;policy.transitions||=[];policy.transitions.push({scope,at,from:old.source.frequency!,to:source?.frequency||null,starts:source?frequencyStart(c,scope,source,changeDay):null});}
   for(const j of c.jobs)if(j.calendar?.scope===scope&&!j.calendar.retestCaseId&&!j.planId&&!j.completion&&!j.calendar.stopped&&j.end>=changeDay)j.calendar.stopped={at,reason:source?'frequency-changed':'source-disabled'};
  }
+ const existingJobs=new Map<string,Job>();
+ const legacyCommitments=new Set<string>();
+ for(const job of c.jobs){
+  // find() selected the first match in legacy aggregates with duplicate IDs.
+  if(!existingJobs.has(job.id))existingJobs.set(job.id,job);
+  if(!job.calendar&&(job.planId||job.completion)){
+   for(const product of job.source.products)legacyCommitments.add(JSON.stringify([job.itemId,job.source.line,product.code,job.start,job.end]));
+  }
+ }
+ const periodFor=calendarPeriodWalker();
  let count=0;
  for(const [scope,source]of current){
   let rule=policy.scopes[scope];
@@ -51,19 +61,20 @@ export function generateCalendar(c:RoutineFqc,sources:Source[],today:string,at:s
    rule={source:cloneDraft(source),from};policy.scopes[scope]=rule;
   }else rule.source=cloneDraft(source);
   let cursor=rule.from,limit=0;
+  const prefix='calendar:'+encodeURIComponent(scope)+'@';
   while(cursor<=today&&limit++<600){
-   const p=periodAt(cursor,source.frequency!),key='calendar:'+encodeURIComponent(scope)+'@'+p.period;
+   const {bounds:p,next}=periodFor(cursor,source.frequency!),key=prefix+p.period;
    // Existing legacy commitments remain authoritative; never split or rewrite their history.
-   const legacy=c.jobs.some(j=>!j.calendar&&j.itemId===source.id&&j.source.line===source.line&&j.source.products.some(x=>x.code===source.products[0].code)&&j.start===p.start&&j.end===p.end&&(j.planId||j.completion));
-   const existing=c.jobs.find(j=>j.id===key);
+   const legacy=legacyCommitments.size>0&&legacyCommitments.has(JSON.stringify([source.id,source.line,source.products[0].code,p.start,p.end]));
+   const existing=existingJobs.get(key);
    // Reuse only uncommitted current work stopped by source disablement.
    // Reverting to this frequency may reuse its stopped period; retain every stop event.
    if(!legacy&&existing?.calendar?.stopped&&['source-disabled','frequency-changed'].includes(existing.calendar.stopped.reason)&&existing.calendar.frequency===source.frequency&&!existing.calendar.retestCaseId&&!existing.calendar.requestId&&!existing.planId&&!existing.completion&&p.end>=today){
     (existing.calendar.resumeHistory||=[]).push({stopped:cloneDraft(existing.calendar.stopped),resumedAt:at,sourceVersionId:source.versionId});
     delete existing.calendar.stopped;
    }
-   if(!legacy&&!existing){c.jobs.push({id:key,itemId:source.id,period:p.period,start:p.start,end:p.end,source:cloneDraft(source),planId:null,completion:null,createdAt:at,calendar:{scope,productCode:source.products[0].code,frequency:source.frequency!}});count++;}
-   cursor=nextDate(p.end);
+   if(!legacy&&!existing){const job={id:key,itemId:source.id,period:p.period,start:p.start,end:p.end,source:cloneDraft(source),planId:null,completion:null,createdAt:at,calendar:{scope,productCode:source.products[0].code,frequency:source.frequency!}};c.jobs.push(job);existingJobs.set(key,job);count++;}
+   cursor=next;
   }
   if(limit>=600)throw new DraftConflict('SCHEDULE_RANGE_TOO_LARGE',422);
  }

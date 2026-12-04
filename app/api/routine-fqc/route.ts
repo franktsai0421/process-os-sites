@@ -1,3 +1,5 @@
+import {routineJobPayload} from '@/lib/routine-job-sources';
+import {firstMissingRoutinePhoto} from '@/lib/routine-fqc-evidence';
 import {resetLedger} from '@/lib/routine-reset-ledger';
 import {checkPlanIntent} from '@/lib/routine-plan-intent';
 import { isRoutineAdmin } from '@/lib/routine-schedule-owner';
@@ -309,29 +311,13 @@ export async function GET(request: Request) {
         timezone: 'Asia/Ho_Chi_Minh',
       });
     }
-    const jobs = fqcPlannerJobs(c, sources);
-    // Intern exact snapshots in this response only. Older period jobs may pin
-    // different standards for the same item, even with the same version ID.
-    const compact = entry && request.headers.get('X-Process-Routine-Sources') === 'index-v1';
-    const historicalSources: typeof sources = [];
-    const sourceIndexes = compact && jobs.length
-      ? new Map(sources.map((source,index) => [JSON.stringify(source),index] as const)) : null;
-    const entryJobs = sourceIndexes ? jobs.map(job => {
-      if (!job.source || job.source.id !== job.itemId) return job;
-      const snapshot = JSON.stringify(job.source);
-      let index = sourceIndexes.get(snapshot);
-      if (index === undefined) {
-        index = sources.length + historicalSources.length;
-        sourceIndexes.set(snapshot,index);
-        historicalSources.push(job.source);
-      }
-      return {...job,source:index};
-    }) : jobs;
+    const compact = (entry || !query.size) && request.headers.get('X-Process-Routine-Sources') === 'index-v1';
+    const {jobs, ...encoding} = routineJobPayload(fqcPlannerJobs(c, sources), sources, compact);
     return await finishEntry(reply({
-      ...(sourceIndexes ? {jobSourceEncoding:'index-v1',jobSourceSnapshots:historicalSources} : {}),
+      ...encoding,
       control: {
         ...c,
-        jobs: entryJobs,
+        jobs,
         documents,
         cases: c.cases.map((item) => ({
           ...item,
@@ -483,16 +469,13 @@ export async function POST(request: Request) {
           : []),
         ...(command.photos || []),
       ]);
-      for (const id of photos)
-        if (
-          !/^[a-f0-9]{64}$/.test(id) ||
-          !(await env.STATE_ARCHIVE.head('routine-fqc/photos/' + id))
-        )
-          {
-            const line = doc?.flow.working.lines.find((l) => l.results.some((r) => r.photos.includes(id))),
-              row = line?.results.find((r) => r.photos.includes(id));
-            throw new DraftConflict('PHOTO_NOT_UPLOADED', 422, { issues: [{ kind: 'error', message: 'PHOTO_NOT_UPLOADED', path: line && row ? ['lines', { id: line.id }, 'results', { id: row.id }, 'photos'] : ['evidence'] }] });
-          }
+      const missing = await firstMissingRoutinePhoto(photos, id => env.STATE_ARCHIVE.head('routine-fqc/photos/' + id));
+      if (missing) {
+        const {id} = missing;
+        const line = doc?.flow.working.lines.find((l) => l.results.some((r) => r.photos.includes(id))),
+          row = line?.results.find((r) => r.photos.includes(id));
+        throw new DraftConflict('PHOTO_NOT_UPLOADED', 422, { issues: [{ kind: 'error', message: 'PHOTO_NOT_UPLOADED', path: line && row ? ['lines', { id: line.id }, 'results', { id: row.id }, 'photos'] : ['evidence'] }] });
+      }
       if (
         !(await stateRevisionIsCurrent(state))
       )

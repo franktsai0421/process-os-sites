@@ -100,7 +100,9 @@
     return data;
   }
   async function load(v) {
-    const next=await call(v);
+    const expand=window.RoutineFQCUI?.expandRoutineJobs;
+    const next=await call(v,endpoint,expand?{headers:{'X-Process-Routine-Sources':'index-v1'}}:{});
+    expand?.(next);
     if(window.ProcessSync?.identity?.id && next.identity.id!==window.ProcessSync.identity.id)throw Error('ACCOUNT_CHANGED');
     v.data=next;
     approvalBadge?.recordIqc(v.owner,next.revision,next.documents.filter(doc=>doc.status==='pending').length);

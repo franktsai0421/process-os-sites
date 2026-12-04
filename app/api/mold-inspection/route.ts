@@ -93,7 +93,7 @@ async function handle(request:Request,write:boolean){
    next.audit.at(-1).action='mold-inspection-reset';
   }else{
    if(!master)return reply({error:'EMPTY'},422);
-   next=moldTransition(ledger,master,cmd,{actor,now,today,uid:()=>crypto.randomUUID()});
+   next=moldTransition(ledger,master,cmd,{requestOwnedLedger:true,actor,now,today,uid:()=>crypto.randomUUID()});
    const target=next.docs.find((d:DocRef)=>d.id===cmd!.doc);
    if(cmd.action==='newPlan'||cmd.action==='branch')doc=next.docs.at(-1)?.id;
    if(target&&['save','submit','approve'].includes(cmd.action)){

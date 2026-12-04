@@ -307,19 +307,21 @@ void test('compact entry sends exact current and historical sources once and kee
     c.jobs=[job,old,{...old,id:'old-2'}];
     values.routineFqcControl=JSON.stringify(c);
   });
-  const get=async compact=>{
-    const r=await f.load(route).GET(new Request('https://fixture.invalid/api/routine-fqc?entry=1',{
+  const get=async (selector,compact)=>{
+    const r=await f.load(route).GET(new Request('https://fixture.invalid/api/routine-fqc'+selector,{
       headers:{cookie:f.cookies.editor,...(compact?{'X-Process-Routine-Sources':'index-v1'}:{})},
     }));
     assert.equal(r.status,200);return r.json();
   };
-  const full=await get(false), compact=await get(true);
-  assert.equal(compact.jobSourceEncoding,'index-v1');
-  assert.equal(compact.jobSourceSnapshots.length,1);
-  assert.equal(compact.control.jobs[1].source,compact.control.jobs[2].source);
-  const snapshots=compact.sources.concat(compact.jobSourceSnapshots);
-  for(const job of compact.control.jobs)job.source=structuredClone(snapshots[job.source]);
-  delete compact.jobSourceEncoding;
-  delete compact.jobSourceSnapshots;
-  assert.deepEqual(compact,full);
+  for(const selector of ['?entry=1','']){
+    const full=await get(selector,false), compact=await get(selector,true);
+    assert.equal(compact.jobSourceEncoding,'index-v1');
+    assert.equal(compact.jobSourceSnapshots.length,1);
+    assert.equal(compact.control.jobs[1].source,compact.control.jobs[2].source);
+    const snapshots=compact.sources.concat(compact.jobSourceSnapshots);
+    for(const job of compact.control.jobs)job.source=structuredClone(snapshots[job.source]);
+    delete compact.jobSourceEncoding;
+    delete compact.jobSourceSnapshots;
+    assert.deepEqual(compact,full);
+  }
 });

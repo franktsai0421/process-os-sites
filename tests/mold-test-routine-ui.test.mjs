@@ -225,6 +225,10 @@ for(const kind of ['approve','return','lostAck','forbidden']){
    seedPending();await open({review:true});
    const app=page.locator('.mold-inspection');
    await app.locator('[data-open=to-review]').click();
+   // Opening the document has its own required GET. Count any extra detail
+   // reads from the point at which the reviewer can actually issue a decision.
+   await app.locator('[data-act=approve]').waitFor();
+   assert.equal(calls.filter(c=>c.includes('document=to-review')).length,1);
    const baseline=calls.length;
    if(kind==='return'){
     page.once('dialog',d=>d.accept('fixture return'));
