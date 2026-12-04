@@ -343,3 +343,45 @@ test('joint piece details, retest pairing and archived-only judgments keep their
   assert.deepEqual(current,old);assert.deepEqual(historyFilters,id==='legacy'?['pass','retestPass']:id==='b'?['pass']:['fail']);
  }
 });
+
+test('single pending plan revalidates its catalog, bundled decisions read committed results, and races fall back to GET',async()=>{
+ const f=await setup('1','1',{transfer:false});
+ try{
+  const {doc}=await f.send('operator',{action:'newPlan',ids:['source','target']});
+  const op=async(view,actor,cmd)=>f.request(endpoint+'?'+view,actor,'POST',cmd);
+  const save={action:'save',doc,revision:(await snap(f)).revision,start:'2026-01-01',end:'2026-01-02'};
+  const saved=await (await op('view=edit&readback=plan','operator',save)).json();
+  assert.deepEqual(saved.readback,await f.json(endpoint+'?view=list&stage=plan&document='+doc));
+  const submit=await (await op('view=edit&readback=plan','operator',{action:'submit',doc,revision:saved.revision})).json();
+  assert.equal(submit.readback.docs.find(d=>d.id===doc).status,'pending');
+  const queue=await f.json(endpoint+'?view=review&planCatalog=1','reviewer');
+  assert.equal(queue.planCatalog.document,doc);
+  const detail=endpoint+'?view=review&document='+doc,headers={'X-Calibration-Catalog':queue.planCatalog.tag};
+  const normal=await f.json(detail,'reviewer');
+  const narrow=await (await f.request(detail,'reviewer','GET',undefined,headers)).json();
+  assert.equal(narrow.keepCatalog,queue.planCatalog.tag);
+  assert.deepEqual(narrow.docs,normal.docs);assert.deepEqual(queue.items,normal.items);assert.deepEqual(queue.archive,normal.archive);
+  assert.equal((await f.request(detail,'operator','GET',undefined,headers)).status,403);
+  const other=await (await f.request(detail,'frank','GET',undefined,headers)).json();
+  assert(!other.keepCatalog);assert.deepEqual(other.items,normal.items);
+  const returned=await (await op('view=decision&readback=review','reviewer',{action:'return',doc,revision:submit.revision,reason:'synthetic correction'})).json();
+  assert.equal(returned.readback.docs.find(d=>d.id===doc).status,'draft');
+  const stale=await (await f.request(detail,'reviewer','GET',undefined,headers)).json();
+  assert(!stale.keepCatalog);assert.equal(stale.docs.find(d=>d.id===doc).status,'draft');
+  await f.send('operator',{action:'submit',doc});
+  const before=await snap(f),bucket=await f.mf.getR2Bucket('STATE_ARCHIVE');
+  let reads=0;
+  const db={prepare(sql){
+   if(sql.startsWith('SELECT revision,"values"')&&++reads===2)return {first:async()=>({...before,revision:before.revision+2})};
+   return f.db.prepare(sql);
+  }};
+  const route=loader({...f.settings.syntheticBindings,DB:db,STATE_ARCHIVE:bucket})('app/api/piece-calibration/route.ts');
+  const decision={action:'approve',doc,revision:before.revision};
+  const post=await route.POST(new Request(f.url.origin+endpoint+'?view=decision&readback=review',{method:'POST',
+   headers:{origin:f.url.origin,cookie:'process_demo='+f.cookie('reviewer'),'content-type':'application/json'},body:JSON.stringify(decision)}));
+  assert.equal(post.status,200);assert.deepEqual(await post.json(),{revision:before.revision+1,doc});
+  const persisted=await f.json(detail+'&verify='+doc,'reviewer');
+  assert.equal(persisted.docs.find(d=>d.id===doc).status,'approved');
+  assert.equal((await op('view=decision&readback=review','reviewer',decision)).status,409);
+ }finally{await f.close();}
+});

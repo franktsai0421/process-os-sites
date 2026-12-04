@@ -38,17 +38,17 @@ void test('calibration forms and version confirmation carry a failed piece throu
       const finish=begin(page);
       const isCalibration=r=>new URL(r.url()).pathname===endpoint;
       let expected;
-      const persisted=page.waitForResponse(async r=>isCalibration(r)&&r.request().method()==='GET'&&!new URL(r.url()).searchParams.has('pending-count')&&(await r.json()).revision===expected);
-      const [result,read]=await Promise.all([
-        page.waitForResponse(r=>{
-          if(!isCalibration(r)||r.request().method()!=='POST')return false;
-          const cmd=r.request().postDataJSON();if(cmd.action!==action)return false;
-          expected=cmd.revision+1;return true;
-        }), persisted,
-        page.locator(selector).click()
-      ]);
-      const receipt=await result.json(),state=await read.json();
-      assert.equal(result.status(),200,JSON.stringify(receipt));
+      const written=page.waitForResponse(r=>{
+        if(!isCalibration(r)||r.request().method()!=='POST')return false;
+        const cmd=r.request().postDataJSON();if(cmd.action!==action)return false;
+        expected=cmd.revision+1;return true;
+      });
+      // Creation/branch still read their new work using a separate GET.
+      const separate=['newPlan','branch'].includes(action)?page.waitForResponse(async r=>
+        isCalibration(r)&&r.request().method()==='GET'&&!new URL(r.url()).searchParams.has('pending-count')&&(await r.json()).revision===expected):null;
+      const [response,read]=await Promise.all([written,separate,page.locator(selector).click()]);
+      const receipt=await response.json();assert.equal(response.status(),200,JSON.stringify(receipt));
+      const state=read?await read.json():receipt.readback;
       assert.equal(state.revision,receipt.revision);
       finish(kind+' '+action);
       return {receipt,state};

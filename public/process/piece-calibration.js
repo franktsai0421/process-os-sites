@@ -272,7 +272,7 @@ function paintFeedback(focus=false){
 function reconcile(){
  for(const [id,revision] of uncertain){
    const doc=state.docs.find(d=>d.id===id);
-   if(doc?.status==='approved'){
+   if(doc?.status==='approved'&&state.revision>revision){
      uncertain.delete(id);notify(humanDoc(doc)+' · '+t('已核准，待審清單已更新。','Đã duyệt. Danh sách chờ duyệt đã cập nhật.'),'success');
    }else if(doc&&state.revision>revision){
      uncertain.delete(id);notify(humanDoc(doc)+' · '+t('已讀回最新版本。請核對目前狀態','Đã tải phiên bản mới. Hãy kiểm tra trạng thái')+' · '+n(doc.status));
@@ -423,17 +423,29 @@ async function upload(file,input){
  if(!/^[a-f0-9]{64}$/.test(reply?.id||''))throw Error(unknown);
  return reply.id;
 }
-async function api(cmd,scope={}){
+async function api(cmd,scope={},openForm=false){
  const query=new URLSearchParams({view:context.review?'review':'list'});
  if(!cmd){
    if(!context.review)query.set('stage',stage);
    if(chosen)query.set('document',chosen);
+   else if(context.review&&!uncertain.size)query.set('planCatalog','1');
    for(const [key,value] of Object.entries(scope))if(value)query.set(key,value);
    for(const id of uncertain.keys())query.append('verify',id);
  }
- const path=cmd?apiPath+(['save','submit','withdraw'].includes(cmd.action)?'?view=edit':''):apiPath+'?'+query;
- const r=await fetch(path,cmd?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:state.revision,...cmd})}:{cache:'no-store'});
- const body=await r.json();if(!r.ok){const err=Error(body.error==='EQUIPMENT_STILL_REFERENCED'?t('請先替換下列標準的設備並完成核准：','Thay thiết bị và duyệt các tiêu chuẩn sau trước: ')+(body.modules||[]).join('、'):body.error||String(r.status));err.http=r.status;err.blockers=body.blockers;throw err;}return body;
+ let path=apiPath+'?'+query;
+ if(cmd){
+   path=apiPath;
+   if(['save','submit','withdraw'].includes(cmd.action))path+='?view=edit&readback='+stage;
+   if(['approve','return'].includes(cmd.action))path+='?view=decision'+(uncertain.size?'':'&readback=review');
+ }
+ const prior=openForm&&chosen&&state?.planCatalog?.document===chosen?state:null;
+ const r=await fetch(path,cmd?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:state.revision,...cmd})}:{cache:'no-store',...(prior&&{headers:{'X-Calibration-Catalog':prior.planCatalog.tag}})});
+ const body=await r.json();
+ if(r.ok&&body.keepCatalog){
+   if(!prior||body.keepCatalog!==prior.planCatalog.tag||body.revision!==prior.revision)throw Error('READBACK');
+   return {...body,items:prior.items,archive:prior.archive};
+ }
+ if(!r.ok){const err=Error(body.error==='EQUIPMENT_STILL_REFERENCED'?t('請先替換下列標準的設備並完成核准：','Thay thiết bị và duyệt các tiêu chuẩn sau trước: ')+(body.modules||[]).join('、'):body.error||String(r.status));err.http=r.status;err.blockers=body.blockers;throw err;}return body;
 }
 let itemsDirty=true,renderedItems=null;
 function paintItems(){
@@ -444,9 +456,9 @@ function paintItems(){
  if(key!==renderedItems){renderFilters();renderRows();renderedItems=key;}
  itemsDirty=false;
 }
-async function sync(scope,renderDetail=true){
+async function sync(scope,renderDetail=true,readback=null){
  const seq=++gen;let next;
- try{next=await api(null,scope);}catch(error){if(seq!==gen||!context.current())return false;throw error;}
+ try{next=readback||await api(null,scope,!renderDetail);}catch(error){if(seq!==gen||!context.current())return false;throw error;}
  if(seq!==gen||!context.current())return false;
  state=next;indexPieceLabels([...next.items,...(next.archive||[])]);reconcile();if(state.actions.includes('approve')||state.actions.includes('return'))context.recordCount?.(next.revision,next.counts?.review??next.docs.filter(d=>d.status==='pending').length);if(!next.stage||next.stage==='items')for(const id of selected)if(!state.items.some(r=>r.id===id&&r.selectable))selected.delete(id);
  get('[data-count]').textContent=context.review?n('review')+' · '+state.docs.filter(d=>d.status==='pending').length:t('設備主檔已核准單件','Thiết bị theo danh mục đã duyệt')+' · '+(state.counts?.items??state.items.length);itemsDirty=true;paintStage();paintItems();if(stage!=='items'&&renderDetail)renderDocs();get('[data-reset]').hidden=context.review||!allowed('reset');return true;}
@@ -529,7 +541,8 @@ async function act(button){
    if(!window.ProcessDeliveryNavigation?.replaceDisplayURL?.(u))history.replaceState(history.state,'',u);
  }
  try{
-   await sync();
+   const verified=response.doc===cmd.doc&&response.readback?.revision===response.revision?response.readback:null;
+   if(!await sync(undefined,true,verified))throw Error('READBACK');
    const doc=state.docs.find(d=>d.id===(cmd.doc||response.doc));
    const expected={newPlan:'draft',save:'draft',submit:'pending',withdraw:'draft',return:'draft'}[cmd.action];
    if(expected&&(!doc||doc.status!==expected||cmd.action==='save'&&!doc.saved))throw Error('READBACK');
@@ -550,8 +563,11 @@ async function approve(button){
  const pending=t('核准中，正在等待站台確認。','Đang duyệt, chờ hệ thống xác nhận.');
  notify(pending);let accepted=false;
  try{
-   await api({action:'approve',doc:doc.id,revision:intent.revision,selfConfirmed:true});accepted=true;
-   uncertain.set(doc.id,intent.revision);await sync();
+   const receipt=await api({action:'approve',doc:doc.id,revision:intent.revision,selfConfirmed:true});
+   if(receipt.revision!==intent.revision+1||(receipt.doc!==undefined&&receipt.doc!==doc.id))throw Error('INVALID_RECEIPT');
+   accepted=true;
+   const verified=receipt.doc===doc.id&&receipt.revision===intent.revision+1&&receipt.readback?.revision===receipt.revision?receipt.readback:null;
+   uncertain.set(doc.id,intent.revision);await sync(undefined,true,verified);
    if(uncertain.has(doc.id))notify(t('尚未讀回核准狀態，請重新讀取。','Chưa xác minh được trạng thái, hãy tải lại.'),'check');
  }catch(error){
    if(!accepted&&[400,403,409,422].includes(error.http)){
