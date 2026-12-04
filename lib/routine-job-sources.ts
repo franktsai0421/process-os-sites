@@ -1,7 +1,7 @@
 // Response-local indexes pin the exact source of each period, including historical
 // versions with the same item ID. The persisted jobs always retain their source.
-export function routineJobPayload<S extends {id: string}, J extends {itemId: string; source: S}>(
-  jobs: J[], sources: S[], compact: boolean,
+export function routineJobPayload<J extends {itemId: string; source: {id: string}}>(
+  jobs: J[], sources: J['source'][], compact: boolean,
 ) {
   if (!compact || !jobs.length || jobs.some(job => typeof job.source === 'number')) return {jobs};
   const indexes = new Map<string, number>();
@@ -13,7 +13,7 @@ export function routineJobPayload<S extends {id: string}, J extends {itemId: str
     return true;
   }
   for (const [index, source] of sources.entries()) remember(JSON.stringify(source), index);
-  const historical: S[] = [];
+  const historical: J['source'][] = [];
   let references = 0;
   const encoded = jobs.map(job => {
     if (!job.source || job.source.id !== job.itemId) return job;
