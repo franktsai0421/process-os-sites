@@ -1321,7 +1321,7 @@
         },
       });
       const reads=[];
-      if(state.approvalTab!=='quality')void window.QualityReviewOverview?.refreshTabCount?.();
+      if(!masterActive&&state.approvalTab!=='quality')void window.QualityReviewOverview?.refreshTabCount?.();
       if(masterActive){bindApprovalMaster();reads.push(dataReady);if(window.hasPermission?.('bom.view'))reads.push(window.BOMWorkspace?.loadReview({forRender:true}));}
       if(state.approvalTab==='quality'){
         const panel=document.querySelector('#approval-panel-quality');
@@ -1330,7 +1330,16 @@
       }
       if(state.approvalTab==='routine')reads.push(window.RoutineFQCUI?.bindReview?.(document.querySelector('#approval-panel-routine')));
       // This background count does not gate another panel's usable readiness.
-      if(state.approvalTab!=='routine'&&window.hasPermission?.('routine.view'))void window.RoutineFQCUI?.refreshPending?.();
+      if(masterActive){
+        // Dispatch visible list metadata first, before off-panel counts compete
+        // for mobile connections. A superseded render never starts badge reads.
+        const bar=document.querySelector('.approval-tabs');
+        queueMicrotask(()=>{
+          if(!bar?.isConnected)return;
+          void window.QualityReviewOverview?.refreshTabCount?.();
+          if(window.hasPermission?.('routine.view'))void window.RoutineFQCUI?.refreshPending?.();
+        });
+      }else if(state.approvalTab!=='routine'&&window.hasPermission?.('routine.view'))void window.RoutineFQCUI?.refreshPending?.();
       approvalReady=Promise.all(reads);approvalReady.catch(()=>{});
 
     }
