@@ -65,11 +65,11 @@ export function allowIdentityReadReuse(token:object){
  try{const override=JSON.parse(c.manifest).maintenanceMode;for(const raw of [...c.raws.values(),...(override===undefined?[]:[override])]){const normalized=JSON.stringify(JSON.parse(raw));if(/data:(?:image|video)\//.test(normalized)||normalized.includes('"__immutableBody"'))throw Error('NOT_REUSABLE');}}catch{c.raws.clear();c.phase='disabled';return false;}
  c.phase='reuse';return true;
 }
-async function readIdentityAggregate(bucket:Bucket,key:string,ref:Ref,token?:object){
+async function readIdentityAggregate(bucket:Bucket,key:string,ref:Ref,token?:object,loadRaw=()=>read(bucket,ref)){
  if(!valid(ref))throw Error('Invalid immutable record reference');
  const c=token&&identityReadContexts.get(token),name=key+'\0'+ref.key+'\0'+ref.sha256;
  if(c?.phase==='reuse'&&c.bucket===bucket&&identityReadKeys.has(key)&&c.raws.has(name))return c.raws.get(name)!;
- const raw=await read(bucket,ref);
+ const raw=await loadRaw();
  if(c?.phase==='collect'&&c.bucket===bucket&&identityReadKeys.has(key)){
   // Bound retained strings by UTF-16 code units, not UTF-8 bytes.
   if(raw.length>262144){c.raws.clear();c.phase='disabled';}else c.raws.set(name,raw);
@@ -271,12 +271,18 @@ async function decodeRecordValuesCore(bucket:Bucket,envelope:Envelope,options:Re
  const unwrap=<T,>(result:Outcome<T>):T=>{if(!result.ok)throw result.error;return result.value;};
  const small=(value:StoredObject)=>!!value&&Number.isSafeInteger(value.size)&&value.size!>=0&&value.size!<=262144;
  async function consume(value:StoredObject,ref:Ref){if(!value)throw Error('Immutable record missing');const raw=await value.text();if(await hash(raw)!==ref.sha256)throw Error('Immutable record corrupt');return raw;}
- const readAhead=options.aggregateReadAhead&&!options.identityReadToken?aggregateReadAhead(bucket,entries,valid):null;
+ // The bootstrap's first, identity-only pass may overlap GET headers. Keep
+ // SHA validation and token collection in manifest order, and never prefetch a
+ // cache hit during the selected pass. Unpinned and mixed token reads stay serial.
+ const token=options.identityReadToken,context=token&&identityReadContexts.get(token);
+ const collecting=context?.phase==='collect'&&context.bucket===bucket&&
+   entries.every(([key])=>identityReadKeys.has(key)||key==='processAccessControl');
+ const readAhead=options.aggregateReadAhead&&(!token||collecting)?aggregateReadAhead(bucket,entries,valid):null;
  let pendingIdentity:{key:string;ref:Ref;object:Promise<Outcome<StoredObject>>;raw?:Promise<Outcome<string>>;released?:boolean}|undefined;
  async function aggregate(index:number){
   const [key,ref]=entries[index];
+  if(token)return readIdentityAggregate(bucket,key,ref,token,readAhead?async()=>consume(await readAhead.get(index),ref):undefined);
   if(readAhead)return consume(await readAhead.get(index),ref);
-  if(options.identityReadToken)return readIdentityAggregate(bucket,key,ref,options.identityReadToken);
   if(pendingIdentity?.key===key){const pending=pendingIdentity;pendingIdentity=undefined;const object=await pending.object;return pending.raw?unwrap(await pending.raw):consume(unwrap(object),ref);}
   const next=entries[index+1];
   if(identityReadKeys.has(key)&&valid(ref)&&next&&identityReadKeys.has(next[0])&&valid(next[1])){

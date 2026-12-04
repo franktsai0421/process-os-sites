@@ -193,3 +193,21 @@ for(const kind of ['save-unknown','outer-unknown','matrix-expectedRevision','mat
     assert.deepEqual(traces[1],traces[0],'fallback reads exactly the ordinary serial failure prefix');
   }finally{f.close();}
 });
+
+void test('bootstrap overlaps only pinned admission GETs, retains capabilities and independently revalidates the final pass', async () => {
+  const f=setup(['[]','{"roles":1}','{"overrides":2}','0','{"rights":3}']);
+  const keys=['platformUsers','processCustomRoles','processRoleTemplateOverrides','maintenanceMode','processAccessControl'];
+  f.envelope.__processRecords.values=Object.fromEntries(keys.map((key,i)=>[key,f.entries[i][1]]));
+  const token=records.createIdentityReadToken();
+  records.pinIdentityReadToken(token,7,JSON.stringify(f.envelope),f.bucket);
+  const options={keys,identityReadToken:token,aggregateReadAhead:true};
+  const first=await records.decodeRecordValues(f.bucket,f.envelope,options);
+  assert.deepEqual(f.counts(),{maxGets:5,maxTexts:1});
+  assert.equal(records.allowIdentityReadReuse(token),true);
+  f.events.length=0;
+  const second=await records.decodeRecordValues(f.bucket,f.envelope,options);
+  assert.deepEqual(plain(second.values),plain(first.values));
+  assert.deepEqual(f.events.filter(e=>e[0]==='get'),[['get',f.entries[4][1].key]]);
+  f.objects.set(f.entries[0][1].key,'corrupt');
+  await assert.rejects(records.decodeRecordValues(f.bucket,f.envelope,{keys,aggregateReadAhead:true}),/corrupt/);
+});

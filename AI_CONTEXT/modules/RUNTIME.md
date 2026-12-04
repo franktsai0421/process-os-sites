@@ -1,6 +1,6 @@
 ## 2026-12-04 · 品質側欄導覽讀取
 
-例行檢查以模組 GET 判斷可用性。FQC 文件版進頁可協商 `X-Process-Routine-Sources: index-v1`，索引僅指向同次回應，歷史快照與目前標準逐一比對，展開後才交付給既有畫面。主資料審核清單的讀取優先於背景徽章，模具與校準於同一身分、導覽世代已成功載入時略過 ready 事件的重讀。中控總覽使用核准目錄、派工板及原有主資料投影。手機側欄量測可在隔離編譯環境以 `NAV_PROFILE=quality-sidebar` 執行 `scripts/benchmark-page-navigation.mjs`。
+Bootstrap 在 records 格式先以同一請求內最多五個 R2 讀取取得身分資料，依 manifest 順序檢查 SHA；目的頁與最後的權限、修訂與撤銷檢查保留。例行檢查以模組 GET 判斷可用性。FQC 文件版進頁可協商 `X-Process-Routine-Sources: index-v1`，索引僅指向同次回應，歷史快照與目前標準逐一比對，展開後才交付給既有畫面。主資料審核清單的讀取優先於背景徽章，模具與校準於同一身分、導覽世代已成功載入時略過 ready 事件的重讀。中控總覽使用核准目錄、派工板及原有主資料投影。手機側欄量測可在隔離編譯環境以 `NAV_PROFILE=quality-sidebar` 執行 `scripts/benchmark-page-navigation.mjs`。
 
 ## 2026-11-13 — Password operation isolation
 

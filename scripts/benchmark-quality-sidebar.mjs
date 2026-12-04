@@ -143,7 +143,7 @@ export async function runSidebar({ browser, fixture, cookie }) {
           [
             'quality-inspections',
             '[data-dual-view=quality-inspections]',
-            '.rf-source-summary',
+            '.rf-source-picker tbody tr:first-child strong',
           ],
           [
             'approval',
@@ -180,7 +180,8 @@ export async function runSidebar({ browser, fixture, cookie }) {
                   window.ProcessDeliveryNavigation.current().view === dest &&
                   el?.getClientRects().length &&
                   (dest !== 'quality-inspections' ||
-                    (/40/.test(el.textContent) &&
+                    (document.querySelectorAll('.rf-source-picker tbody tr')
+                      .length === 40 &&
                       document.querySelector('.rf-tabs button:enabled')))
                 ) {
                   return {
