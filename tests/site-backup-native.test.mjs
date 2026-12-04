@@ -12,6 +12,7 @@ import {columns,inspectBackupSchema,limits,openArchive} from '../lib/site-backup
 import {denyLocalWorkerOutbound} from '../lib/local-worker-outbound.mjs';
 
 const hash=v=>createHash('sha256').update(v).digest('hex');
+const hostedLedgerSql='CREATE TABLE "__appgarden_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)';
 const secret=()=>randomBytes(32).toString('hex');
 const program='7'.repeat(40);
 const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo'];
@@ -151,10 +152,26 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   const exportFile=()=>src.send(api+'export',{method:'POST',cookie:owner});
   const schemaCheck=()=>src.send(api+'schema-check',{cookie:owner});
   const before=await (await ok(await schemaCheck())).json();
+  assert.equal(hash(hostedLedgerSql),'b76d297e895f78e778326766a975e278d0facfc8da14892ca0908f33244362d9');
+  await src.db.prepare(hostedLedgerSql).run();
+  await src.db.prepare("INSERT INTO __appgarden_migrations(name) VALUES ('0001_synthetic_source_only.sql')").run();
+  const withLedger=await (await ok(await schemaCheck())).json();
+  assert.deepEqual(withLedger,{tableCount:27,sqliteStat1:false,sitesMigrationLedger:true});
+  for(const table of ['__appgarden_migration','__appgarden_migrations_archive','__APPGARDEN_MIGRATIONS_copy']){
+    await src.db.prepare('CREATE TABLE "'+table+'" (id INTEGER PRIMARY KEY)').run();
+    const report=await schemaCheck();assert.equal(report.status,409);
+    assert.deepEqual((await report.json()).unknownTables,[table]);
+    await refused(await exportFile(),409,'BACKUP_UNKNOWN_TABLE');
+    await src.db.prepare('DROP TABLE "'+table+'"').run();
+  }
+  await src.db.prepare('ALTER TABLE __appgarden_migrations ADD COLUMN business TEXT').run();
+  await refused(await schemaCheck(),409,'BACKUP_SCHEMA_PLATFORM_LEDGER');
+  await refused(await exportFile(),409,'BACKUP_SCHEMA_PLATFORM_LEDGER');
+  await src.db.prepare('ALTER TABLE __appgarden_migrations DROP COLUMN business').run();
   await src.db.prepare('PRAGMA optimize=0x10002').all(); // isolated D1 creates its own sqlite_stat1
   const stats=await (await ok(await schemaCheck())).json();
   assert.equal(before.sqliteStat1,false);
-  assert.deepEqual(stats,{tableCount:before.tableCount+1,sqliteStat1:true});
+  assert.deepEqual(stats,{...withLedger,tableCount:withLedger.tableCount+1,sqliteStat1:true});
   await src.db.prepare('CREATE TABLE unrecognized_business_table (id INTEGER PRIMARY KEY)').run();
   const info=await schemaCheck();assert.equal(info.status,409);
   assert.deepEqual(await info.json(),{...stats,tableCount:stats.tableCount+1,error:'BACKUP_UNKNOWN_TABLE',unknownCount:1,unknownTables:['unrecognized_business_table']});
@@ -173,6 +190,8 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   await refused(await exportFile(),409,'BACKUP_UNSUPPORTED_CONTAINER');
   await src.bucket.delete('unclassified/archive.bin');
   const out=await ok(await exportFile()),digest=out.headers.get('X-Backup-Manifest'),data=Buffer.from(await out.arrayBuffer());
+  assert(!data.includes(Buffer.from('0001_synthetic_source_only.sql')));
+  assert(!data.includes(Buffer.from('__appgarden_migrations')));
   assert.equal(data.includes(Buffer.from('synthetic-excluded')),false);assert.equal(data.includes(Buffer.from(sample.password)),false);assert.equal(data.includes(Buffer.from('passwordHash')),false);assert.equal(data.includes(Buffer.from('authEpoch')),false);
   const post=(site,actor,action,mode,file=data,extra={})=>site.send(api+action,{method:'POST',cookie:actor,body:file,headers:{'Content-Type':'application/octet-stream','X-Backup-Mode':mode,...extra}});
   assert.equal((await (await ok(await post(src,owner,'preview','same-site'))).json()).restorable,false);
@@ -185,6 +204,15 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   const freshId='appgprj_synthetic_target',bootstrapKey=secret(),newOwner=secret();
   const dst=await isolated(t,'target',{PROCESS_BACKUP_FRESH_PROJECT_ID:freshId,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:'https://target.synthetic.invalid',PROCESS_IMPORT_MANIFEST_SHA256:digest,PROCESS_IMPORT_TARGET_FINGERPRINT:secret(),
     PROCESS_OWNER_BOOTSTRAP_ENABLED:'1',PROCESS_OWNER_BOOTSTRAP_SECRET:bootstrapKey,PROCESS_OWNER_BOOTSTRAP_EXPIRES_AT:new Date(Date.now()+300000).toISOString()});
+  // Equivalent ledger created by the official Wrangler local migration runner.
+  await dst.db.prepare(`CREATE TABLE __appgarden_migrations(
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT UNIQUE,
+    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+  )`).run();
+  await dst.db.prepare("INSERT INTO __appgarden_migrations(name) VALUES ('0001_synthetic_target_only.sql')").run();
+  const targetLedger=()=>dst.db.prepare('SELECT * FROM __appgarden_migrations ORDER BY id').all();
+  const targetLedgerBefore=(await targetLedger()).results;
   await ok(await dst.send('/api/setup/owner',{method:'POST',body:{bootstrapKey,password:newOwner,confirmation:newOwner}}));
   await dst.config({PROCESS_OWNER_BOOTSTRAP_ENABLED:'0',PROCESS_OWNER_BOOTSTRAP_SECRET:''});
   const frank=await dst.cookie('frank',newOwner);
@@ -228,6 +256,7 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
     assert(!restored.platformUsers.includes(sample.password));
     assert(!restored.platformUsers.includes('passwordHash'));
   }
+  assert.deepEqual((await targetLedger()).results,targetLedgerBefore);
   const historical=histories[0];assert.equal(historical.actor,'employee');
   const r2Text=async ref=>(await dst.bucket.get(ref.key)).text();
   const oldLedger=JSON.parse(await r2Text(JSON.parse(historical.values).__processRecords.values.moldInspectionLedger));assert.equal(oldLedger.docs[0].rows[0].photos[0],sample.oldId);

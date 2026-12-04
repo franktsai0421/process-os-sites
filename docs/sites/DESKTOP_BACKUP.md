@@ -18,7 +18,9 @@ Frank 以平台帳號登入後，在資料後台上方、網頁問題回報正�
 
 結構拒絕回傳 409。`BACKUP_SCHEMA_QUERY` 表示 D1 拒絕或無法完成查詢，`BACKUP_SCHEMA_RESULT` 表示回應結構不符。`BACKUP_SCHEMA_MISSING_TABLE` 與 `BACKUP_SCHEMA_COLUMNS` 分別指出缺少必要匯出表或欄位集合不符。`BACKUP_UNKNOWN_TABLE` 只用於辨識到額外表名，診斷會提供未知表數量與最多五個簡單識別名稱；請僅在受權管道核對。一般匯出拒絕只回錯誤代碼。
 
-隔離 D1 在執行最佳化後會自行建立保留表 `sqlite_stat1`；檢查精確識別該表，備份不取用其統計資料。V146 的 Sites 唯讀總覽列出全部 24 張應用表；實站 SQLite 目錄有無統計表仍待上述診斷確認。[Cloudflare D1 最佳化說明](https://developers.cloudflare.com/d1/sql-api/sql-statements/#pragma-optimize) · [SQLite 內部統計表格式](https://www.sqlite.org/fileformat2.html#the_sqlite_stat1_table)。
+隔離 D1 在執行最佳化後會自行建立保留表 `sqlite_stat1`；檢查精確識別該表，備份不取用其統計資料。V147 在 TEST 的 owner 診斷回傳 27 張表，沒有 `sqlite_stat1`，唯一未辨識表為 `__appgarden_migrations`。[Cloudflare D1 最佳化說明](https://developers.cloudflare.com/d1/sql-api/sql-statements/#pragma-optimize) · [SQLite 內部統計表格式](https://www.sqlite.org/fileformat2.html#the_sqlite_stat1_table)。
+
+Sites 部署遷移帳本 `__appgarden_migrations` 記錄流水號 `id`、已套用的 SQL 檔名 `name` 和套用時間 `applied_at`。只有精確表名及已核對的完整建表定義才會通過，診斷顯示 `sitesMigrationLedger: true`。同名異形表回傳 `BACKUP_SCHEMA_PLATFORM_LEDGER`，其他未知表繼續拒絕。匯出與還原均不讀寫帳本資料列，目標站保留自己的遷移紀錄。[官方 Wrangler 帳本實作](https://github.com/cloudflare/workers-sdk/blob/wrangler@4.92.0/packages/wrangler/src/d1/migrations/helpers.ts) · [獨立 Sites 原生目錄的建表定義 SHA-256](https://github.com/GenesisSocietyEngine/Genesis-AI-Juris/blob/5eba7f5c210e0e1ded4e2e49ad525db66297bf96/docs/testing/m0-platform-ledger-2026-09-25/SCHEMA_COMPARISON.json)。
 
 ## 新隔離站點
 
