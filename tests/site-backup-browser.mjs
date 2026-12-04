@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {chromium} from 'playwright';
+import {createRootEntryFixture} from './root-entry-native-fixture.mjs';
+
+const fixture=await createRootEntryFixture({programCommit:process.env.PROCESS_PROGRAM_COMMIT,syntheticBindings:{PROCESS_IMPORT_ENABLED:'0',PROCESS_IMPORT_OWNER_ID:'frank',WEB_FEEDBACK_ENABLED:'1',PROCESS_SESSION_SECRET:randomUUID()}});
+let browser;
+try{
+  const password=randomUUID(),users=['frank','manager'].map(id=>({id,name:'Synthetic',password,role:'admin',enabled:true,inheritRole:true}));
+  const state={platformUsers:JSON.stringify(users),processCustomRoles:'[]',processRoleTemplateOverrides:'{}',processAccessControl:'{"schemaVersion":2,"primaryAdminId":"frank","audit":[]}',masterDataControl:'{"active":{"AB":{"products":[],"lines":[],"categoryGroups":[]},"C":{"products":[],"lines":[],"categoryGroups":[]},"PROCESS":{}},"versions":[]}',processMasterData:'{}',bomOverrides:'{"replaceAll":true,"data":{}}'};
+  await fixture.db.prepare('INSERT INTO shared_state VALUES(1,1,?,?)').bind(JSON.stringify(state),'synthetic').run();
+  browser=await chromium.launch({headless:true,...(fs.existsSync('/usr/bin/chromium')?{executablePath:'/usr/bin/chromium'}:{}),args:['--disable-background-networking']});
+  for(const [id,lang,width] of [['frank','zh',1440],['frank','vi',390],['manager','zh',1440]]){
+    const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'});
+    await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.url.origin?route.continue():route.abort());
+    await context.addInitScript(locale=>localStorage.setItem('processUILanguage',locale),lang);
+    const page=await context.newPage();page.setDefaultTimeout(15000);
+    const failures=[];page.on('response',async response=>{if(response.url().includes('/api/site-backup')&&!response.ok())failures.push([response.status(),(await response.json().catch(()=>({}))).error]);});page.on('pageerror',error=>failures.push([error.name,error.message]));
+    await page.goto(fixture.url.origin+'/login?view=data&dataTab=users');await page.locator('#id').fill(id);await page.locator('#password').fill(password);await page.locator('.site-entry-submit').click();
+    await page.locator('.process-data-tabs #wf-admin-tab').waitFor();
+    const link=page.locator('.process-data-tabs [data-tab=site-backup]');
+    if(id==='manager'){assert.equal(await link.count(),0);await context.close();continue;}
+    assert.equal(await link.evaluate(n=>n.previousElementSibling?.dataset.tab),'web-feedback');
+    await link.click();await page.locator('.sb-grid .sb-card').first().waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('dataTab'),'site-backup');
+    assert.equal(await page.locator('.sb-card').count(),2);
+    assert.equal(await page.locator('.site-backup input[type=radio]:checked').count(),0);
+    const layout=await page.locator('.sb-grid').evaluate(n=>({cols:getComputedStyle(n).gridTemplateColumns.split(' ').length,overflow:n.scrollWidth>n.clientWidth+1}));
+    assert.equal(layout.cols,width===390?1:2);assert.equal(layout.overflow,false);
+    const download=page.waitForEvent('download');await page.locator('.sb-card').first().getByRole('button').click();const file=await download;
+    assert.equal(await file.failure(),null);const local=await file.path();
+    await page.locator('input[value=same-site]').check();await page.locator('.sb-file input').setInputFiles({name:'synthetic.backup',mimeType:'application/octet-stream',buffer:fs.readFileSync(local)});
+    await page.locator('.sb-card').last().locator('button.sb-primary').click();
+    const dialog=page.locator('.sb-dialog[open]');await dialog.waitFor().catch(async()=>{throw Error('Preview dialog missing '+JSON.stringify([failures,await page.locator('.sb-message').allTextContents()]));});assert(await dialog.locator('.sb-primary').isDisabled());
+    await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+    const title=await page.locator('.site-backup h1').textContent();assert.equal(title,lang==='vi'?'Sao lưu và khôi phục dữ liệu':'資料備份與還原');
+    console.log('PASS',lang,width,'actual menu → file download → same-site preview → disabled recovery');
+    await context.close();
+  }
+}finally{await browser?.close();await fixture.close();}

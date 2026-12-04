@@ -319,7 +319,7 @@
   };
 
   dataView = function () {
-    return `<section class="page"><div class="tabs master-tabs"><button class="tab master-tab ${state.masterSection !== 'lines' && state.masterScope === 'AB' ? 'active' : ''}" data-master-scope="AB">AB 產線與類別</button><button class="tab master-tab ${state.masterSection !== 'lines' && state.masterScope === 'C' ? 'active' : ''}" data-master-scope="C">C 產線與類別</button><button class="tab master-tab" data-tab="bom">BOM 資料</button><button class="tab master-tab ${state.masterSection === 'lines' ? 'active' : ''}" data-tab="line-admin">線別與工段管理</button><button class="tab master-tab" data-tab="process-master">流程資料</button><button class="tab master-tab" data-tab="users">使用者與權限</button></div><div id="data-content">${projected?'':masterView()}</div></section>`;
+    return `<section class="page"><div class="tabs master-tabs"><button class="tab master-tab ${state.masterSection !== 'lines' && state.masterScope === 'AB' ? 'active' : ''}" data-master-scope="AB">AB 產線與類別</button><button class="tab master-tab ${state.masterSection !== 'lines' && state.masterScope === 'C' ? 'active' : ''}" data-master-scope="C">C 產線與類別</button><button class="tab master-tab" data-tab="bom">BOM 資料</button><button class="tab master-tab ${state.masterSection === 'lines' ? 'active' : ''}" data-tab="line-admin">線別與工段管理</button><button class="tab master-tab" data-tab="process-master">流程資料</button><button class="tab master-tab" data-tab="users">使用者與權限</button>${window.ProcessSync?.features?.siteBackup===true&&!window.ProcessSync?.requiresReload&&!window.ProcessSync?.expired&&window.ProcessSync?.identity?.id===currentUser?.id?'<button type="button" class="tab master-tab" data-tab="site-backup" data-i18n-skip="true">'+(document.documentElement.lang==='vi'?'Sao lưu và khôi phục dữ liệu':'資料備份與還原')+'</button>':''}</div><div id="data-content">${projected?'':masterView()}</div></section>`;
   };
   function approvedLinesOnly(content,reason) {
     const sync=window.ProcessSync,d=sync?.destination,catalog=sync?.catalog;
@@ -331,7 +331,7 @@
     content.innerHTML=`<p role="status" data-i18n-skip="true">${notice}</p><section class="panel" data-lines-readonly data-i18n-skip="true"><h3>${t('線別與工段管理','Chuyền và công đoạn')}</h3><p role="status">${t('目前僅查看已核准的線別與工段；此畫面不修改或保存資料。','Chỉ xem chuyền và công đoạn đã duyệt; màn hình này không sửa hoặc lưu dữ liệu.')}</p><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px">${rows.map(line=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere"><h4>${safe(line.code)} · ${safe(line.name||line.code)}</h4>${line.stages.length?`<ol>${line.stages.map(stage=>`<li>${safe(stage.code)} · ${safe(stage.name||stage.code)}</li>`).join('')}</ol>`:`<p>${t('尚無已核准工段','Chưa có công đoạn đã duyệt')}</p>`}</article>`).join('')||`<p>${t('尚無已核准線別','Chưa có chuyền đã duyệt')}</p>`}</div></section>`;
   }
   function selectDataTab(tab, push = false) {
-    if (!['AB','C','bom','line-admin','process-master','users','web-feedback'].includes(tab)) tab='AB';
+    if (!['AB','C','bom','line-admin','process-master','users','web-feedback','site-backup'].includes(tab)) tab='AB';
     state.dataTab=tab;
     state.masterSection=tab==='line-admin'?'lines':'products';
     if (tab==='AB'||tab==='C') {if(state.masterScope!==tab){state.masterCategory='全部';state.masterSearch='';}state.masterScope=tab;}
@@ -355,6 +355,16 @@
           window.ProcessMasterPages.mount(content,{page:'LINES',approvedFallback:approvedLinesOnly});
         }
       }catch(error){dataError=error;content.innerHTML=`<section class="panel" data-line-permission-notice role="alert"><h3>${document.documentElement.lang==='vi'?'Chuyền và công đoạn':'線別與工段管理'}</h3><p>${document.documentElement.lang==='vi'?'Chưa xác minh được dữ liệu đã duyệt; hãy tải lại để kiểm tra.':'尚無法核對已核准資料；請重新載入確認。'}</p></section>`;}
+      bindTabButtons();return;
+    }
+    if(tab==='site-backup'){
+      content.dataset.activeTab=tab;
+      content.replaceChildren();
+      dataError=null;
+      const generation=deliveryGeneration;
+      dataReady=import('./site-backup.mjs').then(page=>{
+        if(ownsDelivery(generation)&&content.isConnected&&content.dataset.activeTab===tab&&window.ProcessSync?.features?.siteBackup===true)return page.mountBackup(content);
+      }).catch(error=>{if(ownsDelivery(generation)){dataError=error;content.textContent=document.documentElement.lang==='vi'?'Không tải được trang sao lưu.':'無法載入備份頁面。';}});
       bindTabButtons();return;
     }
     if(tab==='web-feedback'){

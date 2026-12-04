@@ -1,3 +1,7 @@
+## 2026-12-04 · Desktop backup candidate
+
+Owner-only backup, isolated target activation and the disabled same-Site mode are documented in [desktop backup](docs/sites/DESKTOP_BACKUP.md). Shared TEST acceptance requires a separate publication and read-only verification.
+
 ## 2026-11-23 — Reset diagnostic-only candidate
 
 Allowlisted server exception stage/category logging; no public response, authority, receipt or persistence changes. Local 233-test and TypeScript verification; root cause still unknown, no hosted retry or deployment. [Evidence and limits](docs/acceptance/routine-reset-diagnostics-20261123.md).

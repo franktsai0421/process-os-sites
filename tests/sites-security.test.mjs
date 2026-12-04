@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import {webcrypto,randomBytes} from 'node:crypto';
+import {webcrypto,randomBytes,createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {demoLoginAllowed} from '../lib/demo-identities.mjs';
@@ -18,6 +18,7 @@ const ts=require(compilerPath);
 const report=[];
 async function test(name,run){await run();report.push(name);}
 function loader(overrides={}) {
+  overrides={'node:crypto':{createHash},...overrides};
   const context=vm.createContext({Request,Response,Headers,URL,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,crypto:webcrypto,atob,btoa,console});
   const cache=new Map();
   function load(specifier,importer=path.join(root,'entry.ts')) {
@@ -62,7 +63,7 @@ await test('actual loader resolves the pinned policy URL under Windows path rule
  const winRoot=path.win32.resolve('D:',path.win32.sep,'synthetic-source'),policyFile=path.win32.join(winRoot,'public','process','access-policy.mjs'),policySource=fs.readFileSync(path.join(root,'public/process/access-policy.mjs'),'utf8'),reads=[];
  assert.equal(path.win32.isAbsolute(winRoot),true);
  const sourceFS={existsSync:file=>file===policyFile,readFileSync(file){assert.equal(file,policyFile);assert.doesNotMatch(file,/[?#]/);reads.push(file);return policySource;}};
- const winLoader=vm.runInNewContext('('+loader.toString()+')',{root:winRoot,path:path.win32,fs:sourceFS,vm,ts,assert,Request,Response,Headers,URL,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,webcrypto,atob,btoa,console}),load=winLoader();
+ const winLoader=vm.runInNewContext('('+loader.toString()+')',{root:winRoot,path:path.win32,fs:sourceFS,vm,ts,assert,Request,Response,Headers,URL,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,webcrypto,createHash,atob,btoa,console}),load=winLoader();
  const plain=await load('public/process/access-policy.mjs'),versioned=await load('public/process/access-policy.mjs?v=20261110-account-pages1');
  assert.notEqual(plain,versioned);assert.deepEqual([...plain.accessKeys],[...versioned.accessKeys]);assert.equal(reads.length,2);
  const count=reads.length;await assert.rejects(load('public/process/access-policy.mjs?v=wrong'),/Test policy module URL refused/);await assert.rejects(load('../outside.mjs'),/outside isolated source/);assert.equal(reads.length,count);
@@ -98,7 +99,7 @@ await test('anonymous image request is denied before bucket access',async()=>{
  let reads=0;const stateAPI={readState:async()=>fakeState,companyReader:async()=>null,publicState:()=>{throw Error('Must not project');}};
  const api=await loader({'cloudflare:workers':{env:{STATE_ARCHIVE:{get(){reads++;}}}},'@/lib/process-state':stateAPI,'./process-state':stateAPI})('app/api/state-media/route.ts');assert.equal((await api.GET(new Request('https://fixture.invalid/api/state-media?id='+id))).status,401);assert.equal(reads,0);
 });
-await test('snapshot API requires normal admin and fixed program version; hosted import unavailable',async()=>{let who={role:'staff',sessionType:'platform'};const api=await loader({'cloudflare:workers':{env:{}},'@/lib/snapshot-d1-r2.mjs':{createD1R2Source(){throw Error('No real bindings used');}},'@/lib/snapshot-stream.mjs':{snapshotResponseBody(){throw Error('No live export');}},'@/lib/process-state':{readState:async()=>fakeState,identity:async()=>who,can:async()=>true,responseHeaders:{'Cache-Control':'no-store'}}})('app/api/snapshots/route.ts');const request=new Request('https://fixture.invalid/api/snapshots?action=export');assert.equal((await api.GET(request)).status,403);who={role:'admin',sessionType:'demo'};assert.equal((await api.GET(request)).status,403);who={role:'admin',sessionType:'platform'};assert.equal((await api.GET(request)).status,503);assert.equal((await api.POST()).status,405);});
+await test('snapshot export requires the bound platform owner and fixed program version; hosted import unavailable',async()=>{let who={role:'staff',sessionType:'platform'};const api=await loader({'cloudflare:workers':{env:{PROCESS_IMPORT_OWNER_ID:'frank'}},'@/lib/snapshot-d1-r2.mjs':{createD1R2Source(){throw Error('No real bindings used');}},'@/lib/snapshot-stream.mjs':{snapshotResponseBody(){throw Error('No live export');}},'@/lib/process-state':{readState:async()=>({...fakeState,values:{platformUsers:JSON.stringify([{id:'frank',role:'admin'}])}}),identity:async()=>who,can:async()=>true,responseHeaders:{'Cache-Control':'no-store'}}})('app/api/snapshots/route.ts');const request=new Request('https://fixture.invalid/api/snapshots?action=export');assert.equal((await api.GET(request)).status,403);who={role:'admin',sessionType:'demo'};assert.equal((await api.GET(request)).status,403);who={role:'admin',sessionType:'platform'};assert.equal((await api.GET(request)).status,403);who={id:'frank',primary:true,role:'admin',sessionType:'platform'};assert.equal((await api.GET(request)).status,503);assert.equal((await api.POST()).status,405);});
 
 const encoded=new TextEncoder().encode('[]'),schemaFingerprint='b'.repeat(64);
 function fixturePackage({drift=false}={}) {

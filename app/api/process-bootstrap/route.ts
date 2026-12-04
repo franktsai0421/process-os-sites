@@ -1,3 +1,4 @@
+import {backupOwner} from '@/lib/site-backup-owner.mjs';
 import {moldInspectionAvailable,moldInspectionResetAvailable} from '@/lib/mold-inspection-access';
 import {readState,companyReader,companyState,identity,responseHeaders,demoEnabled} from '@/lib/process-state';
 import {identityKeys} from '@/lib/delivery-read-plan.mjs';
@@ -17,7 +18,7 @@ export async function GET(request:Request){
     const auth=await readState({keys:[...identityKeys],identityReadToken,aggregateReadAhead:true}),before=await companyReader(request,auth);
     if(!before)return Response.json({error:'LOGIN_REQUIRED'},{status:401,headers:responseHeaders});
     // Availability only, never an account permission or a private-store read.
-    const features={moldInspection:moldInspectionAvailable(request),moldInspectionReset:moldInspectionResetAvailable(request),pieceCalibration:(env as typeof env & {PIECE_CALIBRATION_ENABLED?:string}).PIECE_CALIBRATION_ENABLED==='1',webFeedback:(env as typeof env & {WEB_FEEDBACK_ENABLED?:string}).WEB_FEEDBACK_ENABLED==='1'};
+    const features={siteBackup:backupOwner(before.actor,(env as {PROCESS_IMPORT_OWNER_ID?:string}).PROCESS_IMPORT_OWNER_ID,auth.values.platformUsers),moldInspection:moldInspectionAvailable(request),moldInspectionReset:moldInspectionResetAvailable(request),pieceCalibration:(env as typeof env & {PIECE_CALIBRATION_ENABLED?:string}).PIECE_CALIBRATION_ENABLED==='1',webFeedback:(env as typeof env & {WEB_FEEDBACK_ENABLED?:string}).WEB_FEEDBACK_ENABLED==='1'};
     let plan;
     try{plan=await destinationPlan(new URL(request.url).search,before.canRead,auth.recordStorage?Object.keys(auth.recordStorage.envelope.__processRecords.values):Object.keys(auth.values),features);}
     catch(error){return Response.json({error:error instanceof Error?error.message:'INVALID_DESTINATION'},{status:error instanceof Error&&error.message==='DESTINATION_FORBIDDEN'?403:error instanceof Error&&error.message==='DESTINATION_UNAVAILABLE'?404:400,headers:responseHeaders});}
@@ -51,6 +52,8 @@ export async function GET(request:Request){
     // Deliberately no reuse token: final storage integrity and authority are fresh.
     const after=await readState({keys:[...identityKeys],aggregateReadAhead:true}),actor=await identity(request,after);
     if(!actor||actor.id!==reader.actor.id||after.revision!==state.revision)return Response.json({error:'BOOTSTRAP_REVISION_CHANGED'},{status:409,headers:responseHeaders});
+    features.siteBackup=backupOwner(actor,(env as {PROCESS_IMPORT_OWNER_ID?:string}).PROCESS_IMPORT_OWNER_ID,after.values.platformUsers);
+    if(plan.destination.module==='site-backup'&&!features.siteBackup)return Response.json({error:'DESTINATION_FORBIDDEN'},{status:403,headers:responseHeaders});
     return Response.json({...delivered,identity:actor,serverProtected:true,demoEnabled:demoEnabled(request),features:{...features,accessEvents},catalog,destination:plan.destination,
       deliveryProjection:true,writableKeys:['dispatchBoard','backupSettings'].filter(key=>Object.hasOwn(projected.values,key))},{headers:responseHeaders});
   }catch{return Response.json({error:'BOOTSTRAP_UNAVAILABLE'},{status:503,headers:responseHeaders});}

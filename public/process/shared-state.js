@@ -254,7 +254,7 @@
       }
     if(shared.deliveryProjection===true){
       api.deliveryProjection=true;
-      api.features=Object.freeze({pieceCalibration:shared.features?.pieceCalibration===true,moldInspection:shared.features?.moldInspection===true,moldInspectionReset:shared.features?.moldInspectionReset===true,webFeedback:shared.features?.webFeedback===true,accessEvents:Array.isArray(shared.features?.accessEvents)?shared.features.accessEvents.filter(value=>typeof value==='string'):[]});
+      api.features=Object.freeze({siteBackup:shared.features?.siteBackup===true,pieceCalibration:shared.features?.pieceCalibration===true,moldInspection:shared.features?.moldInspection===true,moldInspectionReset:shared.features?.moldInspectionReset===true,webFeedback:shared.features?.webFeedback===true,accessEvents:Array.isArray(shared.features?.accessEvents)?shared.features.accessEvents.filter(value=>typeof value==='string'):[]});
       api.writableKeys=Array.isArray(shared.writableKeys)?shared.writableKeys:[];
       if(!restoredCatalogRead||!api.isCurrentDelivery(restoredCatalogRead.owner)||shared.revision>=restoredCatalogRead.revision){
         api.catalog=shared.catalog;api.catalogRevision=shared.revision;restoredCatalogRead=null;

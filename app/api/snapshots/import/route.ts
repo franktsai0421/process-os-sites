@@ -23,6 +23,7 @@ type V19Values={PROCESS_V19_RECOVERY_ENABLED?:string;PROCESS_V19_RECOVERY_JSON?:
 const reply=(value:unknown,status=200)=>Response.json(value,{status,headers:responseHeaders});
 async function dispatch(request:Request){
  const values=env as ImportValues&ObservationValues&V19Values;
+ if((env as {PROCESS_BACKUP_FRESH_PROJECT_ID?:string}).PROCESS_BACKUP_FRESH_PROJECT_ID)return reply({error:'IMPORT_DISABLED'},404);
  if(values.PROCESS_IMPORT_ENABLED!=='1')return reply({error:'IMPORT_DISABLED'},404);
  try{
   const url=new URL(request.url),origin=values.PROCESS_IMPORT_ORIGIN;

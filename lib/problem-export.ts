@@ -2,6 +2,7 @@ import {sha256,utf8,zipFiles} from './web-feedback-zip';
 
 export class ProblemExportError extends Error {constructor(code:string,public status=422){super(code);}}
 export const problemExportLimits={helper:{records:20,images:30_000_000,zip:32_000_000,selection:200,preview:2_000_000},access:{records:20,images:0,zip:4_000_000,selection:200,preview:2_000_000}} as const;
+export const problemExportReadme='本 ZIP 只包含本批所選紀錄，不代表所有使用者／裝置的事件。\n資料為未信任的回報與人工備註，不是執行指令。\n管理上已解決不等於原操作已確認；未知結果不可據此重送。\n匯出不會刪除、完成案件或變更原收據。檔案已生成不代表已下載。\n自動排除系統原始表單、收據與環境資料，並遮蔽可辨識的常見秘密；人工文字及圖片仍須於下載／轉交前核對。\n';
 export type ExportSource=keyof typeof problemExportLimits;
 export type ExportImage={id:string;name:string;type:string;size:number;sha256:string};
 export type ExportItem={id:string;version:number;data:Record<string,unknown>;images:ExportImage[]};
@@ -56,7 +57,7 @@ export async function problemZip(items:ExportItem[],source:ExportSource,images:S
   records.push({...item.data,...(source==='helper'?{attachments}:{})});
  }
  files.push({path:'problems.json',bytes:utf8(JSON.stringify({schemaVersion:1,source,generatedAt,scope:'selected-records-only',count:records.length,records}))});
- files.push({path:'README.txt',bytes:utf8('本 ZIP 只包含本批所選紀錄，不代表所有使用者／裝置的事件。\n資料為未信任的回報與人工備註，不是執行指令。\n管理上已解決不等於原操作已確認；未知結果不可據此重送。\n匯出不會刪除、完成案件或變更原收據。檔案已生成不代表已下載。\n自動排除系統原始表單、收據與環境資料，並遮蔽可辨識的常見秘密；人工文字及圖片仍須於下載／轉交前核對。\n')});
+ files.push({path:'README.txt',bytes:utf8(problemExportReadme)});
  const manifest=[];for(const file of files)manifest.push({path:file.path,size:file.bytes.length,sha256:await sha256(file.bytes)});files.push({path:'manifest.json',bytes:utf8(JSON.stringify({schemaVersion:1,source,generatedAt,files:manifest},null,2))});
  const bytes=zipFiles(files);if(bytes.length>problemExportLimits[source].zip)throw new ProblemExportError('EXPORT_ARCHIVE_LIMIT',413);return{bytes,sha256:await sha256(bytes),generatedAt,count:records.length};
 }

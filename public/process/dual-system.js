@@ -222,6 +222,7 @@
     parent.prepend(sections);
     if(window.ProcessSync?.deliveryProjection)sections.querySelectorAll('.tab').forEach(button=>{
       const tab=button.dataset.qualityTab||button.dataset.masterScope||button.dataset.tab,permissionModule=window.ProcessDeliveryPurpose?.deliveryTabs[tab];
+      if(tab==='site-backup'&&window.ProcessSync.features?.siteBackup===true)return;
       if(permissionModule&&window.hasPermission?.(permissionModule+'.view')!==true){button.disabled=true;button.setAttribute('aria-disabled','true');}
     });
     sections.querySelectorAll('[data-quality-tab]').forEach(button => {
