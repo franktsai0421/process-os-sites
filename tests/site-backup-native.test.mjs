@@ -110,7 +110,7 @@ async function restoreFromBrowser(dst,cookie,data){
     return await response.json();
   }finally{await browser.close();}
 }
-test('owner desktop file round trip through independent workerd D1/R2, current staff login and real permitted/forbidden requests',async t=>{
+await test('owner desktop file round trip through independent workerd D1/R2, current staff login and real permitted/forbidden requests',async t=>{
   const src=await isolated(t,'source'),sample=await seed(src),owner=await src.cookie('frank',sample.password),manager=await src.cookie('manager',sample.password);
   const direct='/api/process-bootstrap?system=process&view=data&dataTab=site-backup';
   const boot=await (await ok(await src.send(direct,{cookie:owner}))).json();
