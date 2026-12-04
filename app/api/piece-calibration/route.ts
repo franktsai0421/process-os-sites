@@ -1,9 +1,10 @@
+import {inspectionReadback} from '@/lib/routine-inspection-readback';
 import {env} from 'cloudflare:workers';
 import {readState,readSharedStateRow,stateRevisionIsCurrent,calibrationPermissionPhase,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
 import {preparePieceCalibrationRecords,isImmutableRecordBody,readImmutableRecord} from '@/lib/state-records';
-import {archivedPieces,catalog,readLedger,effective,transition,listFacts} from '@/lib/piece-calibration.mjs';
-import {listMaster,listDocuments,listLedger,reviewCatalog,reviewFacts,workStages} from '@/lib/piece-calibration-list.mjs';
-import {addEquipmentReferences,pinEquipmentReferences} from '@/lib/piece-calibration-reference.mjs';
+import {readLedger,effective,transition,listFacts} from '@/lib/piece-calibration.mjs';
+import {listMaster,listDocuments,listLedger,calibrationView,solePendingPlan,workStages} from '@/lib/piece-calibration-list.mjs';
+import {pinEquipmentReferences} from '@/lib/piece-calibration-reference.mjs';
 import {calibrationMetadata} from '@/lib/piece-calibration-metadata.mjs';
 import {prepareResetCheckpoint} from '@/lib/piece-calibration-checkpoint.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
@@ -17,6 +18,12 @@ function resetRevisionConflict(stage:'confirm-start'|'before-archive'|'commit'){
  console.warn('calibration-reset-revision',stage);
  return reply({error:'REVISION'},409);
 }
+// An opaque validator for just this actor's piece catalog at one immutable snapshot.
+async function reviewCatalogTag(row:{revision:number;values:string},actor:string,day:string,document:string){
+ const input=JSON.stringify(['calibration-plan-catalog-v1',row.revision,row.values,actor,day,document]);
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
+ return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
 async function handle(request:Request,write:boolean){
  const flags=env as unknown as Record<string,string>;
  if(flags.PIECE_CALIBRATION_ENABLED!=='1')return reply({error:'DISABLED'},404);
@@ -25,17 +32,21 @@ async function handle(request:Request,write:boolean){
  try{
   const query=new URL(request.url).searchParams;
   const edit=write&&query.get('view')==='edit';
+  const decision=write&&query.get('view')==='decision';
+  const readback=query.get('readback');
+  const bundle=edit&&['plan','initial','failure'].includes(readback||'')||decision&&readback==='review';
   const countOnly=!write&&query.get('pending-count')==='1';
   const list=!write&&!countOnly&&['list','review'].includes(query.get('view')||'');
   const review=list&&query.get('view')==='review';
+  const prepareCatalog=review&&query.size===2&&query.get('planCatalog')==='1';
   const stage=list&&!review&&['items','plan','initial','failure'].includes(query.get('stage')||'')?query.get('stage'):null;
   const work=!!stage&&stage!=='items';
   const row=await readSharedStateRow();
   if(!row)throw Error('CALIBRATION_UNAVAILABLE');
-  const scoped=countOnly||list?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row,edit?raw=>listMaster(raw,'edit'):undefined);
+  const scoped=countOnly||list?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row,edit||decision?raw=>listMaster(raw,bundle?'form':'edit'):undefined);
   const state=scoped?.state??await readState(countOnly||list?{
    keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',ledgerKey,...(list&&!review?[masterKey]:[])],aggregateReadAhead:true,
-   projectValue:(key,raw)=>key===masterKey?listMaster(raw,work&&!query.has('document')?'labels':'list'):list&&key===ledgerKey?listLedger(raw,query.get('document'),query.get('piece'),review||work,review?'pending':stage&&stage!=='initial'?'none':'all'):raw
+   projectValue:(key,raw)=>key===masterKey?listMaster(raw,work&&!query.has('document')?'labels':'list'):list&&key===ledgerKey?listLedger(raw,query.get('document'),query.get('piece'),review||work,review?'pending':stage&&stage!=='initial'?'none':'all',prepareCatalog):raw
   }:{},row),v=state.values;
   const phase=await calibrationPermissionPhase(request,state),actor=phase.actor;
   if(!actor||!phase.allowed('routine.view')||!phase.allowed('equipment.view'))return reply({error:'FORBIDDEN'},403);
@@ -55,39 +66,33 @@ async function handle(request:Request,write:boolean){
   if(!write){
    const actions=Object.keys(rights).filter(allowed);
    const document=query.get('document'),piece=query.get('piece');
+   const prepared=prepareCatalog&&'recordStorage' in state&&state.recordStorage?solePendingPlan(ledger.docs):null;
+   const catalogDocument=prepared||document;
+   const priorTag=review&&document&&query.size===2?request.headers.get('X-Calibration-Catalog'):null;
+   const tag='recordStorage' in state&&state.recordStorage&&catalogDocument&&(prepared||priorTag)?await reviewCatalogTag(row,actor.id,today,catalogDocument):null;
    const stages=stage?workStages(ledger.docs):null;
    const docs=list?listDocuments(ledger.docs,{document,piece,review,stage,stageByDoc:stages?.stageByDoc,verify:new Set(query.getAll('verify'))}):ledger.docs;
+   if(priorTag&&priorTag===tag&&solePendingPlan(ledger.docs)===document){
+     if(!await phase.current())return reply({error:'FORBIDDEN'},403);
+     return reply({revision,actions,docs,today,photoUploadAllowed:actions.includes('save'),keepCatalog:tag});
+   }
    let rawMaster=v[masterKey];
    if(review&&docs.some((d:{ids:string[]})=>d.ids.length)&&rawMaster===undefined){
-     const selected=await readState({keys:[masterKey],projectValue:(_key,raw)=>listMaster(raw,document?'list':'labels')},row);
+     const selected=await readState({keys:[masterKey],projectValue:(_key,raw)=>listMaster(raw,catalogDocument?'list':'labels')},row);
      rawMaster=selected.values[masterKey];
    }
    const master=effective(rawMaster,calibrationCode);
-   const facts=review||work?reviewFacts(ledger,docs,document,today):list?listFacts(ledger,today):undefined;
-   const items=catalog(ledger,master,today,facts),archive=archivedPieces(ledger,master,items);
-   if(list){
-     const selected=piece&&items.find((r:{id:string})=>r.id===piece);
-     if(selected&&!docs.some((d:{ids:string[];status:string})=>d.status==='approved'&&d.ids.includes(piece!))){
-       selected.history=ledger.retired.find((r:{id:string})=>r.id===piece)?.history;
-     }
-     for(const item of archive)if(item.id!==piece)delete item.history;
-     if(piece)for(const item of [...items,...archive])if(item.id===piece&&item.history){
-       item.history=item.history.filter((event:{result?:{id:string}})=>!event.result||event.result.id===piece);
-     }
-   }
-   const catalogView=review||work?reviewCatalog(items,archive,docs,document):{items,archive};
-   if(!review&&!work)addEquipmentReferences(catalogView,master);
-   else if(document)addEquipmentReferences(catalogView,master,new Set<string>(docs.find((d:{id:string})=>d.id===document)?.ids||[]));
-   if(!await phase.current())return reply({error:'FORBIDDEN'},403);
-   return reply({revision,actions,...catalogView,...(stages&&{stage,counts:{...stages.counts,items:items.length}}),docs,today,photoUploadAllowed:actions.includes('save')});
+   const view=calibrationView({ledger,master,today,list,review,stage,document:catalogDocument,piece,docs,stages,revision,actions});
+   return await phase.current()?reply(prepared?{...view,planCatalog:{document:prepared,tag}}:view):reply({error:'FORBIDDEN'},403);
   }
   const master=effective(v[masterKey],calibrationCode);
   if(v.maintenanceMode==='1')return reply({error:'MAINTENANCE'},503);
   const cmd=await request.json() as {action:string;id?:string|null;planId?:string;doc?:string;revision?:number;confirm?:string;token?:string};
   if(!cmd||typeof cmd.action!=='string')return reply({error:'ACTION'},400);
   if(!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
-  // The document-only projection must never supply Reset or an approval checkpoint.
+  // Scope the active-version writer to document actions. Reset needs the full historical master.
   if(edit&&!['save','submit','withdraw'].includes(cmd.action))return reply({error:'ACTION'},400);
+  if(decision&&!['approve','return'].includes(cmd.action))return reply({error:'ACTION'},400);
   const all=cmd.id===null&&cmd.planId===undefined;
   if(cmd.action==='reset'&&!all&&(typeof cmd.planId!=='string'||!cmd.planId||cmd.id!==undefined))return reply({error:'SCOPE'},400);
   if(cmd.action==='reset'&&cmd.confirm===(all?'RESET all':'RESET round')&&typeof cmd.token==='string'){
@@ -158,7 +163,24 @@ async function handle(request:Request,write:boolean){
   const result=scoped?await env.DB.prepare(sql+' AND "values"=?').bind(revision+1,encoded,now,revision,row.values).run():
    await env.DB.prepare(sql).bind(revision+1,encoded,now,revision).run();
   if(result.meta.changes!==1)return cmd.action==='reset'?resetRevisionConflict('commit'):reply({error:'REVISION'},409);
-  return reply({revision:revision+1,...(doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})});
+  // Read the committed envelope before reusing any request-local dependency.
+  // A racing writer, unavailable read or older storage format uses the usual fresh GET.
+  if(bundle&&scoped&&cmd.doc){
+   const result=await inspectionReadback(revision+1,encoded,async committed=>{
+    const review=decision,stage=review?null:readback;
+    // A completed approval only needs its verified header and remaining queue.
+    const document=cmd.action==='approve'?null:cmd.doc;
+    const verified=await readState({keys:[ledgerKey,...(masterChanged?[masterKey]:[])],aggregateReadAhead:true,
+     projectValue:(key,raw)=>key===masterKey?listMaster(raw,'list'):listLedger(raw,document,null,true,review?'pending':stage==='initial'?'all':'none')},committed);
+    const ledger=readLedger(verified.values[ledgerKey]),stages=stage?workStages(ledger.docs):null;
+    const docs=listDocuments(ledger.docs,{document,piece:null,review,stage,stageByDoc:stages?.stageByDoc,verify:new Set([cmd.doc])});
+    const view=calibrationView({ledger,master:masterChanged?effective(verified.values[masterKey],calibrationCode):master,
+     today,list:true,review,stage,document,piece:null,docs,stages,revision:committed.revision,actions:Object.keys(rights).filter(allowed)});
+    return await phase.current()?view:null;
+   });
+   if(result)return Response.json({revision:revision+1,doc:cmd.doc,readback:result.view},{headers:{...responseHeaders,'Server-Timing':'readback;dur='+result.duration.toFixed(1)}});
+  }
+  return reply({revision:revision+1,...(decision?{doc:cmd.doc}:doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})});
  }catch(e){
   if(e instanceof Error&&e.message==='CALIBRATION_RESET_STALE')return resetRevisionConflict('before-archive');
   if(e instanceof ResetConflict)return reply({error:e.message,blockers:e.blockers},409);

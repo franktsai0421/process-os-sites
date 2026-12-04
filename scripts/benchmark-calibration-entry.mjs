@@ -1,4 +1,5 @@
 // Compare identical synthetic snapshots in two local builds. No remote bindings or account data.
+import {measureInspectionClick} from './benchmark/inspection-browser-click.mjs';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {setTimeout as wait} from 'node:timers/promises';
@@ -63,13 +64,13 @@ function profiledRoutes(f,bucket){
    run:async(...args)=>{counts.d1++;await wait(8);return s.run(...args);}
  };}
  const route=load({...f.settings.syntheticBindings,PROCESS_SESSION_REVOCATION_ENABLED:'1',DB:{prepare:sql=>stmt(f.db.prepare(sql))},STATE_ARCHIVE:store})('app/api/piece-calibration/route.ts');
- return async(actor,query,cmd)=>{
+ return async(actor,query,cmd,headers={})=>{
    counts={d1:0,get:0,head:0,put:0};
    const start=performance.now();let rss=process.memoryUsage.rss();
    const timer=setInterval(()=>{rss=Math.max(rss,process.memoryUsage.rss());},5);
    try{
      const method=cmd?'POST':'GET';
-     const r=await route[method](new Request(f.url.origin+endpoint+query,{method,headers:{cookie:'process_demo='+f.cookie(actor),origin:f.url.origin,'content-type':'application/json'},body:cmd?JSON.stringify(cmd):undefined}));
+     const r=await route[method](new Request(f.url.origin+endpoint+query,{method,headers:{cookie:'process_demo='+f.cookie(actor),origin:f.url.origin,'content-type':'application/json',...headers},body:cmd?JSON.stringify(cmd):undefined}));
      const bytes=await r.text();assert.equal(r.status,200,bytes.slice(0,200));
      return {data:JSON.parse(bytes),measurement:{...counts,ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(bytes),rssMiB:Math.round(Math.max(rss,process.memoryUsage.rss())/1048576)}};
    }finally{clearInterval(timer);}
@@ -129,28 +130,36 @@ try{
      });
     }
    });
-   await page.locator('[data-id="source"]').check();await page.locator('[data-create]').click();
+   await page.locator('[data-id="source"]').check();
+   if(size>3)await page.locator('[data-id="piece-1"]').check();
+   await page.locator('[data-create]').click();
    await page.locator('[name=start]').fill('2026-02-01');await page.locator('[name=end]').fill('2026-02-02');
-   await time('save',async()=>{await page.locator('[data-act=save]').click();await page.waitForFunction(()=>document.querySelector('[data-act=submit]')?.disabled===false);});
+   row.browser.save=await measureInspectionClick(page,page.locator('[data-act=save]'),'[data-act=submit]:not([disabled])',endpoint);
    const doc=await page.locator('[data-doc]').getAttribute('data-doc');
-   await time('submit',async()=>{await page.locator('[data-act=submit]').click();await page.locator('[data-act=withdraw]').waitFor();});
+   row.browser.submit=await measureInspectionClick(page,page.locator('[data-act=submit]'),'[data-act=withdraw]',endpoint);
    await ctx.clearCookies();await ctx.addCookies([{name:'process_demo',value:f.cookie('reviewer'),url:f.url.origin}]);
    row.browser.review=await entry(f.url.origin+'/process/?system=quality&view=approval&approvalTab=routine&rfModule=calibration','[data-open="'+doc+'"]');
-   await time('reviewDetail',async()=>{await page.locator('[data-open="'+doc+'"]').click();await page.locator('[data-act=approve]').waitFor();});
-   const queue=await route('reviewer','?view=review');row.worker.review=queue.measurement;
+   row.browser.reviewDetail=await measureInspectionClick(page,page.locator('[data-open="'+doc+'"]'),'[data-act=approve]:not([disabled])',endpoint);
+   const queue=await route('reviewer','?view=review&planCatalog=1');row.worker.review=queue.measurement;
    assert(queue.data.docs.some(d=>d.id===doc&&d.status==='pending'));
-   const detail=await route('reviewer','?view=review&document='+doc);row.worker.detail=detail.measurement;
+   const detail=await route('reviewer','?view=review&document='+doc,null,queue.data.planCatalog?{'X-Calibration-Catalog':queue.data.planCatalog.tag}:{});row.worker.detail=detail.measurement;
    assert.equal(detail.data.docs.find(d=>d.id===doc).start,'2026-02-01');
    let revision=queue.data.revision;
    for(const action of ['withdraw','save','submit']){
      const dates=action==='save'?{start:'2026-02-02',end:'2026-02-03'}:{};
-     const result=await route('operator','?view=edit',{action,doc,revision,...dates});revision=result.data.revision;
-     const read=await route('operator','?view=list&stage=plan&document='+doc);
+     const result=await route('operator','?view=edit&readback=plan',{action,doc,revision,...dates});revision=result.data.revision;
+     const read=result.data.readback?{data:result.data.readback,measurement:null}:await route('operator','?view=list&stage=plan&document='+doc);
      const persisted=read.data.docs.find(d=>d.id===doc);assert.equal(read.data.revision,revision);
      assert.equal(persisted.status,action==='submit'?'pending':'draft');
      if(action==='save')assert.equal(persisted.end,dates.end);
      row.worker[action]={post:result.measurement,read:read.measurement};
    }
+   // Worker probes advanced the revision. Reload before confirming the current document.
+   await page.goto(f.url.origin+'/process/?system=quality&view=approval&approvalTab=routine&rfModule=calibration');
+   await page.locator('[data-open="'+doc+'"]').click();await page.locator('[data-act=approve]').click();
+   row.browser.confirm=await measureInspectionClick(page,page.locator('[data-confirm-approve]'),'[data-review-feedback][data-tone="success"]',endpoint);
+   assert.equal(await page.locator('[data-open="'+doc+'"]').count(),0);
+   assert.equal((await f.state()).docs.find(d=>d.id===doc).status,'approved');
    console.log('CAL_ENTRY '+JSON.stringify(row));
   }finally{await ctx.close();await f.close();}
  }
