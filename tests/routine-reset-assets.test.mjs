@@ -23,6 +23,18 @@ const stageReviewPredecessors = {
   'master-page-transfer.js':'20261110-account-pages1', 'ipqc-ab.js':'20261201-ab-save-frequency',
   'ipqc-c.js':'20261126-full-item-code1',
 };
+const beforeBackup = [
+  ['bootstrap.js','20261120-routine-result-route1'],
+  ['dual-system.js','20261110-feedback-shell1'],
+  ['shared-state.js','20261203-lines-stage-review1'],
+  ['master-data.js','20261204-sidebar-entry'],
+  ['delivery-navigation.js','20261201-test-mold'],
+  ['delivery-purpose.mjs','20261120-routine-result-route1']
+].reduce((html,[file,previous])=>{
+  const current=file+'?v=20261204-site-backup';
+  assert.equal(html.split(current).length,2,file);
+  return html.replace(current,file+'?v='+previous);
+},shell);
 const beforeSidebar = [
   ['master-data.js','20261203-lines-stage-review1'],
   ['routine-fqc.js','20261202-fqc-entry'],
@@ -31,7 +43,7 @@ const beforeSidebar = [
   const current=name+'?v=20261204-sidebar-entry';
   assert.equal(html.split(current).length,2,name);
   return html.replace(current,name+'?v='+prior);
-},shell);
+},beforeBackup);
 const beforeLinesLayout = [
   ['master-admin-ui.css','20261030-pr51-integrated1'],
   ['canvas-approved-history.js','20261110-account-pages1'],
