@@ -84,7 +84,7 @@ void test('changed integrated client, modules and stylesheets cache tags are exp
   'bom-workspace.js':'20261105-bom-atomic1',
   'master-admin-ui.js':'20261203-lines-stage-review1',
   'master-shared-client.js':'20261203-lines-stage-review1',
-  'master-data.js':'20261204-site-backup',
+  'master-data.js':'20261204-stream-v2',
  };
  for(const [asset,version]of Object.entries(versions))assert.deepEqual(references.filter(value=>value.split('?')[0]===asset),[asset+'?v='+version]);
 });

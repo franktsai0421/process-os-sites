@@ -31,7 +31,7 @@ const beforeBackup = [
   ['delivery-navigation.js','20261201-test-mold'],
   ['delivery-purpose.mjs','20261120-routine-result-route1']
 ].reduce((html,[file,previous])=>{
-  const current=file+'?v=20261204-site-backup';
+  const current=file+(file==='master-data.js'?'?v=20261204-stream-v2':'?v=20261204-site-backup');
   assert.equal(html.split(current).length,2,file);
   return html.replace(current,file+'?v='+previous);
 },shell);

@@ -1,4 +1,4 @@
-const api='/api/site-backup?action=',tail='\nPROCESS-OS-BACKUP-COMPLETE/1\n';
+const api='/api/site-backup?action=',tail='\nPROCESS-OS-BACKUP-COMPLETE/2\n';
 const t=(zh,vi)=>document.documentElement.lang.startsWith('vi')?vi:zh;
 let instance;
 function element(tag,text,cls){
@@ -34,7 +34,7 @@ export async function mountBackup(host){
   const details=element('dl',undefined,'sb-info');
   function fact(label,value){const box=element('div');box.append(element('dt',label),element('dd',value));details.append(box);return box.lastChild;}
   fact(t('目前站點','Trang hiện tại'),new URL(state.site).hostname);
-  fact(t('程式版本 / 備份格式','Phiên bản / định dạng'),(state.program?.slice(0,12)||t('無法確認','Chưa xác minh'))+' / V1');
+  fact(t('程式版本 / 備份格式','Phiên bản / định dạng'),(state.program?.slice(0,12)||t('無法確認','Chưa xác minh'))+' / '+(state.format==='PROCESS_OS_SITE_BACKUP_V2'?'V2':'V1'));
   const statusKey='process-backup-received-v1:'+state.project;
   let last='';try{last=localStorage.getItem(statusKey)||'';}catch{}
   const receipt=fact(t('本瀏覽器最近完整接收','Lần nhận đủ gần nhất trên trình duyệt'),last||t('尚無紀錄','Chưa có bản ghi'));

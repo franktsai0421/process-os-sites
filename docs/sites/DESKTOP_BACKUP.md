@@ -22,6 +22,10 @@ Frank 以平台帳號登入後，在資料後台上方、網頁問題回報正�
 
 Sites 部署遷移帳本 `__appgarden_migrations` 記錄流水號 `id`、已套用的 SQL 檔名 `name` 和套用時間 `applied_at`。只有精確表名及已核對的完整建表定義才會通過，診斷顯示 `sitesMigrationLedger: true`。同名異形表回傳 `BACKUP_SCHEMA_PLATFORM_LEDGER`，其他未知表繼續拒絕。匯出與還原均不讀寫帳本資料列，目標站保留自己的遷移紀錄。[官方 Wrangler 帳本實作](https://github.com/cloudflare/workers-sdk/blob/wrangler@4.92.0/packages/wrangler/src/d1/migrations/helpers.ts) · [獨立 Sites 原生目錄的建表定義 SHA-256](https://github.com/GenesisSocietyEngine/Genesis-AI-Juris/blob/5eba7f5c210e0e1ded4e2e49ad525db66297bf96/docs/testing/m0-platform-ledger-2026-09-25/SCHEMA_COMPARISON.json)。
 
+### 唯讀文件容量檢查
+
+主要管理員以同源 POST 呼叫 `/api/site-backup?action=document-check`，可取得去重後不可變文件數量、UTF-8 位元組總數、最大可攜文件與最大已走訪來源紀錄的大小。讀取範圍與匯出文件預檢相同。成功時重新核對授權與來源修訂。遇到單篇／巢狀工作集、chunk 展開量或內嵌清單容量拒絕時會回傳 413 及 `complete:false`，數字只代表已走訪部分。回應不含名稱、內文、附件或備份檔。媒體完整性仍須由完整匯出驗證。
+
 ## 新隔離站點
 
 來源與目標須為不同的實際 Site project 和 HTTPS origin，具獨立空白的 D1/R2。站點管理方必須先完成獨立佈建與擁有者設定。相容性限於相同的程式 commit 與支援的資料表結構。設定 `PROCESS_BACKUP_FRESH_PROJECT_ID` 為該新專案的編譯 project ID。程式內既有的共享 TEST project ID 永遠無法使用此模式。
@@ -38,8 +42,12 @@ Sites 部署遷移帳本 `__appgarden_migrations` 記錄流水號 `id`、已套�
 
 ## 容量、驗證與程式回退
 
-V1 上限為完整檔案 512 MiB、單一 R2 物件 32 MiB、清單 12 MiB、清單中的物件合計 10,000、每表 10,000 列及最多 110,000 筆 R2 inventory。日期、JSON escaping、內嵌 documents 與檔案 header 佔用清單容量。每個頁面操作逾時十分鐘。匯入完整檔案會在預覽及確認時各上傳一次。瀏覽器記憶體、平台 request body、Worker CPU、subrequests、D1 statement/transaction 限制可能更早拒絕。實際託管容量、速度與吞吐量仍待驗證。
+V148 的 `BACKUP_DOCUMENT_CAPACITY` 只有一個觸發條件：去重、剔除機密後的不可變文件本文累計超過 12 MiB。V2 匯出會先建立文件摘要、次序、長度及媒體清單，再逐筆送出媒體及可攜文件。被引用文件跟在其引用者之後。預覽與暫存逐筆核對 SHA-256、長度、模組關聯與附件引用，最後檢查結束標記。仍可讀取 V1 檔，正式啟用沿用既有的程式 commit、來源／目標、綁定摘要及結構相容性檢查。
 
-- 原生整合測試 `node --test tests/site-backup-native.test.mjs` 使用兩組暫時的 workerd、D1 與 R2。設 `BACKUP_BROWSER_RESTORE=1`、裝好 Playwright Chromium（或提供 `CHROMIUM_PATH`）可由瀏覽器完成隔離目標的預覽、輸入與確認。涵蓋中斷、同檔重試及權限驗證。
+- 完整檔案上限 512 MiB，單一媒體 32 MiB。不可變歷史本文可合計超過 12 MiB，單筆 JSON、同時展開的引用鏈，以及每份 chunked state 的來源／邏輯資料各有 12 MiB 工作上限。拒絕時不略過歷史。
+- D1 五表原始欄位合計及完整清單各限 12 MiB。表列、存取權限所需的當前文件、儲存區獨立 JSON、文件位置與媒體描述均占清單空間，JSON escaping 也計入。每表最多 10,000 列，清單最多 10,000 個物件、來源 R2 inventory 最多 110,000 筆。
+- 頁面操作逾時十分鐘。瀏覽器接收完整 Blob 並驗證尾標後才交付下載。預覽與確認各上傳一次完整檔案。託管平台的 request body、CPU、subrequests、D1 transaction 與用戶端資源可能更早達限。隔離測試的檔案大小不代表實站服務保證。
+
+- 原生整合測試 `node --test tests/site-backup-native.test.mjs` 使用兩組暫時的 workerd、D1 與 R2。設 `BACKUP_BROWSER_RESTORE=1`、裝好 Playwright Chromium（或提供 `CHROMIUM_PATH`）可由瀏覽器完成隔離目標的預覽、輸入與確認。涵蓋中斷、同檔重試及權限驗證。設 `BACKUP_STREAM_STRESS=1` 可重跑超過 128 MiB 的單檔串流匯出、預覽、空站還原與歷史摘要逐筆比對。
 - 編譯後以相同 `PROCESS_PROGRAM_COMMIT` 執行 `node tests/site-backup-browser.mjs`，測試資料後台實際導覽、下載、兩語版面與目前站點預檢。
 - 共享 TEST 只部署已審核程式。保留既有綁定、資料及登入設定；勿啟用隔離目標設定。用允許的唯讀檢查確認 owner／非 owner 及匯出。回退是重新發佈前一個已知良好程式版本及既有設定。此功能不含 schema migration，也不以資料還原作為程式回退。
