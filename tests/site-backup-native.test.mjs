@@ -107,7 +107,7 @@ async function restoreFromBrowser(dst,cookie,data){
     const result=page.waitForResponse(response=>response.url().endsWith('action=restore'));
     await confirm.click();const response=await result;assert.equal(response.status(),200);
     await page.getByText('隔離站點已完成還原。',{exact:true}).waitFor();
-    return response.json();
+    return await response.json();
   }finally{await browser.close();}
 }
 test('owner desktop file round trip through independent workerd D1/R2, current staff login and real permitted/forbidden requests',async t=>{
