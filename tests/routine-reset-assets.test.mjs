@@ -23,6 +23,15 @@ const stageReviewPredecessors = {
   'master-page-transfer.js':'20261110-account-pages1', 'ipqc-ab.js':'20261201-ab-save-frequency',
   'ipqc-c.js':'20261126-full-item-code1',
 };
+const beforeSidebar = [
+  ['master-data.js','20261203-lines-stage-review1'],
+  ['routine-fqc.js','20261202-fqc-entry'],
+  ['routine-iqc.js','20261201-test-mold'],
+].reduce((html,[name,prior])=>{
+  const current=name+'?v=20261204-sidebar-entry';
+  assert.equal(html.split(current).length,2,name);
+  return html.replace(current,name+'?v='+prior);
+},shell);
 const beforeLinesLayout = [
   ['master-admin-ui.css','20261030-pr51-integrated1'],
   ['canvas-approved-history.js','20261110-account-pages1'],
@@ -33,7 +42,7 @@ const beforeLinesLayout = [
   const current=asset+'?v='+versionTag;
   assert.equal(html.split(current).length,2,asset);
   return html.replace(current,asset+'?v='+version);
-},shell);
+},beforeSidebar);
 const beforeStageReview = Object.entries(stageReviewPredecessors).reduce((value,[name,version]) =>
   value.replace(name+'?v=20261203-lines-stage-review1',name+'?v='+version),beforeLinesLayout);
 const priorShell=beforeStageReview.replace('master-page-editor.js?v=20261203-lines-first-use1','master-page-editor.js?v=20261114-lines-flow-review1')
@@ -51,7 +60,7 @@ const dependencies = ['routine-reset.js', 'routine-fqc-page.js', 'routine-iqc.js
 void test('the routine reset control loads once before all three renderers on a cold boot', () => {
   const urls = Array.from(shell.matchAll(/<script data-process-src="([^"]+)"><\/script>/g), match => match[1]);
   const selected = urls.filter(url => dependencies.includes(url.split('?')[0]));
-  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reset-status', 'routine-fqc-page.js?v=20261130-item-period', 'routine-iqc.js?v=20261201-test-mold', 'routine-fqc.js?v=20261202-fqc-entry']);
+  assert.deepEqual(selected, ['routine-reset.js?v=20261130-reset-status', 'routine-fqc-page.js?v=20261130-item-period', 'routine-iqc.js?v=20261204-sidebar-entry', 'routine-fqc.js?v=20261204-sidebar-entry']);
   assert.deepEqual(Array.from(shell.matchAll(/href="(routine-fqc\.css\?v=[^"]+)"/g), m => m[1]),
     ['routine-fqc.css?v=20261124-vi-layout1']);
 });
@@ -114,7 +123,7 @@ void test('the mold shell touches only its two new and five reviewed existing as
     for(const asset of ['mold-inspection.js','mold-inspection.css',...moldExistingAssetBaselines.map(([name])=>name)]){
       assert.equal(beforeStageReview.split(asset+'?v=20261201-test-mold').length,2,asset);
     }
-    assert.ok(shell.includes(script('mold-inspection.js?v=20261201-test-mold')+'\n'+script('routine-iqc.js?v=20261201-test-mold')));
+    assert.ok(shell.includes(script('mold-inspection.js?v=20261201-test-mold')+'\n'+script('routine-iqc.js?v=20261204-sidebar-entry')));
     return;
   }
   let expected = show(base).toString('utf8');

@@ -133,6 +133,24 @@ void test('normal Update and separate read-only Refresh are bilingual; cache mat
   const css = [...shell.matchAll(/routine-fqc\.css\?v=([^"]+)/g)];
   assert.equal(js.length, 1);
   assert.equal(css.length, 1);
-  assert.equal(js[0][1], '20261202-fqc-entry');
+  assert.equal(js[0][1], '20261204-sidebar-entry');
   assert.equal(css[0][1], '20261124-vi-layout1');
+});
+
+void test('routine entry restores independent exact current and historical snapshots before adoption', async () => {
+  const f = ui();
+  const current = {id:'stable-id', versionId:'same-version', standardSnapshot:{name:'Current'}};
+  const older = {...current,standardSnapshot:{name:'Previously signed'}};
+  f.remote.sources = [current];
+  f.remote.jobSourceEncoding = 'index-v1';
+  f.remote.jobSourceSnapshots = [older];
+  f.remote.control.jobs = [0,0,1].map(source => ({itemId:current.id,source}));
+  const result = await f.api.read('?entry=1');
+  assert.deepEqual(result.control.jobs.map(job=>job.source),[current,current,older]);
+  result.control.jobs[0].source.standardSnapshot.name = 'Local edit';
+  assert.equal(result.sources[0].standardSnapshot.name,'Current');
+  assert.equal(result.control.jobs[1].source.standardSnapshot.name,'Current');
+  assert.equal(Object.hasOwn(result,'jobSourceSnapshots'),false);
+  f.remote.control.jobs[0].source = 2;
+  await assert.rejects(f.api.read('?entry=1'),/FQC_INVALID_RESPONSE/);
 });

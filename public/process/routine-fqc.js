@@ -389,7 +389,9 @@
     let r, v;
     assertCurrent();
     try {
-      ({ response: r, value: v } = await routineJSON(endpoint + query, { cache: 'no-store', ...options }));
+      const headers = query === '?entry=1'
+        ? { ...options.headers, 'X-Process-Routine-Sources': 'index-v1' } : options.headers;
+      ({ response: r, value: v } = await routineJSON(endpoint + query, { cache: 'no-store', ...options, headers }));
     } catch (error) {
       assertCurrent();
       if (error.response) {
@@ -400,6 +402,20 @@
     }
     assertCurrent();
     if (!r.ok){readPause.denied(kind,r.status,pauseOwner,()=>read(query));throw Object.assign(Error(v.error || 'FQC_READ_FAILED'),{status:r.status});}
+    if (query === '?entry=1' && v.control && owner.actor && v.identity?.id !== owner.actor)
+      throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');
+    if (query === '?entry=1' && v.jobSourceEncoding === 'index-v1') {
+      const snapshots = v.sources.concat(v.jobSourceSnapshots);
+      for (const job of v.control.jobs) {
+        if (typeof job.source !== 'number') continue;
+        const source = snapshots[job.source];
+        if (!Number.isSafeInteger(job.source) || !source || source.id !== job.itemId)
+          throw Error('FQC_INVALID_RESPONSE');
+        job.source = structuredClone(source);
+      }
+      delete v.jobSourceEncoding;
+      delete v.jobSourceSnapshots;
+    }
     readPause.success(kind,pauseOwner);
     if(kind==='state'&&observeReceipt&&!(query==='?entry=1'&&(v.enabled===false||v.pageDraftLayout==='page-v1')))receiptObserveRead(v,owner);
     // Observing a document enables per-tab attribution, but never claims its

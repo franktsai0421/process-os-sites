@@ -322,3 +322,116 @@ test('unidentified, ambiguous and inconsistent legacy snapshots remain available
     ['doc-other'],
   );
 });
+
+test('mobile sidebar drops superseded and other-account routine reads, and Back reloads the quality shell', async (t) => {
+  const fixture = await createABCFixture({
+    includeOutsider: true,
+    decorate(values, load) {
+      seed(values, load);
+      const users = JSON.parse(values.platformUsers);
+      users.find((user) => user.id === 'writer').accessOverrides[
+        'routine.view'
+      ] = true;
+      values.platformUsers = JSON.stringify(users);
+    },
+  });
+  t.after(() => fixture.close());
+  const browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+  });
+  t.after(() => browser.close());
+  const origin = fixture.url.origin;
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const swap = (actor) =>
+    context.addCookies([
+      { name: 'process_demo', value: fixture.cookie(actor), url: origin },
+    ]);
+  await swap('frank');
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const writes = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') writes.push(request.method());
+  });
+  const ready = (view) =>
+    page.waitForFunction(
+      (view) =>
+        window.ProcessDeliveryNavigation?.current?.().view === view &&
+        document.documentElement.dataset.processNavigationStatus === 'ready',
+      view,
+    );
+  const side = async (selector) => {
+    if (
+      !(await page
+        .locator('.sidebar')
+        .evaluate((el) => el.classList.contains('open')))
+    )
+      await page.locator('#menu-toggle').tap();
+    await page.locator(selector).tap();
+  };
+  await page.goto(origin + '/process/?system=quality&view=quality-dashboard');
+  await ready('quality-dashboard');
+  const held = Promise.withResolvers(),
+    release = Promise.withResolvers(),
+    done = Promise.withResolvers();
+  const match = '**/api/process-bootstrap?*view=quality-inspections';
+  await page.route(match, async (route) => {
+    const response = await route.fetch();
+    held.resolve();
+    await release.promise;
+    try {
+      await route.fulfill({ response });
+    } finally {
+      done.resolve();
+    }
+  });
+  await side('[data-dual-view=quality-inspections]');
+  await held.promise;
+  await side('.system-switcher');
+  await ready('dashboard');
+  release.resolve();
+  await done.promise;
+  await page.unroute(match);
+  await page.locator('.line-list .line-row').first().waitFor();
+  assert.equal(await page.locator('#routine-fqc-root').count(), 0);
+  await page.goBack();
+  await ready('quality-dashboard');
+
+  // Simulate another tab changing the shared login cookie between the accepted
+  // bootstrap and the module GET. Both users can view routine, so a plain 403
+  // cannot conceal a missing response-owner check.
+  const entry = '**/api/routine-fqc?entry=1';
+  let otherActor;
+  await page.route(entry, async (route) => {
+    await swap('writer');
+    const response = await context.request.get(route.request().url(), {
+      headers: { 'X-Process-Routine-Sources': 'index-v1' },
+    });
+    otherActor = (await response.json()).identity?.id;
+    await route.fulfill({ response });
+  });
+  await side('[data-dual-view=quality-inspections]');
+  await page.waitForFunction(
+    () => document.documentElement.dataset.processNavigationStatus === 'error',
+  );
+  assert.equal(otherActor, 'writer');
+  assert.equal(await page.locator('#view-root .rf-tabs button').count(), 0);
+  await page.unroute(entry);
+  await swap('outsider');
+  assert.equal(
+    (await context.request.get(origin + '/api/routine-fqc?entry=1')).status(),
+    403,
+  );
+  await swap('frank');
+  await page.reload();
+  await ready('quality-inspections');
+  await page
+    .locator('#routine-fqc-root .rf-tabs button:enabled')
+    .first()
+    .waitFor();
+  assert.deepEqual(writes, []);
+});

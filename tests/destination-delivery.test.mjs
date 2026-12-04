@@ -6,9 +6,11 @@ const owner=()=>true,only=cell=>permission=>permission===cell;
 void test('owner destination changes select only screen dependencies, not all owner aggregates',async()=>{
  const q=await destinationPlan('?view=data&dataTab=quality-iqc',owner);
  assert.deepEqual(q.deliveryKeys,[]);assert.deepEqual(q.catalog.scopes,[]);assert(!q.keys.includes('masterDataControl'));
- const home=await destinationPlan('?view=dashboard',owner);assert(!home.keys.includes('iqcMasterControl'));assert(!home.keys.includes('bomOverrides'));assert.equal(home.catalog.includeBom,false);
+ const home=await destinationPlan('?view=dashboard',owner);assert(!home.keys.includes('iqcMasterControl'));assert(!home.keys.includes('bomOverrides'));assert.equal(home.catalog.includeBom,false);assert(!home.keys.includes('processMasterData'));assert(home.keys.includes('dispatchBoard'));
  const users=await destinationPlan('?view=data&dataTab=users',owner);assert.deepEqual(users.deliveryKeys,['backupSettings']);assert.deepEqual(users.catalog.scopes,[]);
  const identity=destinationValues({revision:1,values:{processCustomRoles:'[]',processRoleTemplateOverrides:'{}',unrelated:'{}'}},users);assert.deepEqual(Object.keys(identity.values),['processCustomRoles','processRoleTemplateOverrides']);
+ const routine=await destinationPlan('?view=quality-inspections',only('routine.view'));assert.deepEqual(routine.deliveryKeys,[]);
+ await assert.rejects(()=>destinationPlan('?view=quality-inspections',()=>false),/DESTINATION_FORBIDDEN/);
  const placeholder=await destinationPlan('?view=quality-dashboard',owner);assert.deepEqual(placeholder.deliveryKeys,[]);
 });
 void test('normal staff fallback, explicit denial, invalid intent and player display intent do not grant access',async()=>{

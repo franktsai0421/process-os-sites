@@ -35,8 +35,35 @@ async function main() {
     });
     const delay = Number(process.env.NAV_IO_MS || 5);
     const pause = () => new Promise((resolve) => setTimeout(resolve, delay));
-    f.hooks.get = pause;
-    f.hooks.sql = pause;
+    const sidebar = process.env.NAV_PROFILE === 'quality-sidebar';
+    let phases, phase;
+    f.hooks.sql = !sidebar
+      ? pause
+      : async (sql) => {
+          if (sql.includes('FROM shared_state')) {
+            phase = {
+              start: performance.now(),
+              r2: 0,
+              active: 0,
+              peak: 0,
+              session: 0,
+            };
+            phases.push(phase);
+          } else if (sql.includes('process_revoked_sessions')) phase.session++;
+          await pause();
+        };
+    f.hooks.get = !sidebar
+      ? pause
+      : async () => {
+          const reading = phase;
+          reading.r2++;
+          reading.peak = Math.max(reading.peak, ++reading.active);
+          try {
+            await pause();
+          } finally {
+            reading.active--;
+          }
+        };
     const routes = [
       ...Object.keys(deliveryViews).map((view) => [
         'process-bootstrap',
@@ -48,10 +75,17 @@ async function main() {
       ['routine-fqc', '?availability=1'],
       ['routine-fqc', ''],
     ];
-    for (const [module, query] of routes) {
+    const selected = sidebar
+      ? ['quality-inspections', 'approval', 'dashboard'].map((view) => [
+          'process-bootstrap',
+          '?view=' + view,
+        ])
+      : routes;
+    for (const [module, query] of selected) {
       const api = f.load('app/api/' + module + '/route.ts');
       for (let sample = 0; sample < 5; sample++) {
         f.events.length = 0;
+        phases = [];
         const start = performance.now();
         const response = await api.GET(
           new Request('https://fixture.invalid/api/' + module + query, {
@@ -72,6 +106,18 @@ async function main() {
             ms: Math.round(performance.now() - start),
             bytes: Buffer.byteLength(text),
             gets: f.events.filter((e) => e.kind === 'get').length,
+            ...(sidebar
+              ? {
+                  phases: phases.map((p, i) => ({
+                    ms: Math.round(
+                      (phases[i + 1]?.start ?? performance.now()) - p.start,
+                    ),
+                    r2: p.r2,
+                    peak: p.peak,
+                    session: p.session,
+                  })),
+                }
+              : {}),
             db: f.events.filter((e) => e.kind === 'read').length,
           }),
         );
