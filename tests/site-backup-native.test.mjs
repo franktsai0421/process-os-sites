@@ -144,6 +144,9 @@ test('owner desktop file round trip through independent workerd D1/R2, current s
   assert.equal(data.includes(Buffer.from('synthetic-excluded')),false);assert.equal(data.includes(Buffer.from(sample.password)),false);assert.equal(data.includes(Buffer.from('passwordHash')),false);assert.equal(data.includes(Buffer.from('authEpoch')),false);
   const post=(site,actor,action,mode,file=data,extra={})=>site.send(api+action,{method:'POST',cookie:actor,body:file,headers:{'Content-Type':'application/octet-stream','X-Backup-Mode':mode,...extra}});
   assert.equal((await (await ok(await post(src,owner,'preview','same-site'))).json()).restorable,false);
+  await src.config({PROCESS_PROGRAM_COMMIT:'8'.repeat(40)});
+  await refused(await post(src,owner,'preview','same-site'),409,'BACKUP_COMPATIBILITY');
+  await src.config({PROCESS_PROGRAM_COMMIT:program});
   await refused(await post(src,owner,'restore','same-site'),409,'BACKUP_SAME_SITE_DISABLED');
   await refused(await post(src,owner,'restore','fresh'),409,'BACKUP_FRESH_DISABLED');
   await refused(await post(src,owner,'restore',''),409,'BACKUP_MODE_REQUIRED');
