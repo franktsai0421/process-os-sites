@@ -1,4 +1,4 @@
-import {docContent, nextDate, periodAt, type Content, type Job, type RoutineFqc, type Source} from './routine-fqc';
+import {calendarPeriodWalker, docContent, nextDate, periodAt, type Content, type Job, type RoutineFqc, type Source} from './routine-fqc';
 import {cloneDraft, DraftConflict} from './shared-draft';
 
 export const itemScope = (s: Source) => JSON.stringify(['item', s.line, s.category, s.id]);
@@ -53,6 +53,7 @@ export function generateItemPeriods(c: RoutineFqc, sources: Source[], today: str
     rule.until = active.get(key)?.effectiveDate || today;
     if (rule.source.samplePolicy) (policy.transitions ||= []).push({scope:key,at,from:rule.source.frequency!,to:active.get(key)?.frequency || null,starts:null});
   }
+  const periodFor = calendarPeriodWalker();
   let count = 0;
   for (const [scope,source] of active) {
     const frequency = source.frequency!;
@@ -75,11 +76,12 @@ export function generateItemPeriods(c: RoutineFqc, sources: Source[], today: str
     // work for a period that closed before this active snapshot took effect.
     const approvedPeriod = periodAt(source.effectiveDate,frequency);
     let cursor = rule.from > approvedPeriod.start ? rule.from : approvedPeriod.start;
+    const prefix = 'calendar:'+encodeURIComponent(scope)+'@';
     for (let n=0; cursor <= today; n++) {
       if (n >= 600) throw new DraftConflict('SCHEDULE_RANGE_TOO_LARGE',422);
-      const period = periodAt(cursor,frequency);
-      cursor = nextDate(period.end);
-      const id = 'calendar:'+encodeURIComponent(scope)+'@'+period.period;
+      const {bounds: period, next} = periodFor(cursor, frequency);
+      cursor = next;
+      const id = prefix + period.period;
       const job = byId.get(id);
       if ((reserved.get(scope) || []).some(j => j.start <= period.end && j.end >= period.start)) {
         if (job?.calendar && !committed(job,documents) && !job.calendar.stopped) {

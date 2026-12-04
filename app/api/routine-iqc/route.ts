@@ -1,3 +1,4 @@
+import {routineJobPayload} from '@/lib/routine-job-sources';
 import {periodItemCode,validCalendarDate} from '@/lib/routine-fqc-calendar';
 import {resetLedger} from '@/lib/routine-reset-ledger';
 import {checkPlanIntent} from '@/lib/routine-plan-intent';
@@ -37,7 +38,7 @@ export async function GET(request:Request){
     const validSelector=preview||q.size===0||q.size===1&&(pendingOnly||operationId!==null&&/^[\w-]{8,100}$/.test(operationId));
     if(!validSelector)throw new DraftConflict('IQC_SELECTOR_INVALID',422);
     const keys=[...routineIqcAuthorityKeys,RI_KEY];
-    const state=await readState({keys,deferHistory:false,...(operationId?{aggregateReadAhead:true,projectValue:(key:string,raw:string)=>{
+    const state=await readState({keys,deferHistory:false,aggregateReadAhead:true,...(operationId?{projectValue:(key:string,raw:string)=>{
       if(key!==RI_KEY)return raw;
       const c=readRoutineIqc({revision:0,values:{[RI_KEY]:raw}});
       return JSON.stringify({schemaVersion:c.schemaVersion,revision:c.revision,calendar:{schemaVersion:c.calendar.schemaVersion,jobs:[]},
@@ -91,7 +92,7 @@ export async function GET(request:Request){
       const scheduleDue=dateStarted&&(c.lastScheduleDay!==today||routineIqcTimeline(master,iqcCalendarWindow(calendar,today)).some(v=>
         v.day<=today&&v.at>=(policy?.adoptedAt||'')&&!policy?.appliedVersions?.includes(v.id)));
       body={resetGenerationRevision:(c as typeof c & {resetGenerationRevision?:number}).resetGenerationRevision,today,identity:{id:actor.id,role:actor.role,name:actor.name},permissions,revision:c.revision,
-        startDate:calendar.startDate,scheduleDue,jobs:calendar.jobs.map(job=>({...periodItemCode(job,latest.get(job.itemId),documented.has(job.id)),canPlan:eligible(job)})),
+        startDate:calendar.startDate,scheduleDue,...routineJobPayload(calendar.jobs.map(job=>({...periodItemCode(job,latest.get(job.itemId),documented.has(job.id)),canPlan:eligible(job)})),request.headers.get('X-Routine-Job-Sources')==='1'),
         cases:cases.map(item=>({...item,disposalAvailable:iqcCanDispose(c,item)})),catalog,
         periodRules:Object.fromEntries(Object.entries(policy?.scopes||{}).map(([scope,rule])=>
           [scope,{from:rule.from,until:rule.until,frequency:rule.source.frequency}])),

@@ -1,7 +1,7 @@
 import {env} from 'cloudflare:workers';
 import {readState,readSharedStateRow,stateRevisionIsCurrent,calibrationPermissionPhase,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
 import {preparePieceCalibrationRecords,isImmutableRecordBody,readImmutableRecord} from '@/lib/state-records';
-import {archivedPieces,catalog,readLedger,effective,transition,stateFor,listFacts} from '@/lib/piece-calibration.mjs';
+import {archivedPieces,catalog,readLedger,effective,transition,listFacts} from '@/lib/piece-calibration.mjs';
 import {listMaster,listDocuments,listLedger,reviewCatalog,reviewFacts,workStages} from '@/lib/piece-calibration-list.mjs';
 import {addEquipmentReferences,pinEquipmentReferences} from '@/lib/piece-calibration-reference.mjs';
 import {calibrationMetadata} from '@/lib/piece-calibration-metadata.mjs';
@@ -105,7 +105,7 @@ async function handle(request:Request,write:boolean){
    resetPreview=intent.preview;
    next=applyReset(intent,{actorId:actor.id,at:now,token});
   }else{
-   next=transition(ledger,master,cmd,{actor,now,today,uid:()=>crypto.randomUUID()});
+   next=transition(ledger,master,cmd,{requestOwnedLedger:true,actor,now,today,uid:()=>crypto.randomUUID()});
    const target=next.docs.find((d:{id:string})=>d.id===cmd.doc);
    if(cmd.action==='approve')pinEquipmentReferences(target,master);
    if(cmd.action==='newPlan')doc=next.docs.at(-1)?.id;
@@ -126,7 +126,8 @@ async function handle(request:Request,write:boolean){
    }
   }
   const full=JSON.parse(v[masterKey]),blocked=new Set<string>(next.retired.map((r:{id:string})=>r.id));
-  for(const row of master?.equipment||[])if(['failed','suspended','retired'].includes(stateFor(next,row,today).status))blocked.add(row.id);
+  const factsFor=listFacts(next,today);
+  for(const row of master?.equipment||[])if(['failed','suspended','retired'].includes(factsFor(row).status))blocked.add(row.id);
   const index=[...blocked].sort();
   let masterChanged=false;
   // Keep approved equipment versions immutable. The equipment master's effective

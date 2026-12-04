@@ -53,6 +53,7 @@ function visible(overrides={}){
  ['category','group','status'].every(k=>!f[k]||fieldValue(r,k)===f[k])&&(!f.history||(f.history==='retired')&&r.status==='retired'||has(r,f.history)));
 }
 function selection(){
+ if(stage!=='items')return;
  const rows=visible(),ids=new Set(rows.map(r=>r.id)),hidden=[...selected].filter(id=>!ids.has(id)).length;
  summary.textContent=(tr('顯示 '+moldGroups(rows).size+' 組／'+rows.length+' 件，已選 '+selected.size+' 件'+(hidden?'（篩選隱藏 '+hidden+' 件）':''),'Hiện '+moldGroups(rows).size+' mẫu / '+rows.length+' chiếc · Đã chọn '+selected.size+(hidden?' (bộ lọc ẩn '+hidden+' chiếc)':'')));
  for(const detail of results.querySelectorAll('[data-mold-master]')){
@@ -271,6 +272,11 @@ async function openRecord(button){
   get('[data-record-identity]').textContent=identity(piece);get('[data-record-reset-note]').textContent='';get('[data-record-search]').value='';
   renderCycles();get('[data-piece-dialog]').showModal();get('[data-close-record]').focus({preventScroll:true});
  }catch(error){readFailure(error);}finally{busy=false;if(button.isConnected)button.disabled=false;if(state)selection();}
+}
+// Readbacks still replace the complete authorized model. The item grid is only
+// consumed on the Items step, including when the user returns from a document.
+function paintItems(){
+ if(stage==='items'){renderFilters();renderRows();}
 }
 function renderRows(){
  const rows=visible();
@@ -560,7 +566,7 @@ async function sync({verify=null,reviewReceipt=null}={}){
  for(const id of selected)if(!state.items.some(r=>r.id===id&&r.selectable))selected.delete(id);
  if(context.review||state.actions.includes('approve')||state.actions.includes('return'))context.recordCount?.(next.revision,pendingCount());
  get('[data-count]').textContent=context.review?n('review')+' · '+pendingCount():t('設備主檔已核准單件','Thiết bị theo danh mục đã duyệt')+' · '+state.items.length;
- paintStage();renderFilters();renderRows();renderDocs();get('[data-reset]').hidden=context.review||!allowed('reset');
+ paintStage();paintItems();renderDocs();get('[data-reset]').hidden=context.review||!allowed('reset');
  reconcile(detail);return detail;
 }
 let resetPreview=null,resetFocus=null;
@@ -888,7 +894,7 @@ pane.onclick=async e=>{
  if(b.dataset.stage){if(b.dataset.stage===stage||needsRead||uncertain.size||!mayDiscard())return;confirmation=null;chosen=null;detailDoc=null;detailContext=[];docFilter='';
    stage=b.dataset.stage;const url=new URL(location.href);url.searchParams.set(stageKey,stage);
    if(!window.ProcessDeliveryNavigation?.replaceDisplayURL?.(url))history.replaceState(history.state,'',url);
-   paintStage();if(state)renderDocs();get('[data-stage="'+stage+'"]')?.focus({preventScroll:true});return;
+   paintStage();if(state){paintItems();renderDocs();}get('[data-stage="'+stage+'"]')?.focus({preventScroll:true});return;
  }
  if(!state)return;
  if(b.hasAttribute('data-clear')){selected.clear();renderRows();return;}
@@ -928,7 +934,7 @@ function languageChanged(){
  get('[data-count]').textContent=context.review?n('review')+' · '+state.docs.filter(d=>d.status==='pending').length:t('設備主檔已核准單件','Thiết bị theo danh mục đã duyệt')+' · '+state.items.length;
  get('[data-record-search]').parentElement.firstChild.textContent=tmp.querySelector('[data-record-search]').parentElement.firstChild.textContent;
  if(recordPiece){get('[data-record-identity]').textContent=identity(recordPiece);renderCycles();}
- paintStage();renderFilters();renderRows();if(!dirty&&!busy)renderDocs();renderReset();
+ paintStage();paintItems();if(!dirty&&!busy)renderDocs();renderReset();
  if(attr){const el=[...pane.querySelectorAll('['+attr+']')].find(e=>e.getAttribute(attr)===focus.getAttribute(attr)&&(!focus.dataset.facet||e.value===focus.value));el?.focus({preventScroll:true});}
  else if(masterFocus)[...results.querySelectorAll('[data-mold-master]')].find(el=>el.dataset.moldMaster===masterFocus)?.querySelector('summary').focus({preventScroll:true});
  restore?.();if(restore)requestAnimationFrame(restore);

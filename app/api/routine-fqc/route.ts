@@ -1,3 +1,5 @@
+import {routineJobPayload} from '@/lib/routine-job-sources';
+import {firstMissingRoutinePhoto} from '@/lib/routine-fqc-evidence';
 import {resetLedger} from '@/lib/routine-reset-ledger';
 import {checkPlanIntent} from '@/lib/routine-plan-intent';
 import { isRoutineAdmin } from '@/lib/routine-schedule-owner';
@@ -309,10 +311,12 @@ export async function GET(request: Request) {
         timezone: 'Asia/Ho_Chi_Minh',
       });
     }
+    const planner = routineJobPayload(fqcPlannerJobs(c, sources), !query.size && request.headers.get('X-Routine-Job-Sources') === '1');
     return await finishEntry(reply({
+      jobSourceEncoding: planner.jobSourceEncoding,
       control: {
         ...c,
-        jobs: fqcPlannerJobs(c, sources),
+        jobs: planner.jobs,
         documents,
         cases: c.cases.map((item) => ({
           ...item,
@@ -464,16 +468,13 @@ export async function POST(request: Request) {
           : []),
         ...(command.photos || []),
       ]);
-      for (const id of photos)
-        if (
-          !/^[a-f0-9]{64}$/.test(id) ||
-          !(await env.STATE_ARCHIVE.head('routine-fqc/photos/' + id))
-        )
-          {
-            const line = doc?.flow.working.lines.find((l) => l.results.some((r) => r.photos.includes(id))),
-              row = line?.results.find((r) => r.photos.includes(id));
-            throw new DraftConflict('PHOTO_NOT_UPLOADED', 422, { issues: [{ kind: 'error', message: 'PHOTO_NOT_UPLOADED', path: line && row ? ['lines', { id: line.id }, 'results', { id: row.id }, 'photos'] : ['evidence'] }] });
-          }
+      const missing = await firstMissingRoutinePhoto(photos, id => env.STATE_ARCHIVE.head('routine-fqc/photos/' + id));
+      if (missing) {
+        const {id} = missing;
+        const line = doc?.flow.working.lines.find((l) => l.results.some((r) => r.photos.includes(id))),
+          row = line?.results.find((r) => r.photos.includes(id));
+        throw new DraftConflict('PHOTO_NOT_UPLOADED', 422, { issues: [{ kind: 'error', message: 'PHOTO_NOT_UPLOADED', path: line && row ? ['lines', { id: line.id }, 'results', { id: row.id }, 'photos'] : ['evidence'] }] });
+      }
       if (
         !(await stateRevisionIsCurrent(state))
       )

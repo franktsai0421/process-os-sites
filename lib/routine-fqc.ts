@@ -224,6 +224,21 @@ export function periodAt(day: string, frequency: Frequency) {
     period: frequency + ':' + iso(start),
   };
 }
+// Dates depend only on frequency and day. Multiple items in one reconciliation
+// visit the same periods. Keep only that invocation's calculated boundaries.
+export function calendarPeriodWalker() {
+  const periods = new Map<string, {bounds: ReturnType<typeof periodAt>; next: string}>();
+  return (day: string, frequency: Frequency) => {
+    const key = frequency + ':' + day;
+    let period = periods.get(key);
+    if (!period) {
+      const bounds = periodAt(day, frequency);
+      period = {bounds, next: nextDate(bounds.end)};
+      periods.set(key, period);
+    }
+    return period;
+  };
+}
 export function routineSources(state: State): Source[] {
   const quality = JSON.parse(
       state.values.qualityMasterControl || '{"libraries":{}}',

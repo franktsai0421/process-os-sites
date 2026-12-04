@@ -379,6 +379,21 @@
       clearTimeout(timer);
     }
   }
+  function expandRoutineJobs(response) {
+    if (response?.jobSourceEncoding === undefined) return;
+    const jobs = (response.control || response).jobs;
+    if (response.jobSourceEncoding !== 1 || !Array.isArray(jobs)) throw Error('FQC_INVALID_RESPONSE');
+    const originals = new Map();
+    for (const [index, job] of jobs.entries()) {
+      if (Number.isInteger(job.source)) {
+        if (!originals.has(job.source)) throw Error('FQC_INVALID_RESPONSE');
+        job.source = JSON.parse(originals.get(job.source));
+      } else if (job.source && typeof job.source === 'object' && !Array.isArray(job.source)) {
+        originals.set(index, JSON.stringify(job.source));
+      } else throw Error('FQC_INVALID_RESPONSE');
+    }
+    delete response.jobSourceEncoding;
+  }
   async function read(query = '', accepts = () => true, options = {}, observeReceipt = true) {
     assertCurrentDisplay();const displayCurrent=captureHistoryDisplay();
     const owner=receiptPin(),delivery=window.ProcessSync?.captureDelivery?.(),pauseOwner=readPause.capture(),kind=query.includes('operationId=')?'receipt':query && query!=='?entry=1'?'auxiliary':'state';
@@ -389,7 +404,7 @@
     let r, v;
     assertCurrent();
     try {
-      ({ response: r, value: v } = await routineJSON(endpoint + query, { cache: 'no-store', ...options }));
+      ({ response: r, value: v } = await routineJSON(endpoint + query, { cache: 'no-store', ...options, ...(!query && {headers:{...options.headers,'X-Routine-Job-Sources':'1'}}) }));
     } catch (error) {
       assertCurrent();
       if (error.response) {
@@ -400,6 +415,7 @@
     }
     assertCurrent();
     if (!r.ok){readPause.denied(kind,r.status,pauseOwner,()=>read(query));throw Object.assign(Error(v.error || 'FQC_READ_FAILED'),{status:r.status});}
+    if(!query)expandRoutineJobs(v);
     readPause.success(kind,pauseOwner);
     if(kind==='state'&&observeReceipt&&!(query==='?entry=1'&&(v.enabled===false||v.pageDraftLayout==='page-v1')))receiptObserveRead(v,owner);
     // Observing a document enables per-tab attribution, but never claims its
@@ -3609,6 +3625,7 @@
   const departureSharedOwned=d=>{const tracked=d.flow?.scope==='routine-fqc:'+d.id;if(tracked)window.SharedDraftDeparture?.register?.(d.flow.scope);const owned=tracked?window.SharedDraftDeparture?.owns?.(d.flow):null;if(typeof owned==='boolean')return owned;if(!window.sharedDraftNeedsSave?.(d.flow))return false;const stamps=d.flow.contributors,actors=stamps&&typeof stamps==='object'&&!Array.isArray(stamps)?Object.values(stamps).map(value=>value?.actor?.id):[];return !actors.length||actors.some(actor=>typeof actor!=='string'||!actor||actor===window.ProcessSync?.identity?.id);};
   const departureDocuments=()=>docs().filter(d=>dirty(d)||departureSharedOwned(d));
   window.RoutineFQCUI = {
+    expandRoutineJobs,
     navigation:{get departure(){if(pageDraftMode)return window.RoutineFqcPage.departure();return moduleDeparture ||= routineDeparture({
       root:()=>root,context:()=>[s.selected,data?.identity?.id,data?.permissions?.save,data?.permissions?.edit,docs().map(d=>[d.id,d.flow.generation])],
       current:()=>!data?.identity||!window.ProcessSync?.identity||data.identity.id===window.ProcessSync.identity.id,
