@@ -12,6 +12,14 @@ Frank 以平台帳號登入後，在資料後台上方、網頁問題回報正�
 - 檔案內的帳號、角色、覆寫權限與歷史人員 ID 可攜。結構化密碼、雜湊、工作階段、金鑰與個別站點控制資料會剔除或使不安全的容器被拒絕。人工輸入的文字、截圖與業務附件仍屬敏感資料。
 - 來源所有 D1 根、R2 inventory/ETag 和授權均經最後比對，成功才送出完整結束標記。匯出、預覽皆唯讀。一般 bootstrap、導覽、讀取與送審不會掃描備份。
 
+### 唯讀資料表檢查
+
+以已登入的主要管理員工作階段，在同一 Site 開啟 `/api/site-backup?action=schema-check`。驗證身分後只查 D1 的資料表目錄與五張匯出表的欄位，回應前再次驗證身分。成功回傳 200、資料表數量與是否有 `sqlite_stat1`。此檢查不產生備份檔；容量、歷史快照與附件仍由完整匯出驗證。
+
+結構拒絕回傳 409。`BACKUP_SCHEMA_QUERY` 表示 D1 拒絕或無法完成查詢，`BACKUP_SCHEMA_RESULT` 表示回應結構不符。`BACKUP_SCHEMA_MISSING_TABLE` 與 `BACKUP_SCHEMA_COLUMNS` 分別指出缺少必要匯出表或欄位集合不符。`BACKUP_UNKNOWN_TABLE` 只用於辨識到額外表名，診斷會提供未知表數量與最多五個簡單識別名稱；請僅在受權管道核對。一般匯出拒絕只回錯誤代碼。
+
+隔離 D1 在執行最佳化後會自行建立保留表 `sqlite_stat1`；檢查精確識別該表，備份不取用其統計資料。V146 的 Sites 唯讀總覽列出全部 24 張應用表；實站 SQLite 目錄有無統計表仍待上述診斷確認。[Cloudflare D1 最佳化說明](https://developers.cloudflare.com/d1/sql-api/sql-statements/#pragma-optimize) · [SQLite 內部統計表格式](https://www.sqlite.org/fileformat2.html#the_sqlite_stat1_table)。
+
 ## 新隔離站點
 
 來源與目標須為不同的實際 Site project 和 HTTPS origin，具獨立空白的 D1/R2。站點管理方必須先完成獨立佈建與擁有者設定。相容性限於相同的程式 commit 與支援的資料表結構。設定 `PROCESS_BACKUP_FRESH_PROJECT_ID` 為該新專案的編譯 project ID。程式內既有的共享 TEST project ID 永遠無法使用此模式。

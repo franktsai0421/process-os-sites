@@ -8,6 +8,7 @@ import path from 'node:path';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {build} from 'esbuild';
 import {Miniflare,Log,LogLevel} from 'miniflare';
+import {columns,inspectBackupSchema,limits,openArchive} from '../lib/site-backup-format.mjs';
 import {denyLocalWorkerOutbound} from '../lib/local-worker-outbound.mjs';
 
 const hash=v=>createHash('sha256').update(v).digest('hex');
@@ -28,10 +29,11 @@ function pausePhotoBody(){
 async function isolated(t,name,bindings={},pause){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
   const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
-  const entry=imports+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeRecordValues} from "./lib/state-records.ts";'+
+  const entry=imports+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
     'const routes={'+routeFiles.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
     'if(p==="/synthetic/report")return new Response((await problemZip(await req.json(),"access",new Set(),()=>{throw Error("unexpected image")})).bytes);'+
+    'if(p==="/synthetic/chunked")return new Response(await encodeChunkedValues(env.STATE_ARCHIVE,await req.json()));'+
     'if(p==="/synthetic/encode")return new Response(await encodeRecordValues(env.STATE_ARCHIVE,await req.json()));'+
     'const refused=await proxy(req);if(refused)return refused;if(p.startsWith("/process/iqc-media/")&&req.method==="GET")return companyAsset(req);return routes[p]?.[req.method]?.(req)??new Response(null,{status:404});}}';
   const result=await build({stdin:{contents:entry,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',target:'es2022',external:['cloudflare:workers','node:*'],write:false,logLevel:'silent',
@@ -82,6 +84,13 @@ async function seed(source){
   const stored=await encode(values),old=await encode(history);
   await source.db.prepare('INSERT INTO shared_state VALUES(1,7,?,?)').bind(stored,'2026-01-02').run();
   await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind('historical-row',5,old,'synthetic','employee','2026-01-01').run();
+  const oldText=JSON.stringify(history),key='snapshots/'+hash(oldText)+'.json';
+  await source.bucket.put(key,oldText,{httpMetadata:{contentType:'application/json'}});
+  const monolith=JSON.stringify({__processR2:{key,sha256:hash(oldText)},platformUsers:history.platformUsers});
+  const chunked=await (await ok(await source.send('/synthetic/chunked',{method:'POST',body:history}))).text();
+  for(const [layout,snapshot] of [['chunked',chunked],['monolith',monolith],['inline',oldText]]){
+    await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind('older-'+layout,3,snapshot,'synthetic','employee','2025-12-31').run();
+  }
   const eventId='event-'+randomUUID(),reportId='AE-'+randomUUID(),now=new Date().toISOString();
   const report=Buffer.from(await (await ok(await source.send('/synthetic/report',{method:'POST',body:[{id:eventId,version:1,data:{id:eventId,actor:'employee'},images:[]}]}))).arrayBuffer());
   await source.db.prepare('INSERT INTO access_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(eventId,'employee','equipment',randomUUID(),'edit',1,now,now,'unknown',null,'open',1,'[]','[]','[]').run();
@@ -128,18 +137,29 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   const boot=await (await ok(await src.send(direct,{cookie:owner}))).json();
   assert.equal(boot.features.siteBackup,true);assert.equal(boot.destination.dataTab,'site-backup');
   await refused(await src.send(direct,{cookie:manager}),403);
-  for(const action of ['page','status','export','preview','restore']){
-    const method=['page','status'].includes(action)?'GET':'POST';
+  for(const action of ['page','status','schema-check','export','preview','restore']){
+    const method=['page','status','schema-check'].includes(action)?'GET':'POST';
     await refused(await src.send(api+action,{method,cookie:manager}),403,'BACKUP_OWNER_REQUIRED');
   }
   await refused(await src.send('/api/snapshots?action=export',{cookie:manager}),403);
   await refused(await src.send(api+'status'),401);
+  await refused(await src.send(api+'schema-check'),401);
   await src.config({PROCESS_IMPORT_OWNER_ID:''});
   await refused(await src.send(api+'status',{cookie:owner}),403);await refused(await src.send(direct,{cookie:owner}),403);
+  await refused(await src.send(api+'schema-check',{cookie:owner}),403);
   await src.config({PROCESS_IMPORT_OWNER_ID:'frank'});
   const exportFile=()=>src.send(api+'export',{method:'POST',cookie:owner});
+  const schemaCheck=()=>src.send(api+'schema-check',{cookie:owner});
+  const before=await (await ok(await schemaCheck())).json();
+  await src.db.prepare('PRAGMA optimize=0x10002').all(); // isolated D1 creates its own sqlite_stat1
+  const stats=await (await ok(await schemaCheck())).json();
+  assert.equal(before.sqliteStat1,false);
+  assert.deepEqual(stats,{tableCount:before.tableCount+1,sqliteStat1:true});
   await src.db.prepare('CREATE TABLE unrecognized_business_table (id INTEGER PRIMARY KEY)').run();
-  await refused(await exportFile(),409,'BACKUP_UNKNOWN_TABLE');
+  const info=await schemaCheck();assert.equal(info.status,409);
+  assert.deepEqual(await info.json(),{...stats,tableCount:stats.tableCount+1,error:'BACKUP_UNKNOWN_TABLE',unknownCount:1,unknownTables:['unrecognized_business_table']});
+  const blocked=await exportFile();assert.equal(blocked.status,409);assert.equal(blocked.headers.has('content-disposition'),false);
+  assert.deepEqual(await blocked.json(),{error:'BACKUP_UNKNOWN_TABLE'});
   await src.db.prepare('DROP TABLE unrecognized_business_table').run();
   await src.bucket.delete('mold-inspection/photos/'+sample.oldId);
   await refused(await exportFile(),409,'BACKUP_REFERENCE_MISSING');
@@ -191,7 +211,24 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   assert.equal(accounts.find(u=>u.id==='frank').name,'frank');assert.equal(accounts.find(u=>u.id==='employee').passwordHash,undefined);
   assert.equal(accounts.find(u=>u.id==='inactive').enabled,false);
   const restoredAccount=await dst.bucket.get(stored.__processRecords.values.platformUsers.key);assert.equal(await restoredAccount.text(),stored.platformUsers);
-  const historical=await dst.db.prepare('SELECT * FROM state_backups').first();assert.equal(historical.actor,'employee');
+  const histories=(await dst.db.prepare('SELECT * FROM state_backups ORDER BY id').all()).results;
+  assert.deepEqual(histories.map(row=>row.id),['historical-row','older-chunked','older-inline','older-monolith']);
+  for(const row of histories){
+    assert.equal(row.actor,'employee');
+    assert(!row.values.includes(sample.password));
+    assert(!row.values.includes('passwordHash'));
+  }
+  const materialize=async value=>{
+    const parsed=JSON.parse(value);
+    return parsed.__processR2?JSON.parse(await (await dst.bucket.get(parsed.__processR2.key)).text()):parsed;
+  };
+  for(const row of histories.slice(1)){
+    const restored=await materialize(row.values);
+    assert.equal(JSON.parse(restored.moldInspectionLedger).docs[0].rows[0].photos[0],sample.oldId);
+    assert(!restored.platformUsers.includes(sample.password));
+    assert(!restored.platformUsers.includes('passwordHash'));
+  }
+  const historical=histories[0];assert.equal(historical.actor,'employee');
   const r2Text=async ref=>(await dst.bucket.get(ref.key)).text();
   const oldLedger=JSON.parse(await r2Text(JSON.parse(historical.values).__processRecords.values.moldInspectionLedger));assert.equal(oldLedger.docs[0].rows[0].photos[0],sample.oldId);
   const workflow=JSON.parse(await r2Text(stored.__processRecords.values.publishedProcess)).workflow;assert.equal(workflow.cases[0].actor.id,'employee');assert.equal(workflow.saved.id,'saved');
@@ -264,4 +301,62 @@ await test('same-site preflight refuses activation and the current maintenance f
   assert.equal(await (await site.bucket.get(index)).text(),changed);
   const visible=await ok(await site.send(assetUrl,{cookie:frank}));
   assert.equal(hash(Buffer.from(await visible.arrayBuffer())),hash(asset));
+});
+
+await test('schema refusals distinguish failed queries, invalid rows, missing roots, unknown tables and changed columns',async()=>{
+  const names=Object.keys(columns);
+  const rows=names=>({success:true,results:names.map(name=>({name}))});
+  const catalog=rows(names),fields=Object.values(columns).map(rows);
+  const fake=(catalogResult=catalog,columnResults=fields)=>({
+    prepare(){return {async all(){if(catalogResult instanceof Error)throw catalogResult;return catalogResult;}};},
+    async batch(){if(columnResults instanceof Error)throw columnResults;return columnResults;}
+  });
+  for(const result of [new Error('private provider error'),{success:false,results:[]}]){
+    assert.deepEqual(await inspectBackupSchema(fake(result)),{error:'BACKUP_SCHEMA_QUERY'});
+  }
+  for(const result of [{results:[]},{success:true},{success:true,results:[{}]},{success:true,results:[{name:42}]},rows([...names,names[0]])]){
+    assert.deepEqual(await inspectBackupSchema(fake(result)),{error:'BACKUP_SCHEMA_RESULT'});
+  }
+  const missing=await inspectBackupSchema(fake(rows(names.slice(1))));
+  assert.equal(missing.error,'BACKUP_SCHEMA_MISSING_TABLE');assert.deepEqual(missing.missing,[names[0]]);
+  const unknown=['_cf_application_table','planner_stat1','space in schema name','u1','u2','u3','u4','u5'];
+  const report=await inspectBackupSchema(fake(rows([...names,...unknown])));
+  assert.equal(report.error,'BACKUP_UNKNOWN_TABLE');assert.equal(report.unknownCount,unknown.length);
+  assert.deepEqual(report.unknownTables,['_cf_application_table','planner_stat1','u1','u2','u3']);
+  assert.equal((await inspectBackupSchema(fake(catalog,new Error('private batch error')))).error,'BACKUP_SCHEMA_QUERY');
+  assert.equal((await inspectBackupSchema(fake(catalog,[]))).error,'BACKUP_SCHEMA_RESULT');
+  for(const [first,code] of [[{success:false},'BACKUP_SCHEMA_QUERY'],[{success:true,results:[{}]},'BACKUP_SCHEMA_RESULT'],[rows(['wrong']),'BACKUP_SCHEMA_COLUMNS']]){
+    assert.deepEqual(await inspectBackupSchema(fake(catalog,[first,...fields.slice(1)])),
+      {tableCount:names.length,sqliteStat1:false,error:code,table:names[0]});
+  }
+});
+
+await test('owner export includes the last permitted history row and refuses row and byte overflows before sending a file',async t=>{
+  const src=await isolated(t,'historylimits'),sample=await seed(src),owner=await src.cookie('frank',sample.password);
+  const exportFile=()=>src.send(api+'export',{method:'POST',cookie:owner});
+  const count=await src.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first();
+  const insert="INSERT INTO state_backups SELECT 'synthetic-' || n,1,'{}','limit','employee','2026-01-01' FROM seq";
+  await src.db.prepare('WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?) '+insert)
+    .bind(limits.rows-count.n).run();
+  const response=await ok(await exportFile());
+  const archive=await openArchive(response.body);
+  try{
+    assert.equal(archive.manifest.tables.state_backups.length,limits.rows);
+    assert(archive.manifest.tables.state_backups.some(row=>row.id==='synthetic-'+(limits.rows-count.n)));
+    for(const item of archive.manifest.media)await archive.read(item.size);
+    await archive.finish();
+  }finally{await archive.close();}
+  await src.db.prepare("INSERT INTO state_backups VALUES('overflow',1,'{}','limit','employee','2026-01-01')").run();
+  async function capacityRefusal(code){
+    const response=await exportFile();assert.equal(response.headers.has('content-disposition'),false);
+    await refused(response,413,code);
+  }
+  await capacityRefusal('BACKUP_DATABASE_CAPACITY');
+  await src.db.prepare("DELETE FROM state_backups WHERE id='overflow'").run();
+  // Nine individually valid D1 rows exceed the aggregate 12 MiB preflight.
+  await src.db.prepare(`UPDATE state_backups SET "values"=json_object('description',hex(zeroblob(710000))) WHERE id IN (SELECT id FROM state_backups ORDER BY id LIMIT 9)`).run();
+  await capacityRefusal('BACKUP_DATABASE_CAPACITY');
+  // These rows fit the raw byte budget; escaping their JSON in the archive does not.
+  await src.db.prepare(`UPDATE state_backups SET "values"=json_object('description',replace(hex(zeroblob(240000)),'0',char(92))) WHERE id IN (SELECT id FROM state_backups ORDER BY id LIMIT 9)`).run();
+  await capacityRefusal('BACKUP_HEADER_CAPACITY');
 });
