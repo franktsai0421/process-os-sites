@@ -1,22 +1,31 @@
-// Transport only. A period keeps its exact frozen source, even if an item has
-// the same ID/version as another period with different evidence or labels.
-export function routineJobPayload<T extends {source: object}>(jobs: T[], compact: boolean) {
-  if (!compact || jobs.length < 2 || jobs.some(({source}) => !source || typeof source !== 'object' || Array.isArray(source))) return {jobs};
-  const originals = new Map<string, number>();
-  let retained = 0, duplicates = 0;
-  const encoded = jobs.map((job, index) => {
-    const key = JSON.stringify(job.source);
-    const previous = originals.get(key);
-    if (previous !== undefined) {
-      duplicates++;
-      return {...job, source: previous};
+// Response-local indexes pin the exact source of each period, including historical
+// versions with the same item ID. The persisted jobs always retain their source.
+export function routineJobPayload<S extends {id: string}, J extends {itemId: string; source: S}>(
+  jobs: J[], sources: S[], compact: boolean,
+) {
+  if (!compact || !jobs.length || jobs.some(job => typeof job.source === 'number')) return {jobs};
+  const indexes = new Map<string, number>();
+  let retained = 0;
+  function remember(snapshot: string, index: number) {
+    if (retained + snapshot.length > 2_000_000) return false;
+    indexes.set(snapshot, index);
+    retained += snapshot.length;
+    return true;
+  }
+  for (const [index, source] of sources.entries()) remember(JSON.stringify(source), index);
+  const historical: S[] = [];
+  let references = 0;
+  const encoded = jobs.map(job => {
+    if (!job.source || job.source.id !== job.itemId) return job;
+    const snapshot = JSON.stringify(job.source);
+    let index = indexes.get(snapshot);
+    if (index === undefined) {
+      index = sources.length + historical.length;
+      if (!remember(snapshot, index)) return job;
+      historical.push(job.source);
     }
-    // Bound the temporary index independently of the size of the full model.
-    if (retained + key.length <= 2_000_000) {
-      originals.set(key, index);
-      retained += key.length;
-    }
-    return job;
+    references++;
+    return {...job, source: index};
   });
-  return duplicates ? {jobs: encoded, jobSourceEncoding: 1} : {jobs};
+  return references ? {jobs: encoded, jobSourceEncoding: 'index-v1', jobSourceSnapshots: historical} : {jobs};
 }

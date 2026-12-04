@@ -8,11 +8,13 @@ import { createRootEntryFixture } from '../tests/root-entry-native-fixture.mjs';
 import { pngFixture } from '../tests/photo-fixtures.mjs';
 
 const require = createRequire(import.meta.url);
-const populated = process.env.NAV_PROFILE === 'populated';
+const populated = ['populated','quality-sidebar'].includes(process.env.NAV_PROFILE);
 const secret = 'synthetic-local-navigation-only';
+const sidebar = process.env.NAV_PROFILE === 'quality-sidebar';
 const fixture = await createRootEntryFixture({
   syntheticBindings: {
     PROCESS_IMPORT_ENABLED: '0',
+    ...(sidebar ? {MOLD_INSPECTION_ENABLED:'1', PIECE_CALIBRATION_ENABLED:'1'} : {}),
     PROCESS_SESSION_SECRET: secret,
   },
 });
@@ -241,6 +243,7 @@ try {
   }
   if (!document.flow.pendingId) throw Error('Synthetic pending plan missing');
   values.routineFqcControl = JSON.stringify(control);
+  if (sidebar) (await import('./benchmark-quality-sidebar.mjs')).populateSidebar(values);
   const raw = await load('lib/state-records.ts').encodeRecordValues(
     bucket,
     values,
@@ -290,7 +293,8 @@ try {
     'data:C',
     'dashboard',
   ];
-  for (let round = 0; round < Number(process.env.NAV_ROUNDS || 3); round++) {
+  if (sidebar) await (await import('./benchmark-quality-sidebar.mjs')).runSidebar({browser,fixture,cookie});
+  else for (let round = 0; round < Number(process.env.NAV_ROUNDS || 3); round++) {
     const context = await browser.newContext({
       viewport: { width: 1365, height: 900 },
       serviceWorkers: 'block',

@@ -382,17 +382,18 @@
   function expandRoutineJobs(response) {
     if (response?.jobSourceEncoding === undefined) return;
     const jobs = (response.control || response).jobs;
-    if (response.jobSourceEncoding !== 1 || !Array.isArray(jobs)) throw Error('FQC_INVALID_RESPONSE');
-    const originals = new Map();
-    for (const [index, job] of jobs.entries()) {
-      if (Number.isInteger(job.source)) {
-        if (!originals.has(job.source)) throw Error('FQC_INVALID_RESPONSE');
-        job.source = JSON.parse(originals.get(job.source));
-      } else if (job.source && typeof job.source === 'object' && !Array.isArray(job.source)) {
-        originals.set(index, JSON.stringify(job.source));
-      } else throw Error('FQC_INVALID_RESPONSE');
+    const current = response.control ? response.sources : [];
+    if (response.jobSourceEncoding !== 'index-v1' || !Array.isArray(jobs) ||
+        !Array.isArray(current) || !Array.isArray(response.jobSourceSnapshots)) throw Error('FQC_INVALID_RESPONSE');
+    const snapshots = current.concat(response.jobSourceSnapshots);
+    for (const job of jobs) {
+      if (typeof job.source !== 'number') continue;
+      const source = snapshots[job.source];
+      if (!Number.isSafeInteger(job.source) || !source || source.id !== job.itemId) throw Error('FQC_INVALID_RESPONSE');
+      job.source = structuredClone(source);
     }
     delete response.jobSourceEncoding;
+    delete response.jobSourceSnapshots;
   }
   async function read(query = '', accepts = () => true, options = {}, observeReceipt = true) {
     assertCurrentDisplay();const displayCurrent=captureHistoryDisplay();
@@ -404,7 +405,9 @@
     let r, v;
     assertCurrent();
     try {
-      ({ response: r, value: v } = await routineJSON(endpoint + query, { cache: 'no-store', ...options, ...(!query && {headers:{...options.headers,'X-Routine-Job-Sources':'1'}}) }));
+      const headers = (!query || query === '?entry=1')
+        ? { ...options.headers, 'X-Process-Routine-Sources': 'index-v1' } : options.headers;
+      ({ response: r, value: v } = await routineJSON(endpoint + query, { cache: 'no-store', ...options, headers }));
     } catch (error) {
       assertCurrent();
       if (error.response) {
@@ -415,7 +418,9 @@
     }
     assertCurrent();
     if (!r.ok){readPause.denied(kind,r.status,pauseOwner,()=>read(query));throw Object.assign(Error(v.error || 'FQC_READ_FAILED'),{status:r.status});}
-    if(!query)expandRoutineJobs(v);
+    if (query === '?entry=1' && v.control && owner.actor && v.identity?.id !== owner.actor)
+      throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');
+    if (!query || query === '?entry=1') expandRoutineJobs(v);
     readPause.success(kind,pauseOwner);
     if(kind==='state'&&observeReceipt&&!(query==='?entry=1'&&(v.enabled===false||v.pageDraftLayout==='page-v1')))receiptObserveRead(v,owner);
     // Observing a document enables per-tab attribution, but never claims its

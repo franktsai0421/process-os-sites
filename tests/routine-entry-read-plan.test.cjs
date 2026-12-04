@@ -286,3 +286,42 @@ void test('disabled and page-v1 entry do not open the document layout catalogs',
     assert.equal(f.events.some(e=>e.kind==='get'&&catalogs.includes(e.key)),false);
   }
 });
+
+void test('compact entry sends exact current and historical sources once and keeps legacy jobs independent', async t => {
+  const f=await fixture({format:'records'});
+  t.after(()=>f.close());
+  const model=f.load('lib/routine-fqc.ts');
+  await f.mutate(values=>{
+    const users=JSON.parse(values.platformUsers);
+    users[0].accessOverrides['routine.view']=true;
+    values.platformUsers=JSON.stringify(users);
+    values.routineFqcEnabled='1';
+    const q=JSON.parse(values.qualityMasterControl),version=q.libraries.fqc.versions[0];
+    version.updatedAt='2026-01-01T00:00:00Z';
+    version.snapshot.items[0].rule={cadence:'time',timeFrequency:'monthly'};
+    values.qualityMasterControl=JSON.stringify(q);
+    const c=model.emptyRoutine(),sources=model.routineSources({values});
+    const [job]=model.schedulePreview(c,sources,'2026-11-01','2026-11-01');
+    assert.ok(job);
+    const old={...job,id:'old-1',source:{...job.source,description:'Previously signed standard'}};
+    c.jobs=[job,old,{...old,id:'old-2'}];
+    values.routineFqcControl=JSON.stringify(c);
+  });
+  const get=async (selector,compact)=>{
+    const r=await f.load(route).GET(new Request('https://fixture.invalid/api/routine-fqc'+selector,{
+      headers:{cookie:f.cookies.editor,...(compact?{'X-Process-Routine-Sources':'index-v1'}:{})},
+    }));
+    assert.equal(r.status,200);return r.json();
+  };
+  for(const selector of ['?entry=1','']){
+    const full=await get(selector,false), compact=await get(selector,true);
+    assert.equal(compact.jobSourceEncoding,'index-v1');
+    assert.equal(compact.jobSourceSnapshots.length,1);
+    assert.equal(compact.control.jobs[1].source,compact.control.jobs[2].source);
+    const snapshots=compact.sources.concat(compact.jobSourceSnapshots);
+    for(const job of compact.control.jobs)job.source=structuredClone(snapshots[job.source]);
+    delete compact.jobSourceEncoding;
+    delete compact.jobSourceSnapshots;
+    assert.deepEqual(compact,full);
+  }
+});

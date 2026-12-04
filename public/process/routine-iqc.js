@@ -101,7 +101,7 @@
   }
   async function load(v) {
     const expand=window.RoutineFQCUI?.expandRoutineJobs;
-    const next=await call(v,endpoint,expand?{headers:{'X-Routine-Job-Sources':'1'}}:{});
+    const next=await call(v,endpoint,expand?{headers:{'X-Process-Routine-Sources':'index-v1'}}:{});
     expand?.(next);
     if(window.ProcessSync?.identity?.id && next.identity.id!==window.ProcessSync.identity.id)throw Error('ACCOUNT_CHANGED');
     v.data=next;
@@ -1624,7 +1624,7 @@
             if(index==='1'){switchModule(pair,'iqc');return;}
             if(index==='2'&&moldEnabled(pair.review)){switchModule(pair,'mold');return;}
             const ready=switchModule(pair,'fqc');
-            if(index==='2')Promise.resolve(ready).then(()=>pair.fqc.querySelector(pair.review?'[data-review-module="2"]':'[data-module="2"]')?.click());
+            if(index==='2')void Promise.resolve(ready).then(()=>pair.fqc.querySelector(pair.review?'[data-review-module="2"]':'[data-module="2"]')?.click());
           }});
         pair.ready.calibration=pair.calibrationPage.ready;
       }else pair.ready.iqc=Promise.resolve(mount(pair.iqc,pair.review));
@@ -1751,7 +1751,13 @@
         await request.promise;
       }finally{if(moldRead===request)moldRead=null;}
     }
-    return {paint,recordIqc,recordCalibration,recordMold,refreshCalibration,refreshMold,refresh,total,reset(){observer?.disconnect();iqc=fqc=badge=observer=read=cal=calRead=mold=moldRead=null;}};
+    function ensureEquipmentCounts(){
+      // Initial render can precede identity establishment. A successful count
+      // from this delivery already belongs to this badge; failed reads may retry.
+      if(!cal||!sameOwner(cal.pin))void refreshCalibration().catch(()=>{});
+      if(!mold||!sameOwner(mold.pin))void refreshMold().catch(()=>{});
+    }
+    return {paint,recordIqc,recordCalibration,recordMold,refreshCalibration,refreshMold,ensureEquipmentCounts,refresh,total,reset(){observer?.disconnect();iqc=fqc=badge=observer=read=cal=calRead=mold=moldRead=null;}};
   }
   function attach(original) {
     approvalBadge=approvalCounts(original);
@@ -1775,8 +1781,7 @@
     // Re-read the numeric badge only after the approval destination is ready.
     window.addEventListener('process-destination-ready',()=>{
       if(document.querySelector('#approval-tab-routine')&&window.hasPermission?.('routine.view')){
-        void approvalBadge.refreshCalibration().catch(()=>{});
-        if(moldEnabled(true))void approvalBadge.refreshMold().catch(()=>{});
+        approvalBadge.ensureEquipmentCounts();
       }
     });
     const wrapped={...original,html:()=>pairHtml(original.html(),false),reviewHTML:()=>pairHtml(original.reviewHTML(),true),

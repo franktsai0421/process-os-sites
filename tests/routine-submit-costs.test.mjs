@@ -10,28 +10,28 @@ const {firstMissingRoutinePhoto}=load('lib/routine-fqc-evidence.ts');
 test('only identical response-local sources are referenced and expanded into independent form inputs',()=>{
   const source={id:'same-item',versionId:'same-version',products:[{code:'old'}],photos:['old-evidence']};
   const jobs=[source,structuredClone(source),{...source,photos:['different-evidence']},structuredClone(source)]
-    .map((source,index)=>({id:String(index),source}));
-  const before=structuredClone(jobs);
-  assert.equal(routineJobPayload(jobs,false).jobs,jobs);
-  const payload=JSON.parse(JSON.stringify(routineJobPayload(jobs,true)));
-  assert.equal(payload.jobs[1].source,0);
-  assert.deepEqual(payload.jobs[2].source,jobs[2].source);
-  assert.equal(payload.jobs[3].source,0);
-  const expand=fixture().win.RoutineFQCUI.expandRoutineJobs;
-  expand(payload);
-  assert.deepEqual(structuredClone(payload),{jobs:before});
-  payload.jobs[1].source.products[0].code='local edit';
-  assert.deepEqual(payload.jobs[0],before[0]);
-  assert.deepEqual(structuredClone(payload.jobs[3]),before[3]);
+    .map((source,index)=>({id:String(index),itemId:source.id,source}));
+  const before=structuredClone(jobs), expand=fixture().win.RoutineFQCUI.expandRoutineJobs;
+  assert.equal(routineJobPayload(jobs,[],false).jobs,jobs);
+  for (const nested of [false,true]) {
+    const {jobs:encoded,...encoding}=routineJobPayload(jobs,nested?[source]:[],true);
+    assert.equal(encoded[1].source,0);
+    assert.equal(encoded[2].source,1);
+    const payload=JSON.parse(JSON.stringify(nested?{...encoding,sources:[source],control:{jobs:encoded}}:{...encoding,jobs:encoded}));
+    expand(payload);
+    const restored=(payload.control??payload).jobs;
+    assert.deepEqual(structuredClone(restored),before);
+    assert.equal(payload.jobSourceEncoding,undefined);
+    restored[1].source.products[0].code='local edit';
+    assert.deepEqual(structuredClone(restored[0]),before[0]);
+    assert.deepEqual(structuredClone(restored[3]),before[3]);
+  }
   assert.deepEqual(jobs,before);
-  for(const source of [false,null,[]]){
-    const legacy=[...jobs,{source}];
-    assert.equal(routineJobPayload(legacy,true).jobs,legacy);
+  const legacy=[...jobs,{itemId:'legacy',source:2}];
+  assert.equal(routineJobPayload(legacy,[],true).jobs,legacy);
+  for(const [ref,itemId] of [[-1,source.id],[1,source.id],[0.5,source.id],[0,'wrong-item']]){
+    assert.throws(()=>expand({jobSourceEncoding:'index-v1',jobSourceSnapshots:[source],jobs:[{itemId,source:ref}]}));
   }
-  for(const ref of [-1,0,1,1.5]){
-    assert.throws(()=>expand({jobSourceEncoding:1,jobs:[{source:ref}]}));
-  }
-  assert.throws(()=>expand({jobSourceEncoding:1,jobs:[{source},{source:0},{source:1}]}));
 });
 
 test('FQC photo presence preserves input-order failures and checks every unique reference before writing',async()=>{

@@ -311,12 +311,13 @@ export async function GET(request: Request) {
         timezone: 'Asia/Ho_Chi_Minh',
       });
     }
-    const planner = routineJobPayload(fqcPlannerJobs(c, sources), !query.size && request.headers.get('X-Routine-Job-Sources') === '1');
+    const compact = (entry || !query.size) && request.headers.get('X-Process-Routine-Sources') === 'index-v1';
+    const {jobs, ...encoding} = routineJobPayload(fqcPlannerJobs(c, sources), sources, compact);
     return await finishEntry(reply({
-      jobSourceEncoding: planner.jobSourceEncoding,
+      ...encoding,
       control: {
         ...c,
-        jobs: planner.jobs,
+        jobs,
         documents,
         cases: c.cases.map((item) => ({
           ...item,

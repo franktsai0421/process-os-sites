@@ -84,11 +84,11 @@ for(const allowed of [[],['templates.view'],['ab.view','c.view']]){
 function renderCallerFixture({bom=false,routine=false,tab='master'}={}){
  const data=deferred(),bomRead=deferred(),routineCount=deferred(),routineRead=deferred(),calls=[];
  const win={hasPermission:key=>key==='bom.view'?bom:key==='routine.view'?routine:false,ApprovalTabs:{mount(){}},BOMWorkspace:{pendingCount:()=>0,loadReview(){calls.push('bom-review');return bomRead.promise;}},RoutineFQCUI:{pendingCount:()=>0,refreshPending(){calls.push('routine-count');return routineCount.promise;},bindReview(){calls.push('routine-panel');return routineRead.promise;}},ProcessSync:{legacyProcessPendingCount:()=>0}};
- const box={window:win,document:{documentElement:{lang:'zh'},querySelector:()=>null},state:{view:'approval',approvalTab:tab},control:{versions:[]},priorRender(){},approvalSection:()=>'',bindApprovalMaster:()=>calls.push('master-bind'),dataReady:data.promise,URL,location:{href:'https://fixture.invalid/process/'},history:{replaceState(){throw Error('NO_NAVIGATION');}}};
+ const box={window:win,queueMicrotask,document:{documentElement:{lang:'zh'},querySelector:selector=>selector==='.approval-tabs'?{isConnected:true}:null},state:{view:'approval',approvalTab:tab},control:{versions:[]},priorRender(){},approvalSection:()=>'',bindApprovalMaster:()=>calls.push('master-bind'),dataReady:data.promise,URL,location:{href:'https://fixture.invalid/process/'},history:{replaceState(){throw Error('NO_NAVIGATION');}}};
  vm.createContext(box);vm.runInContext(renderCaller,box);box.render();return{box,calls,data,bomRead,routineCount,routineRead};
 }
 for(const bom of [false,true])for(const routine of [false,true]){
- const f=renderCallerFixture({bom,routine});assert.deepEqual(f.calls,['master-bind',...(bom?['bom-review']:[]),...(routine?['routine-count']:[])]);
+ const f=renderCallerFixture({bom,routine});await drain();assert.deepEqual(f.calls,['master-bind',...(bom?['bom-review']:[]),...(routine?['routine-count']:[])]);
  let ready=false;f.box.approvalReady.then(()=>{ready=true;});await drain();assert.equal(ready,false);f.data.resolve();await drain();assert.equal(ready,!bom,'only authorized foreground BOM read joins readiness');if(bom){f.bomRead.resolve();await drain();assert.equal(ready,true);}await f.box.approvalReady;assert.equal(ready,true,'unresolved routine background count never blocks master readiness');compositionCases++;
 }
 {

@@ -14,7 +14,7 @@ import {accessEventSources} from '@/public/process/access-event-protocol.mjs';
 export async function GET(request:Request){
   try{
     const identityReadToken=createIdentityReadToken();
-    const auth=await readState({keys:[...identityKeys],identityReadToken}),before=await companyReader(request,auth);
+    const auth=await readState({keys:[...identityKeys],identityReadToken,aggregateReadAhead:true}),before=await companyReader(request,auth);
     if(!before)return Response.json({error:'LOGIN_REQUIRED'},{status:401,headers:responseHeaders});
     // Availability only, never an account permission or a private-store read.
     const features={moldInspection:moldInspectionAvailable(request),moldInspectionReset:moldInspectionResetAvailable(request),pieceCalibration:(env as typeof env & {PIECE_CALIBRATION_ENABLED?:string}).PIECE_CALIBRATION_ENABLED==='1',webFeedback:(env as typeof env & {WEB_FEEDBACK_ENABLED?:string}).WEB_FEEDBACK_ENABLED==='1'};
