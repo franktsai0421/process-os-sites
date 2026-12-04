@@ -1,0 +1,35 @@
+# 資料備份與還原
+
+Frank 以平台帳號登入後，在資料後台上方、網頁問題回報正下方開啟此頁。伺服器以既有平台工作階段、有效且唯一的主要管理員帳號和獨立的 `PROCESS_IMPORT_OWNER_ID` 比對穩定 ID。一般 ADMIN、同名使用者及缺少綁定時均拒絕。直接進入目的頁及所有操作都會重新驗證。
+
+## 匯出與涵蓋範圍
+
+一次匯出一個未加密的 `.backup` 檔。請在私人位置保存。下載狀態代表本瀏覽器已接收完整檔案並交給瀏覽器下載，磁碟存檔由瀏覽器管理。另一個時間來自目前 D1 實際保留的最後一份歷史快照。
+
+- 五個資料表為 `shared_state`、`state_backups`、`web_feedback_store`、`access_events`、`access_event_exports`。已知登入、撤銷、擁有者初始化與傳輸紀錄屬於各站自己的安全與作業狀態。
+- 顯式匯出時列舉 R2 中繼資料，再從目前及所有保留的歷史快照驗證內容定址的 documents、工作草稿、已儲存及待審資料、audit、allocations 與 legacy sources。支援既有 inline、snapshot、records 及 chunked 格式。排除已知的內部傳輸副本及可重新衍生的投影。保留所有可驗證且屬於業務範圍的獨立媒體。模具點檢與分件校準各自使用獨立的 evidence namespace，參考縮圖分別指向模具設備及檢具設備。
+- 依 SHA、關聯、報表 ZIP 結構及允許的格式驗證物件。遇到缺少／無法分類的引用、不明資料表／容器、無法安全移轉的 metadata 或超限時拒絕。V143 舊匯出拒絕的具體物件尚未辨識；現有站的檔案完整性須在授權的唯讀操作中驗證。
+- 檔案內的帳號、角色、覆寫權限與歷史人員 ID 可攜。結構化密碼、雜湊、工作階段、金鑰與個別站點控制資料會剔除或使不安全的容器被拒絕。人工輸入的文字、截圖與業務附件仍屬敏感資料。
+- 來源所有 D1 根、R2 inventory/ETag 和授權均經最後比對，成功才送出完整結束標記。匯出、預覽皆唯讀。一般 bootstrap、導覽、讀取與送審不會掃描備份。
+
+## 新隔離站點
+
+來源與目標須為不同的實際 Site project 和 HTTPS origin，具獨立空白的 D1/R2。站點管理方必須先完成獨立佈建與擁有者設定。相容性限於相同的程式 commit 與支援的資料表結構。設定 `PROCESS_BACKUP_FRESH_PROJECT_ID` 為該新專案的編譯 project ID。程式內既有的共享 TEST project ID 永遠無法使用此模式。
+
+1. 以獲准的初始化程序設定 `PROCESS_IMPORT_ORIGIN`、獨立的 target fingerprint、`PROCESS_IMPORT_MANIFEST_SHA256`（來自受信任的來源匯出完成畫面）、`PROCESS_PROGRAM_COMMIT`、owner ID 及該站自己的 session signer。開啟 import 與 session revocation，停用 demo login 與 release。不得重用來源 signer 或與舊傳輸／退休活動混用。
+2. 使用既有的一次性 owner bootstrap 在空目標建立 Frank 帳號；關閉 bootstrap 與移除一次性 secret。依照既有的 `PROCESS_IMPORT_CAPACITY_JSON` 格式提供同一 project/fingerprint、24 小時內的可用 D1/R2 容量與核對依據。預覽及還原皆檢查容量。預估保留至少 1 GiB R2 空間並計入序列化 D1 資料的四倍和 1 MiB 緩衝。
+3. 登入隔離站後開啟 `/api/site-backup?action=page`。選取「空白的新隔離站點」與一個備份檔。預覽完整驗證該檔後，輸入完整目標 origin 並勾選獨立確認。簽章預覽收據綁定此工作階段、檔案及目標，有效十分鐘。
+4. R2 使用條件式新增和讀回比對。一般流量在暫存期間仍關閉。全部成功後，以一個 D1 transaction 核對 owner、工作階段、初始化紀錄及修訂，安裝業務資料並啟用站點。保留目標 owner 的 scrypt 憑證與安全狀態。其他匯入帳號沒有憑證，停用狀態保留。Frank 以既有「使用者與權限」為需要存取的同仁設定新密碼。
+5. 不確定結果時重開管理頁查看目標狀態。active 的目標拒絕再次匯入。desktop-staging 仍隔離；由站點管理者核對相同檔案與目標後可重新預覽，完整驗證既有暫存 bytes。持續隔離並另行處理衝突的暫存物件。此功能不刪除或覆蓋既有媒體。目標未啟用時必須維持 import 可見性閘門。
+
+## 目前站點復原
+
+提供同一 Site/project/origin/程式與檔案格式的唯讀預檢、檔案與目前修訂，並說明備份後草稿、送審、核准與附件更新將被取代。還原 API 無條件拒絕此模式。既有架構尚無可涵蓋所有 writer 的維護凍結、已驗證的完整 rollback、跨 D1/R2 的安全切換，以及依穩定 ID 保留目前憑證／安全狀態的程序；不能據此進行原站復原。[寫入端盤點、故障注入與啟用條件](SAME_SITE_RECOVERY_READINESS.md)。
+
+## 容量、驗證與程式回退
+
+V1 上限為完整檔案 512 MiB、單一 R2 物件 32 MiB、清單 12 MiB、清單中的物件合計 10,000、每表 10,000 列及最多 110,000 筆 R2 inventory。日期、JSON escaping、內嵌 documents 與檔案 header 佔用清單容量。每個頁面操作逾時十分鐘。匯入完整檔案會在預覽及確認時各上傳一次。瀏覽器記憶體、平台 request body、Worker CPU、subrequests、D1 statement/transaction 限制可能更早拒絕。實際託管容量、速度與吞吐量仍待驗證。
+
+- 原生整合測試 `node --test tests/site-backup-native.test.mjs` 使用兩組暫時的 workerd、D1 與 R2。設 `BACKUP_BROWSER_RESTORE=1`、裝好 Playwright Chromium（或提供 `CHROMIUM_PATH`）可由瀏覽器完成隔離目標的預覽、輸入與確認。涵蓋中斷、同檔重試及權限驗證。
+- 編譯後以相同 `PROCESS_PROGRAM_COMMIT` 執行 `node tests/site-backup-browser.mjs`，測試資料後台實際導覽、下載、兩語版面與目前站點預檢。
+- 共享 TEST 只部署已審核程式。保留既有綁定、資料及登入設定；勿啟用隔離目標設定。用允許的唯讀檢查確認 owner／非 owner 及匯出。回退是重新發佈前一個已知良好程式版本及既有設定。此功能不含 schema migration，也不以資料還原作為程式回退。

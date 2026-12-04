@@ -1,0 +1,16 @@
+ .site-backup,.sb-dialog,.backup-standalone{font-family:inherit;color:#172b44}
+.site-backup{padding:clamp(12px,2vw,28px);display:grid;gap:20px;min-width:0;overflow-wrap:anywhere}
+.site-backup h1,.site-backup h2,.sb-dialog h2{margin:0;line-height:1.35;color:#162945}.site-backup h1{font-size:clamp(24px,2.6vw,34px)}
+.site-backup h2,.sb-dialog h2{font-size:21px}.site-backup p,.sb-dialog p{line-height:1.6;margin:0}
+.sb-info{margin:0;display:flex;flex-wrap:wrap;gap:18px 32px;padding:16px 20px;border:1px solid #d8e1eb;border-radius:10px;background:#f4f7fb}
+.sb-info dt{font-size:13px;color:#4b6076}.sb-info dd{margin:3px 0 0;font-weight:650}
+.sb-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
+.sb-card,.sb-dialog{border:1px solid #d4deea;background:white;border-radius:12px;padding:clamp(16px,2vw,26px)}
+.sb-card{display:grid;gap:16px}.sb-card fieldset{margin:0;padding:0;border:0}.sb-card legend,.sb-file,.sb-dialog label{font-weight:600}
+.sb-choice,.sb-file,.sb-dialog label{display:flex;align-items:center;gap:9px;min-height:44px}.sb-file,.sb-dialog label:not(.sb-choice){flex-direction:column;align-items:stretch}.sb-file input,.sb-dialog input[type=text]{min-width:0;width:100%;max-width:100%;box-sizing:border-box;border:1px solid #91a3b7;padding:10px;border-radius:6px;font:inherit}
+.sb-primary,.sb-secondary,.backup-standalone nav button{border-radius:7px;font:inherit;font-weight:650;cursor:pointer;min-height:44px;padding:9px 16px}
+.sb-primary{border:1px solid #174d86;background:#184d80;color:white}.sb-secondary,.backup-standalone nav button{background:white;border:1px solid #8195ad;color:#203a58}
+.site-backup button:disabled,.sb-dialog button:disabled{opacity:.55;cursor:default}.site-backup :focus-visible,.sb-dialog :focus-visible{outline:3px solid #b27400;outline-offset:3px}
+.sb-message{color:#394f68}.sb-message:empty{display:none}.sb-dialog{width:min(490px,calc(100vw - 32px));max-height:85vh;box-sizing:border-box;overflow:auto}.sb-dialog>*+*{margin-top:12px}.sb-dialog button+button{margin-left:8px}.sb-dialog::backdrop{background:#182c4599}
+.backup-standalone{font-family:system-ui,sans-serif;background:#f5f7fb;margin:0 auto;padding:20px;max-width:1180px}.backup-standalone nav{text-align:right}
+@media(max-width:720px){.sb-grid{grid-template-columns:minmax(0,1fr)}.sb-info{display:grid;gap:12px}.site-backup{padding:10px;gap:14px}}

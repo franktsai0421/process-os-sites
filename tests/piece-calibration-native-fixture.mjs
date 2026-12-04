@@ -15,7 +15,7 @@ export const photoBytes=pixel();
 export async function setup(enabled='1',reset='1',{transfer=true,restartable=false,externalTarget=false,legacyMethods=false,legacyAnnualTarget=false,sparePiece=false}={}){
  const secret=randomBytes(32).toString('hex'),password=randomBytes(24).toString('hex'),salt=randomBytes(24);
  const passwordHash='scrypt$32768$8$3$'+salt.toString('hex')+'$'+scryptSync(password,salt,64,{N:32768,r:8,p:3,maxmem:64*1024*1024}).toString('hex');
- const settings={restartable,syntheticBindings:{PROCESS_SESSION_SECRET:secret,PROCESS_IMPORT_ENABLED:'0',PIECE_CALIBRATION_ENABLED:enabled,PIECE_CALIBRATION_RESET_ENABLED:reset}};
+ const settings={restartable,syntheticBindings:{PROCESS_IMPORT_OWNER_ID:'frank',PROCESS_SESSION_SECRET:secret,PROCESS_IMPORT_ENABLED:'0',PIECE_CALIBRATION_ENABLED:enabled,PIECE_CALIBRATION_RESET_ENABLED:reset}};
  let f=await createRootEntryFixture(settings);
  const bucket=await f.mf.getR2Bucket('STATE_ARCHIVE'),load=require('../scripts/ipqc-ab-import-harness.cjs')({STATE_ARCHIVE:bucket});
  const staff=(id,cells)=>({id,name:'Synthetic '+id,role:'staff',enabled:true,authMode:'platform',authEpoch:1,accessOverrides:Object.fromEntries(accessKeys.map(key=>[key,cells.includes(key)]))});

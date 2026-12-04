@@ -1,3 +1,4 @@
+import {backupOwner} from '@/lib/site-backup-owner.mjs';
 import {readState,identity,can,responseHeaders} from '@/lib/process-state';
 import {snapshotCapabilities} from '@/lib/snapshot-contract.mjs';
 import {env} from 'cloudflare:workers';
@@ -10,6 +11,7 @@ export async function GET(request:Request) {
   if(!actor)return Response.json({error:'LOGIN_REQUIRED'},{status:401,headers:responseHeaders});
   if(actor.role!=='admin'||actor.sessionType!=='platform'||!await can(request,state,'master.export'))return Response.json({error:'SNAPSHOT_PERMISSION_REQUIRED'},{status:403,headers:responseHeaders});
   if(new URL(request.url).searchParams.get('action')==='export'){
+    if(!backupOwner(actor,(env as {PROCESS_IMPORT_OWNER_ID?:string}).PROCESS_IMPORT_OWNER_ID,state.values.platformUsers))return Response.json({error:'BACKUP_OWNER_REQUIRED'},{status:403,headers:responseHeaders});
     const programCommit=(env as {PROCESS_PROGRAM_COMMIT?:string}).PROCESS_PROGRAM_COMMIT;
     if(!/^[a-f0-9]{40}$/.test(programCommit||''))return Response.json({error:'SNAPSHOT_PROGRAM_COMMIT_REQUIRED'},{status:503,headers:responseHeaders});
     try{
