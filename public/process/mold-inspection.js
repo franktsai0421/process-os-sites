@@ -500,7 +500,8 @@ async function upload(file,input){
 async function api(cmd,select={}){
  if(!context.current())throw Error('DELIVERY_SUPERSEDED');
  const q=new URLSearchParams({view:context.review?'review':'list',...select});
- const res=await fetch(cmd?apiPath:apiPath+'?'+q,cmd?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:state.revision,...cmd})}:{cache:'no-store'});
+ const readback=cmd&&['save','submit','withdraw','approve','return'].includes(cmd.action)?'?readback='+(context.review?'review':'list'):'';
+ const res=await fetch(cmd?apiPath+readback:apiPath+'?'+q,cmd?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:state.revision,...cmd})}:{cache:'no-store'});
  const body=await res.json().catch(()=>null);
  if(!res.ok){const err=Error(body?.error||String(res.status));err.http=res.status;err.blockers=body?.blockers;throw err;}
  if(!body)throw Error('INVALID_RESPONSE');
@@ -546,9 +547,9 @@ function addReadPieces(data){
  for(const row of [...(data.items||[]),...(data.archive||[])])pieceIndex.set(row.id,row);
  indexPieceLabels(pieceIndex.values());
 }
-async function sync({verify=null,reviewReceipt=null}={}){
+async function sync({verify=null,reviewReceipt=null,receipt=null}={}){
  const seq=++gen,focus=!context.review&&verify;
- const next=assertRead(await api(null,focus?{focus}:{}));
+ const next=assertRead(receipt?.readback&&receipt.readback.revision===receipt.revision?receipt.readback:await api(null,focus?{focus}:{}));
  if(!Array.isArray(next.items)||!Array.isArray(next.archive)||!Array.isArray(next.docs)||!Array.isArray(next.actions))throw Error('INVALID_RESPONSE');
  // Review detail exists only while pending. Refresh the authorized queue, never
  // fetch a now-closed document using review scope or fall back to broader access.
@@ -655,7 +656,7 @@ async function act(button){
    const returned=context.review&&cmd.action==='return';
    const expected={newPlan:'draft',save:'draft',submit:'pending',withdraw:'draft'}[cmd.action];
    if(returned&&(response.doc!==cmd.doc||response.revision!==state.revision+1))throw Error('READBACK');
-   const doc=await sync({verify:expected?(cmd.doc||response.doc):null,reviewReceipt:returned?response:null});
+   const doc=await sync({verify:expected?(cmd.doc||response.doc):null,reviewReceipt:returned?response:null,receipt:response});
    if(expected&&(!doc||doc.status!==expected||cmd.action==='save'&&!doc.saved))throw Error('READBACK');
    if(cmd.action==='save'&&doc.kind==='plan'&&(doc.start!==cmd.start||doc.end!==cmd.end))throw Error('READBACK');
    if(cmd.scheduled!==undefined&&(scheduleValue(doc.scheduled)!==cmd.scheduled||(cmd.scheduledEnd?scheduleValue(doc.scheduledEnd)!==cmd.scheduledEnd:!['',cmd.scheduled].includes(scheduleValue(doc.scheduledEnd)))))throw Error('READBACK');
@@ -677,7 +678,7 @@ async function approve(button){
    const receipt=await api({action:'approve',doc:doc.id,revision:intent.revision,selfConfirmed:true});
    accepted=receipt.doc===doc.id&&receipt.revision===intent.revision+1;
    if(!accepted)throw Error('INVALID_RECEIPT');
-   uncertain.set(doc.id,{revision:receipt.revision,ack:true,label:humanDoc(doc)});await sync();
+   uncertain.set(doc.id,{revision:receipt.revision,ack:true,label:humanDoc(doc)});await sync({receipt});
    if(uncertain.has(doc.id))notify(t('尚未讀回核准狀態，請重新讀取。','Chưa xác minh được trạng thái, hãy tải lại.'),'check');
  }catch(error){
    if(error.message==='AUTHORITY_CHANGED'||[401,403,404].includes(error.http)){readFailure(error);return;}

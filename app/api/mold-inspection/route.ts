@@ -1,3 +1,4 @@
+import {inspectionReadback} from '@/lib/routine-inspection-readback';
 import {env} from 'cloudflare:workers';
 import {readState,readSharedStateRow,createMoldInspectionPermissionPhase,sameOrigin,responseHeaders} from '@/lib/process-state';
 import {prepareMoldInspectionRecords} from '@/lib/state-records';
@@ -72,12 +73,13 @@ async function handle(request:Request,write:boolean){
    projectValue:(key,raw)=>key===masterKey?moldMasterProjection(raw,ledger,cmd?.action.startsWith('reset')?'reset':'active',cmd?.planId):raw},row);
   const raw=masterState.values[masterKey],control=JSON.parse(raw||'{"schemaVersion":1,"activeVersionId":null,"versions":[]}');
   const master=activeMolds(control);
+  const viewActions=(scope:string)=>Object.keys(rights).filter(action=>allowed(action)&&
+   (scope==='review'?['approve','return'].includes(action):!['approve','return'].includes(action)));
   if(!cmd){
    const projection=moldReadProjection(ledger,master,today,{view,toolId,piece,document,focus});
    if(!await phase.current())return reply({error:'FORBIDDEN'},403);
    if(!projection)return reply({error:'DOCUMENT'},404);
-   const actions=Object.keys(rights).filter(action=>allowed(action)&&
-     (view==='review'?['approve','return'].includes(action):!['approve','return'].includes(action)));
+   const actions=viewActions(view);
    return reply({revision,today,identityId,pendingCount,actions,photoUploadAllowed:actions.includes('save'),...projection});
   }
   const now=new Date().toISOString();
@@ -108,7 +110,20 @@ async function handle(request:Request,write:boolean){
   if(!await phase.current())return reply({error:'FORBIDDEN'},403);
   const result=await env.DB.prepare('UPDATE shared_state SET revision=?, "values"=?, updated_at=? WHERE id=1 AND revision=? AND "values"=?')
    .bind(revision+1,encoded,now,revision,row.values).run();
-  return result.meta.changes===1?reply({revision:revision+1,...(doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})}):reply({error:'REVISION'},409);
+  if(result.meta.changes!==1)return reply({error:'REVISION'},409);
+  const readback=query.get('readback'),review=['approve','return'].includes(cmd.action);
+  if(doc&&(review?readback==='review':readback==='list'&&['save','submit','withdraw'].includes(cmd.action))){
+   const bundle=await inspectionReadback(revision+1,encoded,async committed=>{
+    const stored=await readState({keys:[moldLedgerKey]},committed);
+    const ledger=readLedger(stored.values[moldLedgerKey]),today=vietnamToday();
+    const projection=moldReadProjection(ledger,master,today,{view:readback!,focus:review?null:doc});
+    if(!projection||!await phase.current())return null;
+    const actions=viewActions(readback!);
+    return {revision:committed.revision,today,identityId,pendingCount:moldPendingCount(ledger),actions,photoUploadAllowed:actions.includes('save'),...projection};
+   });
+   if(bundle)return Response.json({revision:revision+1,doc,readback:bundle.view},{headers:{...responseHeaders,'Server-Timing':'readback;dur='+bundle.duration.toFixed(1)}});
+  }
+  return reply({revision:revision+1,...(doc?{doc}:{}),...(cmd.action==='reset'?{resetAppliedAtRevision:revision+1}:{})});
  }catch(e){
   if(e instanceof ResetConflict)return reply({error:e.message,blockers:e.blockers},409);
   const code=e instanceof Error?e.message:'';
