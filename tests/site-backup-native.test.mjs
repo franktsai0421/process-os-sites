@@ -3,12 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {createReadStream,createWriteStream} from 'node:fs';
+import {pipeline} from 'node:stream/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {build} from 'esbuild';
 import {Miniflare,Log,LogLevel} from 'miniflare';
 import {columns,inspectBackupSchema,limits,openArchive} from '../lib/site-backup-format.mjs';
+import {portableJson} from '../lib/site-backup-graph.mjs';
 import {denyLocalWorkerOutbound} from '../lib/local-worker-outbound.mjs';
 
 const hash=v=>createHash('sha256').update(v).digest('hex');
@@ -53,7 +56,7 @@ async function isolated(t,name,bindings={},pause){
   async function send(route,{method='GET',cookie='',body,headers={}}={}){
     const outgoing=new Headers({Cookie:cookie,...(method==='GET'?{}:{Origin:origin,'Content-Type':'application/json'})});
     for(const [key,value] of Object.entries(headers))outgoing.set(key,value);
-    return mf.dispatchFetch(origin+route,{method,redirect:'manual',headers:outgoing,...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)?body:JSON.stringify(body)})});
+    return mf.dispatchFetch(origin+route,{method,duplex:'half',redirect:'manual',headers:outgoing,...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)||body?.pipe?body:JSON.stringify(body)})});
   }
   const login=(id,password)=>send('/api/platform-login',{method:'POST',body:{id,password}});
   async function cookie(id,password){const r=await login(id,password);await ok(r);return r.headers.get('Set-Cookie').split(';')[0];}
@@ -99,6 +102,40 @@ async function seed(source){
   await source.bucket.put('access-events/v1/exports/'+reportId+'.zip',report,{httpMetadata:{contentType:'application/zip'}});
   return {password,docId,oldId,oldImage,values,reportId,checkpointKey};
 }
+// Build immutable historical process documents with stable actors, per-piece
+// inspection evidence and a nested record reference. The redacted leaf hashes
+// are computed independently of the exporter.
+async function addLargeHistory(source,sample,count=18){
+  const expected=new Map();
+  async function store(prefix,value){
+    const text=JSON.stringify(value),digest=hash(text),key=prefix+'/'+digest+'.json';
+    await source.bucket.put(key,text,{httpMetadata:{contentType:'application/json'}});
+    return {key,sha256:digest};
+  }
+  for(let i=0;i<count;i++){
+    const id='bulk-'+String(i).padStart(2,'0');
+    const leaf={id,actor:'employee',status:'approved',rows:Array.from({length:160},(_,n)=>({
+      piece:id+'-'+n,observations:'合成的歷史檢驗紀錄。'.repeat(230),photos:[sample.oldId],referencePhotoId:sample.docId}))};
+    const clean=JSON.stringify(leaf),ref=await store('state-records/v1',{...leaf,password:'fixture-private-frame-value'});
+    const wrapper={moldInspectionLedger:JSON.stringify({docs:[{__immutableBody:ref}]})};
+    const root=await store('snapshots',wrapper);
+    await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind(id,i,JSON.stringify({__processR2:root}),'synthetic','employee','2025-12-01').run();
+    expected.set(id,hash(clean));
+  }
+  return expected;
+}
+
+function unpackForTest(data){
+  const prefixSize='PROCESS-OS-BACKUP/2\n00000000\n'.length;
+  const size=Number(data.subarray(prefixSize-9,prefixSize-1).toString()),manifest=JSON.parse(data.subarray(prefixSize,prefixSize+size));
+  let at=prefixSize+size;
+  const take=item=>{const part=data.subarray(at,at+item.size);at+=item.size;return part;};
+  return {manifest,media:manifest.media.map(take),frames:manifest.frames.map(take),size};
+}
+function assembleForTest(m,parts,version=2){
+  const h=Buffer.from(JSON.stringify(m));
+  return Buffer.concat([Buffer.from('PROCESS-OS-BACKUP/'+version+'\n'+String(h.length).padStart(8,'0')+'\n'),h,...parts,Buffer.from('\nPROCESS-OS-BACKUP-COMPLETE/'+version+'\n')]);
+}
 async function restoreFromBrowser(dst,cookie,data){
   const {chromium}=await import('playwright');
   const programPath=process.env.CHROMIUM_PATH;
@@ -108,6 +145,7 @@ async function restoreFromBrowser(dst,cookie,data){
     const split=cookie.indexOf('=');
     await context.addCookies([{name:cookie.slice(0,split),value:cookie.slice(split+1),url:dst.origin,secure:true,httpOnly:true}]);
     // Route the synthetic HTTPS origins to their real Worker in-process.
+    let activationResult;
     await context.route('**/*',async route=>{
       const request=route.request(),url=new URL(request.url());
       if(url.origin!==dst.origin)return route.abort();
@@ -115,7 +153,9 @@ async function restoreFromBrowser(dst,cookie,data){
         return route.fulfill({body:await fs.readFile('public'+url.pathname),contentType:url.pathname.endsWith('.css')?'text/css':'text/javascript'});
       }
       const headers=await request.allHeaders(),response=await dst.send(url.pathname+url.search,{method:request.method(),cookie:headers.cookie,headers,body:request.postDataBuffer()??undefined});
-      return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
+      const body=Buffer.from(await response.arrayBuffer());
+      if(url.searchParams.get('action')==='restore'&&response.ok)activationResult=JSON.parse(body);
+      return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body});
     });
     const page=await context.newPage();page.setDefaultTimeout(7000);const failures=[];page.on('pageerror',e=>failures.push(e.message));page.on('response',async r=>{if(!r.ok())failures.push([r.status(),(await r.json().catch(()=>({}))).error]);});await page.goto(dst.origin+api+'page');
     assert.equal(await page.locator('input[type=radio]:checked').count(),0);
@@ -129,7 +169,7 @@ async function restoreFromBrowser(dst,cookie,data){
     const result=page.waitForResponse(response=>response.url().endsWith('action=restore'));
     await confirm.click();const response=await result;assert.equal(response.status(),200);
     await page.getByText('隔離站點已完成還原。',{exact:true}).waitFor();
-    return await response.json();
+    return activationResult;
   }finally{await browser.close();}
 }
 await test('owner desktop file round trip through independent workerd D1/R2, current staff login and real permitted/forbidden requests',async t=>{
@@ -138,13 +178,14 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   const boot=await (await ok(await src.send(direct,{cookie:owner}))).json();
   assert.equal(boot.features.siteBackup,true);assert.equal(boot.destination.dataTab,'site-backup');
   await refused(await src.send(direct,{cookie:manager}),403);
-  for(const action of ['page','status','schema-check','export','preview','restore']){
+  for(const action of ['page','status','schema-check','document-check','export','preview','restore']){
     const method=['page','status','schema-check'].includes(action)?'GET':'POST';
     await refused(await src.send(api+action,{method,cookie:manager}),403,'BACKUP_OWNER_REQUIRED');
   }
   await refused(await src.send('/api/snapshots?action=export',{cookie:manager}),403);
   await refused(await src.send(api+'status'),401);
   await refused(await src.send(api+'schema-check'),401);
+  await refused(await src.send(api+'document-check',{method:'POST'}),401);
   await src.config({PROCESS_IMPORT_OWNER_ID:''});
   await refused(await src.send(api+'status',{cookie:owner}),403);await refused(await src.send(direct,{cookie:owner}),403);
   await refused(await src.send(api+'schema-check',{cookie:owner}),403);
@@ -189,18 +230,52 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   await src.bucket.put('unclassified/archive.bin','synthetic',{httpMetadata:{contentType:'application/octet-stream'}});
   await refused(await exportFile(),409,'BACKUP_UNSUPPORTED_CONTAINER');
   await src.bucket.delete('unclassified/archive.bin');
+  const small=unpackForTest(Buffer.from(await (await ok(await exportFile())).arrayBuffer()));
+  const legacy={...small.manifest,format:'PROCESS_OS_SITE_BACKUP_V1',documents:{...small.manifest.documents}};
+  small.manifest.frames.forEach((item,i)=>{legacy.documents[item.key]=small.frames[i].toString();});delete legacy.frames;
+  const v1=assembleForTest(legacy,small.media,1);
+  const largeHistory=await addLargeHistory(src,sample);
+  const usage=await (await ok(await src.send(api+'document-check',{method:'POST',cookie:owner}))).json();
+  assert(usage.complete&&usage.documentBytes>limits.header&&usage.largestDocumentBytes<2*1024**2);
   const out=await ok(await exportFile()),digest=out.headers.get('X-Backup-Manifest'),data=Buffer.from(await out.arrayBuffer());
   assert(!data.includes(Buffer.from('0001_synthetic_source_only.sql')));
   assert(!data.includes(Buffer.from('__appgarden_migrations')));
   assert.equal(data.includes(Buffer.from('synthetic-excluded')),false);assert.equal(data.includes(Buffer.from(sample.password)),false);assert.equal(data.includes(Buffer.from('passwordHash')),false);assert.equal(data.includes(Buffer.from('authEpoch')),false);
   const post=(site,actor,action,mode,file=data,extra={})=>site.send(api+action,{method:'POST',cookie:actor,body:file,headers:{'Content-Type':'application/octet-stream','X-Backup-Mode':mode,...extra}});
+  const previewFile=blob=>post(src,owner,'preview','same-site',blob);
+  assert.equal((await (await ok(await previewFile(v1))).json()).restorable,false);
+  const split=unpackForTest(data),manifest=split.manifest;
+  assert.equal(manifest.format,'PROCESS_OS_SITE_BACKUP_V2');
+  t.diagnostic(JSON.stringify({documents:usage.documentCount,documentBytes:usage.documentBytes,largestDocumentBytes:usage.largestDocumentBytes,manifestBytes:split.size,archiveBytes:data.length}));
+  assert(split.size<100000);assert(split.frames.reduce((n,p)=>n+p.length,0)>limits.header);
+  assert(!data.includes(Buffer.from('fixture-private-frame-value')));
+  const headerOnly=assembleForTest(manifest,[]);
+  const swapped=[...small.frames];[swapped[0],swapped[1]]=[swapped[1],swapped[0]];
+  await refused(await previewFile(assembleForTest(small.manifest,[...small.media,...swapped])),409,'BACKUP_DOCUMENT_HASH');
+  const duplicate={...manifest,frames:[...manifest.frames,manifest.frames[0]]};
+  await refused(await previewFile(assembleForTest(duplicate,[])),409,'BACKUP_DOCUMENT_FRAME');
+  const orphan=Buffer.from('{"fixture":"unreferenced"}'),orphanKey='snapshots/'+hash(orphan)+'.json';
+  await refused(await previewFile(assembleForTest({...manifest,frames:[...manifest.frames,{key:orphanKey,size:orphan.length}]},[...split.media,...split.frames,orphan])),409,'BACKUP_UNREACHABLE_DOCUMENT');
+  async function previewExtra(value){
+    const body=Buffer.from(JSON.stringify(value)),sha256=hash(body),key='snapshots/'+sha256+'.json';
+    const history={...small.manifest.tables.state_backups[0],id:'synthetic-frame',values:JSON.stringify({__processR2:{key,sha256}})};
+    const catalog={...small.manifest,tables:{...small.manifest.tables,state_backups:[...small.manifest.tables.state_backups,history]},
+      frames:[{key,size:body.length},...small.manifest.frames]};
+    return previewFile(assembleForTest(catalog,[...small.media,body,...small.frames]));
+  }
+  await refused(await previewExtra({password:'synthetic-poison'}),409,'BACKUP_UNSAFE_DOCUMENT');
+  await refused(await previewExtra({moldInspectionLedger:{docs:[{rows:[{photos:['0'.repeat(64)]}]}]}}),409,'BACKUP_REFERENCE_MISSING');
+  const usersKey=JSON.parse(small.manifest.tables.shared_state[0].values).__processRecords.values.platformUsers.key;
+  const withoutAuthority={...small.manifest,documents:{...small.manifest.documents}};
+  delete withoutAuthority.documents[usersKey];
+  await refused(await previewFile(assembleForTest(withoutAuthority,[])),409,'BACKUP_ACCOUNT_LAYOUT');
   assert.equal((await (await ok(await post(src,owner,'preview','same-site'))).json()).restorable,false);
   await src.config({PROCESS_PROGRAM_COMMIT:'8'.repeat(40)});
-  await refused(await post(src,owner,'preview','same-site'),409,'BACKUP_COMPATIBILITY');
+  await refused(await post(src,owner,'preview','same-site',headerOnly),409,'BACKUP_COMPATIBILITY');
   await src.config({PROCESS_PROGRAM_COMMIT:program});
-  await refused(await post(src,owner,'restore','same-site'),409,'BACKUP_SAME_SITE_DISABLED');
-  await refused(await post(src,owner,'restore','fresh'),409,'BACKUP_FRESH_DISABLED');
-  await refused(await post(src,owner,'restore',''),409,'BACKUP_MODE_REQUIRED');
+  await refused(await post(src,owner,'restore','same-site',headerOnly),409,'BACKUP_SAME_SITE_DISABLED');
+  await refused(await post(src,owner,'restore','fresh',headerOnly),409,'BACKUP_FRESH_DISABLED');
+  await refused(await post(src,owner,'restore','',headerOnly),409,'BACKUP_MODE_REQUIRED');
   const freshId='appgprj_synthetic_target',bootstrapKey=secret(),newOwner=secret();
   const dst=await isolated(t,'target',{PROCESS_BACKUP_FRESH_PROJECT_ID:freshId,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:'https://target.synthetic.invalid',PROCESS_IMPORT_MANIFEST_SHA256:digest,PROCESS_IMPORT_TARGET_FINGERPRINT:secret(),
     PROCESS_OWNER_BOOTSTRAP_ENABLED:'1',PROCESS_OWNER_BOOTSTRAP_SECRET:bootstrapKey,PROCESS_OWNER_BOOTSTRAP_EXPIRES_AT:new Date(Date.now()+300000).toISOString()});
@@ -219,9 +294,9 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   await refused(await dst.send(direct,{cookie:frank}),503);
   await ok(await dst.send(api+'page',{cookie:frank}));
   const headers={'X-Backup-Confirm-Site':dst.origin};
-  await refused(await post(dst,frank,'preview','fresh'),413,'BACKUP_TARGET_CAPACITY');
+  await refused(await post(dst,frank,'preview','fresh',headerOnly),413,'BACKUP_TARGET_CAPACITY');
   await dst.config({PROCESS_IMPORT_CAPACITY_JSON:JSON.stringify({projectId:freshId,targetFingerprint:dst.values.PROCESS_IMPORT_TARGET_FINGERPRINT,checkedAt:new Date().toISOString(),reference:'disposable-fixture',d1AvailableBytes:1e8,r2AvailableBytes:2e9})});
-  await refused(await post(dst,frank,'restore','fresh',data,headers),409,'BACKUP_PREVIEW_REQUIRED');
+  await refused(await post(dst,frank,'restore','fresh',headerOnly,headers),409,'BACKUP_PREVIEW_REQUIRED');
   await refused(await post(dst,frank,'preview','fresh',data.subarray(0,-20)),409,'BACKUP_TRUNCATED');
   assert.equal((await dst.bucket.list()).objects.length,0);
   const preview=await (await ok(await post(dst,frank,'preview','fresh'))).json();
@@ -234,13 +309,13 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   await refused(await dst.send(direct,{cookie:frank}),503);
   const activation=process.env.BACKUP_BROWSER_RESTORE==='1'?await restoreFromBrowser(dst,frank,data):await (await ok(await post(dst,frank,'restore','fresh',data,headers))).json();
   assert.equal(activation.restored,true);
-  await refused(await post(dst,frank,'restore','fresh',data,headers),409,'BACKUP_TARGET_OCCUPIED');
+  await refused(await post(dst,frank,'restore','fresh',headerOnly,headers),409,'BACKUP_TARGET_OCCUPIED');
   const stored=JSON.parse((await dst.db.prepare('SELECT "values" FROM shared_state').first()).values),accounts=JSON.parse(stored.platformUsers);
   assert.equal(accounts.find(u=>u.id==='frank').name,'frank');assert.equal(accounts.find(u=>u.id==='employee').passwordHash,undefined);
   assert.equal(accounts.find(u=>u.id==='inactive').enabled,false);
   const restoredAccount=await dst.bucket.get(stored.__processRecords.values.platformUsers.key);assert.equal(await restoredAccount.text(),stored.platformUsers);
   const histories=(await dst.db.prepare('SELECT * FROM state_backups ORDER BY id').all()).results;
-  assert.deepEqual(histories.map(row=>row.id),['historical-row','older-chunked','older-inline','older-monolith']);
+  assert.deepEqual(histories.map(row=>row.id),[...largeHistory.keys(),'historical-row','older-chunked','older-inline','older-monolith']);
   for(const row of histories){
     assert.equal(row.actor,'employee');
     assert(!row.values.includes(sample.password));
@@ -250,14 +325,20 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
     const parsed=JSON.parse(value);
     return parsed.__processR2?JSON.parse(await (await dst.bucket.get(parsed.__processR2.key)).text()):parsed;
   };
-  for(const row of histories.slice(1)){
+  for(const row of histories.filter(r=>largeHistory.has(r.id))){
+    const outer=await materialize(row.values),ref=JSON.parse(outer.moldInspectionLedger).docs[0].__immutableBody;
+    const body=await (await dst.bucket.get(ref.key)).text();
+    assert.equal(hash(body),largeHistory.get(row.id));assert.equal(ref.sha256,hash(body));
+    assert.equal(JSON.parse(body).rows[0].photos[0],sample.oldId);
+  }
+  for(const row of histories.filter(r=>r.id.startsWith('older-'))){
     const restored=await materialize(row.values);
     assert.equal(JSON.parse(restored.moldInspectionLedger).docs[0].rows[0].photos[0],sample.oldId);
     assert(!restored.platformUsers.includes(sample.password));
     assert(!restored.platformUsers.includes('passwordHash'));
   }
   assert.deepEqual((await targetLedger()).results,targetLedgerBefore);
-  const historical=histories[0];assert.equal(historical.actor,'employee');
+  const historical=histories.find(row=>row.id==='historical-row');assert.equal(historical.actor,'employee');
   const r2Text=async ref=>(await dst.bucket.get(ref.key)).text();
   const oldLedger=JSON.parse(await r2Text(JSON.parse(historical.values).__processRecords.values.moldInspectionLedger));assert.equal(oldLedger.docs[0].rows[0].photos[0],sample.oldId);
   const workflow=JSON.parse(await r2Text(stored.__processRecords.values.publishedProcess)).workflow;assert.equal(workflow.cases[0].actor.id,'employee');assert.equal(workflow.saved.id,'saved');
@@ -275,6 +356,26 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   await refused(await dst.send('/api/user-access',{cookie:staff,method:'POST',body:{baseRevision:8,action:'password',id:'frank',password,confirmation:password}}),403);
   await ok(await dst.login('frank',newOwner));
   assert.equal((await (await ok(await dst.send(api+'status',{cookie:frank}))).json()).freshPhase,'active');
+  // After headers are received, the source changes while the real response
+  // is backpressured. The browser must never see a valid completion marker.
+  const reader=(await ok(await exportFile())).body.getReader();
+  assert(!(await reader.read()).done);
+  await src.db.prepare('UPDATE shared_state SET revision=revision+1 WHERE id=1').run();
+  const marker=Buffer.from('\nPROCESS-OS-BACKUP-COMPLETE/2\n');let tail=Buffer.alloc(0);
+  try{
+    for(;;){
+      const {value,done}=await reader.read();if(done)break;
+      tail=Buffer.concat([tail,Buffer.from(value).subarray(-marker.length)]).subarray(-marker.length);
+    }
+  }catch(error){assert(error instanceof Error);}
+  assert(!tail.equals(marker));
+  const giant=JSON.stringify({fixture:'x'.repeat(limits.document)}),sha256=hash(giant),key='snapshots/'+sha256+'.json';
+  await src.bucket.put(key,giant,{httpMetadata:{contentType:'application/json'}});
+  await src.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind('oversize',1,JSON.stringify({__processR2:{key,sha256}}),'synthetic','employee','2025-12-01').run();
+  const partial=await src.send(api+'document-check',{method:'POST',cookie:owner});assert.equal(partial.status,413);
+  const report=await partial.json();assert.equal(report.complete,false);assert.equal(report.error,'BACKUP_DOCUMENT_WORKING_CAPACITY');
+  assert.equal(report.largestSourceRecordBytes,Buffer.byteLength(giant));assert(!JSON.stringify(report).includes(key));
+  const denied=await exportFile();assert(!denied.headers.has('Content-Disposition'));await refused(denied,413,'BACKUP_DOCUMENT_WORKING_CAPACITY');
 });
 
 await test('same-site preflight refuses activation and the current maintenance flag cannot drain a real writer', {timeout:45000},async t=>{
@@ -373,6 +474,7 @@ await test('owner export includes the last permitted history row and refuses row
     assert.equal(archive.manifest.tables.state_backups.length,limits.rows);
     assert(archive.manifest.tables.state_backups.some(row=>row.id==='synthetic-'+(limits.rows-count.n)));
     for(const item of archive.manifest.media)await archive.read(item.size);
+    for(const item of archive.manifest.frames||[])await archive.read(item.size);
     await archive.finish();
   }finally{await archive.close();}
   await src.db.prepare("INSERT INTO state_backups VALUES('overflow',1,'{}','limit','employee','2026-01-01')").run();
@@ -388,4 +490,43 @@ await test('owner export includes the last permitted history row and refuses row
   // These rows fit the raw byte budget; escaping their JSON in the archive does not.
   await src.db.prepare(`UPDATE state_backups SET "values"=json_object('description',replace(hex(zeroblob(240000)),'0',char(92))) WHERE id IN (SELECT id FROM state_backups ORDER BY id LIMIT 9)`).run();
   await capacityRefusal('BACKUP_HEADER_CAPACITY');
+});
+
+await test('portable JSON preserves safe formatting and drops bytes lost by the parser',()=>{
+  const spaced=' { "label" : "x y", "id":2 } ';
+  assert.equal(portableJson(spaced,JSON.parse(spaced)),spaced);
+  const duplicate='{"detail":{"password":"retired"},"detail":4e0}';
+  assert.equal(portableJson(duplicate,JSON.parse(duplicate)),'{"detail":4}');
+});
+
+await test('aggregate over 128 MiB exports, previews and restores through file streams',{skip:process.env.BACKUP_STREAM_STRESS!=='1'},async t=>{
+  const src=await isolated(t,'stresssource'),sample=await seed(src),owner=await src.cookie('frank',sample.password);
+  const expected=await addLargeHistory(src,sample,124);
+  const out=await ok(await src.send(api+'export',{method:'POST',cookie:owner}));
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'site-backup-stream-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'synthetic.backup');
+  await pipeline(out.body,createWriteStream(file,{mode:0o600}));
+  const length=(await fs.stat(file)).size;assert(length>128*1024**2);
+  const digest=out.headers.get('X-Backup-Manifest'),name='stresstarget';
+  const id='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid',init=secret(),pw=secret(),fingerprint=secret();
+  const dst=await isolated(t,name,{PROCESS_BACKUP_FRESH_PROJECT_ID:id,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:origin,PROCESS_IMPORT_MANIFEST_SHA256:digest,PROCESS_IMPORT_TARGET_FINGERPRINT:fingerprint,
+    PROCESS_OWNER_BOOTSTRAP_ENABLED:'1',PROCESS_OWNER_BOOTSTRAP_SECRET:init,PROCESS_OWNER_BOOTSTRAP_EXPIRES_AT:new Date(Date.now()+300000).toISOString(),
+    PROCESS_IMPORT_CAPACITY_JSON:JSON.stringify({projectId:id,targetFingerprint:fingerprint,checkedAt:new Date().toISOString(),reference:'synthetic',d1AvailableBytes:1e8,r2AvailableBytes:3e9})});
+  await ok(await dst.send('/api/setup/owner',{method:'POST',body:{bootstrapKey:init,password:pw,confirmation:pw}}));
+  await dst.config({PROCESS_OWNER_BOOTSTRAP_ENABLED:'0',PROCESS_OWNER_BOOTSTRAP_SECRET:''});
+  const actor=await dst.cookie('frank',pw),headers={'Content-Type':'application/octet-stream','X-Backup-Mode':'fresh'};
+  const post=action=>dst.send(api+action,{cookie:actor,method:'POST',body:createReadStream(file),headers});
+  const preview=await (await ok(await post('preview'))).json();
+  assert.equal((await dst.bucket.list()).objects.length,0);
+  headers['X-Backup-Confirmation']=preview.confirmation;headers['X-Backup-Confirm-Site']=origin;
+  assert((await (await ok(await post('restore'))).json()).restored);
+  const rows=(await dst.db.prepare("SELECT id,\"values\" FROM state_backups WHERE id LIKE 'bulk-%'").all()).results;
+  assert.equal(rows.length,expected.size);
+  for(const row of rows){
+   const root=JSON.parse(row.values).__processR2,outer=JSON.parse(await (await dst.bucket.get(root.key)).text());
+   const ref=JSON.parse(outer.moldInspectionLedger).docs[0].__immutableBody;
+   assert.equal(hash(await (await dst.bucket.get(ref.key)).text()),expected.get(row.id));
+  }
+  t.diagnostic(JSON.stringify({archiveBytes:length,historicalFrameChainsVerified:rows.length}));
 });
