@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {createReadStream,createWriteStream} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
+import {Readable} from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
@@ -35,9 +36,17 @@ function pausePhotoBody(){
 async function isolated(t,name,bindings={},pause,probe=false){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
   const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
+  let browserAssets='';
+  if(bindings.PROBE_BROWSER){
+    for(const [name,type] of [['site-backup.mjs','text/javascript'],['site-backup.css','text/css']]){
+      const raw=await fs.readFile('public/process/'+name,'utf8');
+      browserAssets+='if(p==="/process/'+name+'")return new Response('+JSON.stringify(raw)+',{headers:{"Content-Type":"'+type+'"}});';
+    }
+  }
   const entry=imports+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
     'const routes={'+routeFiles.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
+    browserAssets+
     (probe?'if(p==="/synthetic/metrics")return Response.json(globalThis.backupProbe);':'')+
     'if(p==="/synthetic/report")return new Response((await problemZip(await req.json(),"access",new Set(),()=>{throw Error("unexpected image")})).bytes);'+
     'if(p==="/synthetic/chunked")return new Response(await encodeChunkedValues(env.STATE_ARCHIVE,await req.json()));'+
@@ -64,7 +73,7 @@ async function isolated(t,name,bindings={},pause,probe=false){
   const login=(id,password)=>send('/api/platform-login',{method:'POST',body:{id,password}});
   async function cookie(id,password){const r=await login(id,password);await ok(r);return r.headers.get('Set-Cookie').split(';')[0];}
   const config=async patch=>{Object.assign(values,patch);await mf.setOptions({...options,bindings:values});await mf.ready;db=await mf.getD1Database('DB');bucket=await mf.getR2Bucket('STATE_ARCHIVE');};
-  return {get db(){return db;},get bucket(){return bucket;},origin,project,send,login,cookie,config,values};
+  return {get db(){return db;},get bucket(){return bucket;},localUrl:(await mf.ready).origin,origin,project,send,login,cookie,config,values};
 }
 async function ok(r){if(r.status!==200){const e=await r.json().catch(()=>({}));assert.fail('Unexpected HTTP '+r.status+' '+(e.error||''));}return r;}
 async function refused(r,status,code){assert.equal(r.status,status);if(code)assert.equal((await r.json()).error,code);}
@@ -622,4 +631,106 @@ await test('export trace caps progress messages, emits cancellation once and dro
   trace.cancel();trace.begin('completion');trace.cancel();trace.finish();trace.progress();
   assert.equal(events.at(-1).status,'cancelled');assert.equal(events.length,10);
   assert.equal(trace.fail(Error('BACKUP_UNTRUSTED_PRIVATE_TEXT')).message,'BACKUP_EXPORT_INVENTORY_FAILED');
+});
+
+// Reproduce V150 only. A successor must refuse both mutation schedules.
+for(const schedule of ['before','after']){
+ await test('real source upload '+schedule+' first final inventory page',{timeout:180000,skip:process.env.BACKUP_RESUME_AUDIT!=='1'},async t=>{
+  const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+  const photo=Buffer.concat([jpeg,Buffer.from('independent synthetic writer '+schedule)]),id=hash(photo),key='routine-equipment/photos/'+id;
+  const src=await isolated(t,'fence'+schedule,{PROBE_AT:schedule,PROBE_NEW_KEY:key},async req=>{
+    if(new URL(req.url).pathname==='/inventory'){entered.resolve();await resume.promise;}
+    return new Response(null,{status:204});
+  },true);
+  const sample=await seed(src),owner=await src.cookie('frank',sample.password),employee=await src.cookie('employee',sample.password);
+  const before=await src.db.prepare('SELECT revision FROM shared_state').first();
+  for(let i=0;i<1005;i++){
+    const text=JSON.stringify({fixture:i}),ref=hash(text);
+    await src.bucket.put('state-records/v1/'+ref+'.json',text,{httpMetadata:{contentType:'application/json'}});
+  }
+  if(schedule==='after')await addLargeHistory(src,sample,124);
+  const start=performance.now(),r=await ok(await src.send(api+'export',{method:'POST',cookie:owner})),headers=Math.round(performance.now()-start);
+  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'fence-result-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+  const output=path.join(tmp,'synthetic.backup'),written=pipeline(r.body,createWriteStream(output,{mode:0o600})).then(()=>true,()=>false);
+  t.after(()=>resume.resolve());
+  await Promise.race([entered.promise,written.then(()=>{throw Error('Export ended before the inventory barrier');})]);
+  let uploaded,after;
+  try{
+   uploaded=await (await ok(await src.send('/api/routine-equipment/photo',{method:'PUT',cookie:employee,headers:{'Content-Type':'image/jpeg'},body:photo}))).json();
+   assert.equal(uploaded.id,id);assert.equal(hash(Buffer.from(await (await src.bucket.get(key)).arrayBuffer())),id);
+   after=await src.db.prepare('SELECT revision FROM shared_state').first();assert.equal(after.revision,before.revision);
+  }finally{resume.resolve();}
+  await written;
+  const actual=(await fs.stat(output)).size,expected=Number(r.headers.get('X-Backup-Bytes'));
+  const event=await (await src.send('/synthetic/metrics')).json();
+  if(schedule==='before'){
+    assert(actual<expected);assert.equal(event.events.at(-1).error,'BACKUP_SOURCE_CHANGED');
+  }else{
+    assert.equal(actual,expected);
+    const opened=await openArchive(Readable.toWeb(createReadStream(output)));
+    try{
+     assert.equal(opened.version,2);assert.equal(opened.digest,r.headers.get('X-Backup-Manifest'));
+     assert(!opened.manifest.media.some(item=>item.key===key));
+     for(const item of opened.manifest.media)assert.equal(hash(await opened.read(item.size)),item.sha256);
+     for(const item of opened.manifest.frames)assert.equal(hash(await opened.read(item.size)),item.key.split('/').at(-1).slice(0,-5));
+     await opened.finish();
+     assert.equal(opened.manifest.tables.state_backups.length,128);
+    }finally{await opened.close();}
+    assert.equal(event.events.at(-1).status,'finished');
+  }
+  t.diagnostic(JSON.stringify({schedule,headersMs:headers,elapsedMs:Math.round(performance.now()-start),pre:event.pre,stream:event.stream,returnedBytes:actual,expectedBytes:expected,revisionUnchanged:true,uploadAcknowledged:true,complete:schedule==='after',newPhotoInCompleteFile:schedule==='after'?false:null}));
+ });
+}
+
+await test('time native owner browser export and download separately',{timeout:240000,skip:process.env.BACKUP_RESUME_AUDIT!=='1'},async t=>{
+  const {measureBrowserBackup}=await import('./site-backup-browser-timing.mjs');
+  const src=await isolated(t,'browserclock',{PROBE_BROWSER:'1',PROBE_DELAY:12},null,true);
+  const sample=await seed(src),owner=await src.cookie('frank',sample.password);
+  await addLargeHistory(src,sample,124);
+  for(let i=0;i<1005;i++){
+    const value=JSON.stringify({fixture:i});
+    await src.bucket.put('state-records/v1/'+hash(value)+'.json',value,{httpMetadata:{contentType:'application/json'}});
+  }
+  for(let trial=1;trial<=3;trial++){
+    const measurements=await measureBrowserBackup(src.localUrl,owner);
+    const {pre,stream,events}=await (await src.send('/synthetic/metrics')).json();
+    const finished=events.filter(e=>e.status==='finished'),phases=Object.fromEntries(finished.map(e=>[e.phase,e.phaseMs]));
+    assert.equal(pre.listed,stream.listed);assert(pre.listed>1000&&measurements.bytes>128*1024**2);
+    t.diagnostic(JSON.stringify({trial,measurements,pre,stream,workerPhasesMs:phases,workerElapsedMs:finished.at(-1).elapsedMs}));
+  }
+});
+
+await test('durable cursor retries do not establish a source generation',{skip:process.env.BACKUP_RESUME_AUDIT!=='1'},async t=>{
+  const {readCensusPage}=await import('./site-backup-census-probe.mjs');
+  const src=await isolated(t,'checkpoint'),sample=await seed(src),actor=await src.cookie('employee',sample.password);
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'census-evidence-')),file=path.join(dir,'private.sqlite');
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  for(let i=0;i<1005;i++){
+    const text=JSON.stringify({synthetic:i});
+    await src.bucket.put('state-records/v1/'+hash(text)+'.json',text,{httpMetadata:{contentType:'application/json'}});
+  }
+  const times=[];let lists=0,replays=0;
+  async function step(pass,i){
+    const r=await readCensusPage(file,src.bucket,pass,i);
+    if(r.replayed)replays++;else{lists++;times.push(r.ms);}
+    return r;
+  }
+  async function finish(pass,i){
+    for(;;i++){const r=await step(pass,i);if(r.cursor===null)return r;}
+  }
+  const expected=await finish('baseline',0);
+  // The page committed and the caller's response was lost. Recreate all local
+  // state from disk and repeat the same request after an independent writer.
+  await assert.rejects(async()=>{await step('seal',0);throw Error('lost synthetic response');},/lost synthetic response/);
+  const raw=Buffer.concat([jpeg,Buffer.from('census proof')]),id=hash(raw);
+  await ok(await src.send('/api/routine-equipment/photo',{method:'PUT',cookie:actor,headers:{'Content-Type':'image/jpeg'},body:raw}));
+  assert(await src.bucket.head('routine-equipment/photos/'+id));
+  const retry=await step('seal',0);assert(retry.replayed);
+  const sealed=await finish('seal',1),fresh=await finish('fresh',0);
+  assert.equal(sealed.digest,expected.digest);assert.equal(sealed.n,expected.n);
+  assert.notEqual(fresh.digest,sealed.digest);assert.equal(fresh.n,sealed.n+1);
+  const sorted=times.sort((a,b)=>a-b);
+  t.diagnostic(JSON.stringify({expected:expected.n,seal:sealed.n,fresh:fresh.n,lists,replays,
+    pageMs:{min:Math.round(sorted[0]),median:Math.round(sorted[Math.floor(sorted.length/2)]),max:Math.round(sorted.at(-1))},
+    replayMs:Math.round(retry.ms),changedSourceAcceptedByCursorProof:true}));
 });

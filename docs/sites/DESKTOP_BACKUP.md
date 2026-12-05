@@ -30,6 +30,8 @@ V149 在共享 TEST 曾回 HTTP 503，該次平台顯示經過 223.262 秒、CPU
 
 完整性或權限拒絕保留原錯誤碼。D1 批次拒絕或回應結構無法辨識，分別回傳 503 與 `BACKUP_DATABASE_QUERY` 或 `BACKUP_DATABASE_RESULT`。可捕捉、未分類的內部例外映射為 `BACKUP_EXPORT_<階段>_FAILED`。標頭送出後，瀏覽器可能看到 `BACKUP_TRUNCATED` 或 `BACKUP_EXPORT_STREAM_INTERRUPTED`。平台硬性中止可能沒有最後一則事件，或無法提供應用日誌；此時只能說明已看到哪個階段。授權檢視 Sites Worker 日誌時需包含 info 等級，依 `run` 和時間核對。程式不將追蹤資料寫入 D1 或 R2。
 
+V150 分頁盤點與並行附件寫入的隔離重現、瀏覽器與 Worker 分段量測，以及可續傳匯出的來源條件見[可續傳匯出驗收紀錄](RESUMABLE_EXPORT_ACCEPTANCE.md)。
+
 ### 唯讀資料表檢查
 
 以已登入的主要管理員工作階段，在同一 Site 開啟 `/api/site-backup?action=schema-check`。驗證身分後只查 D1 的資料表目錄與五張匯出表的欄位，回應前再次驗證身分。成功回傳 200、資料表數量與是否有 `sqlite_stat1`。此檢查不產生備份檔；容量、歷史快照與附件仍由完整匯出驗證。
