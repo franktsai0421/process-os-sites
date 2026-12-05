@@ -11,6 +11,13 @@ if($LASTEXITCODE){throw 'POSIX receiver runtime unavailable'}
 # unsuitable ACLs and never repairs the operator's files or distribution.
 $me=[Security.Principal.WindowsIdentity]::GetCurrent().User
 foreach($p in @($install,(Join-Path $install 'ext4.vhdx'))){
-  $acl=Get-Acl -LiteralPath $p;$acl.SetOwner($me);Set-Acl -LiteralPath $p -AclObject $acl
+  $acl=Get-Acl -LiteralPath $p
+  $acl.SetAccessRuleProtection($true,$false)
+  foreach($rule in @($acl.Access)){$acl.RemoveAccessRuleSpecific($rule)}
+  $inherit=if((Get-Item -LiteralPath $p).PSIsContainer){'ContainerInherit,ObjectInherit'}else{'None'}
+  foreach($sid in @($me,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'))){
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',$inherit,'None','Allow'))
+  }
+  $acl.SetOwner($me);Set-Acl -LiteralPath $p -AclObject $acl
 }
 "SMOKE_DIST=$dist" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

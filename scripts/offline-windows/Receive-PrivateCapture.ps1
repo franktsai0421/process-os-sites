@@ -23,9 +23,9 @@ if($vhd -cne 'ext4.vhdx'){throw 'HANDOFF_WSL2_DISK'}
 $leases=[Collections.Generic.List[System.IDisposable]]::new()
 $child=$null
 try{
-  $leases.Add([PrivateNtfs]::Open($DistributionDirectory,$true,$false))
-  $leases.Add([PrivateNtfs]::Open((Join-Path $DistributionDirectory $vhd),$false,$false))
-  $source=[PrivateNtfs]::Open($Capture,$false,$true);$leases.Add($source)
+  try{$leases.Add([PrivateNtfs]::Open($DistributionDirectory,$true,$false))}catch{throw ('HANDOFF_DIST_DIRECTORY / '+$_.Exception.Message)}
+  try{$leases.Add([PrivateNtfs]::Open((Join-Path $DistributionDirectory $vhd),$false,$false))}catch{throw ('HANDOFF_DIST_VHD / '+$_.Exception.Message)}
+  try{$source=[PrivateNtfs]::Open($Capture,$false,$true);$leases.Add($source)}catch{throw ('HANDOFF_SOURCE / '+$_.Exception.Message)}
   $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($source.Input)).ToLowerInvariant()
   if($digest -cne $ExpectedSHA256){throw 'HANDOFF_CAPTURE_HASH'}
   $source.Input.Position=0
@@ -36,13 +36,15 @@ try{
   foreach($arg in @('--distribution',$Distribution,'--user',$LinuxUser,'--cd','/','--exec','/usr/bin/node','/usr/lib/process-offline/handoff.mjs',$PrivateDirectory,$Job,$digest,$Project,$Origin,$Program,$Destination)){$start.ArgumentList.Add($arg)}
   $child=[Diagnostics.Process]::Start($start)
   $output=$child.StandardOutput.ReadToEndAsync();$errors=$child.StandardError.ReadToEndAsync()
-  try{$source.Input.CopyTo($child.StandardInput.BaseStream,65536)}finally{$child.StandardInput.Close()}
+  $pipeError=$false
+  try{$source.Input.CopyTo($child.StandardInput.BaseStream,65536)}catch [IO.IOException]{$pipeError=$true}finally{$child.StandardInput.Close()}
   $child.WaitForExit()
   if($child.ExitCode){
     $typed=$errors.GetAwaiter().GetResult().Trim()
     if($typed -match '^[A-Z_0-9]{1,90}$'){throw $typed}
     throw 'HANDOFF_LINUX_RECEIVER'
   }
+  if($pipeError){throw 'HANDOFF_PIPE'}
   $receipt=$output.GetAwaiter().GetResult() | ConvertFrom-Json
   if($receipt.captureSHA256 -cne $digest -or $receipt.captureBytes -ne $source.Input.Length -or $receipt.cutCertified -ne $false -or $receipt.filesystem -cne 'ext4'){throw 'HANDOFF_RESULT'}
   $receipt
