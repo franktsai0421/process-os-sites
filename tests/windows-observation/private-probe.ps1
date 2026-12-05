@@ -17,15 +17,25 @@ Set-Acl -LiteralPath $root -AclObject $acl
 function Confirm-Private([string]$Path){
   $a=Get-Acl -LiteralPath $Path
   $rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
-  if ($a.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $me.Value -or !$rules.Count) {throw 'Unexpected fixture owner or ACL'}
+  $owner=$a.GetOwner([Security.Principal.SecurityIdentifier])
+  if ($owner.Value -ne $me.Value -or !$rules.Count) {throw ('Unexpected fixture owner or ACL; name='+[IO.Path]::GetFileName($Path)+'; sameOwner='+($owner.Value -eq $me.Value)+'; ruleCount='+$rules.Count)}
   foreach($r in $rules){if($r.AccessControlType -ne 'Allow' -or $r.IdentityReference.Value -notin @($me.Value,$system.Value)){throw 'Unexpected fixture trustee'}}
+}
+$volume=Get-Volume -DriveLetter $root.Substring(0,1)
+if($volume.FileSystemType -ne 'NTFS' -or $volume.DriveType -ne 'Fixed'){throw 'Local fixed NTFS volume required'}
+$ancestor=Get-Item -LiteralPath $root
+while($null -ne $ancestor){
+  if($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected fixture ancestry'}
+  $ancestor=$ancestor.Parent
 }
 Confirm-Private $root
 if (!(Get-Acl -LiteralPath $root).AreAccessRulesProtected){throw 'Root inherits grants'}
 $paths=@('capture','output')
 foreach($name in $paths){
   $p=Join-Path $root $name
-  $null=New-Item -ItemType Directory -Path $p; Confirm-Private $p
+  $null=New-Item -ItemType Directory -Path $p
+  $child=Get-Acl -LiteralPath $p; $child.SetOwner($me); Set-Acl -LiteralPath $p -AclObject $child
+  Confirm-Private $p
 }
-"Root DACL protected; children restricted to test user and SYSTEM"
+"Local fixed NTFS volume; root DACL protected; children restricted to test user and SYSTEM"
 "SMOKE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
