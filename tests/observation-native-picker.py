@@ -43,18 +43,10 @@ xdo('key', '--clearmodifiers', 'ctrl+l')
 time.sleep(.2)
 xdo('type', '--clearmodifiers', '--delay', '2', str(path))
 xdo('key', '--clearmodifiers', 'Return')
-for _ in range(12):
-    time.sleep(.35)
-    if dialog() != window:
-        break
-    # GTK may first navigate into the typed folder. Its Select button
-    # performs the final directory selection.
-    xdo('key', '--clearmodifiers', 'Return')
-
 # Some Chromium versions also require an explicit "Edit files" consent.
 # Accept only that local file-access dialog on this synthetic display.
 import pyatspi
-until = time.monotonic() + 10
+until = time.monotonic() + 15
 labels = set()
 allowed = {'edit files', 'allow', 'view files', 'allow this time', 'allow on every visit', 'allow this time only', 'save changes'}
 
@@ -86,14 +78,18 @@ def visible_consent():
     text = [' '.join(w['text'] for w in words).strip() for words in lines.values()]
     if not re.search(r'file|folder|director', ' '.join(text), re.I):
         return False
+    choosing = any('picked-directory' in line.lower() for line in text) and any('folder' in line.lower() for line in text)
     for words, line in zip(lines.values(),text):
-        if line.strip('|[]<> ').lower() in allowed:
+        label = line.strip('|[]<> ').lower()
+        if label in allowed or (choosing and label in {'open','select','select folder'}):
             first=words[0]
             x=int(first['left'])+int(first['width'])//2
             y=int(first['top'])+int(first['height'])//2
             xdo('mousemove',str(x),str(y),'click','1')
-            print('Native consent selected:',line,flush=True)
-            return True
+            print('Native control selected:',line,flush=True)
+            time.sleep(.45)
+            # Folder selection is followed by the browser's consent dialog.
+            return label in allowed
     # These images contain only synthetic Chromium and the test page.
     print('Synthetic chooser labels:', ' / '.join(text)[:1100],flush=True)
     return False
