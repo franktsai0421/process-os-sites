@@ -30,6 +30,15 @@ function instrument(b){
       if(!track())return typeof target[prop]==='function'?target[prop].bind(target):target[prop];
       if(prop==='list'||prop==='get'||prop==='head')return (...args)=>{
         track()[prop]=(track()[prop]||0)+1;
+        if(prop==='list'&&real.OBS_TEST_DIRECTORY_FAULT){
+          if(real.OBS_TEST_DIRECTORY_FAULT==='api')throw Error('sensitive provider detail');
+          return target.list(...args).then(page=>{
+            const [first,...rest]=page.objects;
+            const objects=real.OBS_TEST_DIRECTORY_FAULT==='order'?[first,first,...rest]:
+              [{key:first.key,etag:first.etag,size:first.size,version:''},...rest];
+            return {objects,truncated:page.truncated};
+          });
+        }
         if(prop==='get'&&real.OBS_TEST_FAULT&&args[0]===real.OBS_TEST_FAULT)throw Error('synthetic private storage detail');
         return target[prop](...args);
       };
