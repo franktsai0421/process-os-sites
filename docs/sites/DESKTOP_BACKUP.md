@@ -4,7 +4,9 @@ Frank 以平台帳號登入後，在資料後台上方、網頁問題回報正�
 
 ## 匯出與涵蓋範圍
 
-一次匯出一個未加密的 `.backup` 檔。請在私人位置保存。下載狀態代表本瀏覽器已接收完整檔案並交給瀏覽器下載，磁碟存檔由瀏覽器管理。另一個時間來自目前 D1 實際保留的最後一份歷史快照。
+指定 TEST 的「下載備份檔」會開啟 Frank 專用的加密擷取頁。仍在登入有效期間可隨時開始，已擷取的檔案須經接收器驗證與隔離空站還原。來源收據保留 `cutCertified:false`。[接收設定與驗證程序](OBSERVATION_ENCRYPTED_TRANSPORT.md)。
+
+其他站點原有的匯出流程一次產生一個未加密的 `.backup` 檔。請在私人位置保存。下載狀態代表本瀏覽器已接收完整檔案並交給瀏覽器下載，磁碟存檔由瀏覽器管理。另一個時間來自目前 D1 實際保留的最後一份歷史快照。
 
 - 五個資料表為 `shared_state`、`state_backups`、`web_feedback_store`、`access_events`、`access_event_exports`。已知登入、撤銷、擁有者初始化與傳輸紀錄屬於各站自己的安全與作業狀態。
 - 顯式匯出時列舉 R2 中繼資料，再從目前及所有保留的歷史快照驗證內容定址的 documents、工作草稿、已儲存及待審資料、audit、allocations 與 legacy sources。支援既有 inline、snapshot、records 及 chunked 格式。排除已知的內部傳輸副本及可重新衍生的投影。保留所有可驗證且屬於業務範圍的獨立媒體。模具點檢與分件校準各自使用獨立的 evidence namespace，參考縮圖分別指向模具設備及檢具設備。

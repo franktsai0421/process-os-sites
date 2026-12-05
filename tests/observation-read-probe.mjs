@@ -3,6 +3,10 @@
 export const observationReadProbe={name:'observation-native-read-probe',setup(b){
   b.onResolve({filter:/^\.\/site-backup-observation-approval\.mjs$/},()=>({path:'test-permit',namespace:'observation-permit'}));
   b.onLoad({filter:/.*/,namespace:'observation-permit'},()=>({contents:"import {env} from 'cloudflare:workers';export const observationApproval=()=>JSON.parse(env.OBS_TEST_APPROVAL||'null');"}));
+  instrument(b);
+}};
+export const reviewedObservationProbe={name:'reviewed-observation-read-probe',setup:instrument};
+function instrument(b){
   b.onResolve({filter:/^cloudflare:workers$/},args=>args.namespace==='native-observation'?{path:args.path,external:true}:{path:'env',namespace:'native-observation'});
   b.onLoad({filter:/.*/,namespace:'native-observation'},()=>({contents:`
     import {env as real} from 'cloudflare:workers';
@@ -38,4 +42,4 @@ export const observationReadProbe={name:'observation-native-read-probe',setup(b)
     };
     export const env=new Proxy(real,{get:(obj,prop)=>prop==='DB'?db:prop==='STATE_ARCHIVE'?bucket:obj[prop]});
   `}));
-}};
+}

@@ -10,10 +10,19 @@ import {cipherBrowser} from './observation-cipher-browser.mjs';
 
 // The Windows receiver separately pins this shared synthetic harness. Extend
 // only its disposable route registry and read instrumentation for this test.
-async function nativeFixture(t){
+async function nativeFixture(t,standing){
   const original=(await fs.readFile('tests/site-backup-native.test.mjs','utf8')).replaceAll('\r\n','\n');
   assert.equal(createHash('sha256').update(original).digest('hex'),'009f57ebb9c6f8a8c588937862b23c26dc723e4ececc60292d71f48fc25b73db');
-  const prefix=original.slice(0,original.indexOf('async function addLargeHistory'));
+  let prefix=original.slice(0,original.indexOf('async function addLargeHistory'));
+  if(standing){
+    // Dispatch into loopback workerd only. Use the production grant module,
+    // an editable fixture clock and the exact routing IDs on disposable stores.
+    prefix=prefix.replace('import {observationReadProbe}', 'import {reviewedObservationProbe as observationReadProbe}')
+      .replace("const project='appgprj_synthetic_'+name", "const project=name==='encryptedobs'?'appgprj_6ad9abaff47c8191846eb9821034696b':'appgprj_synthetic_'+name")
+      .replace("origin='https://'+name+'.synthetic.invalid'", "origin=name==='encryptedobs'?'https://process-os-test.franktsai0421.chatgpt.site':'https://'+name+'.synthetic.invalid'")
+      .replace('||p==="/synthetic/obs-control"){', '||p==="/synthetic/obs-control"||p==="/api/site-backup"&&req.method==="GET"){')
+      .replace('export default {async fetch(req,env){const p=', 'const clock=Date.now.bind(Date);export default {async fetch(req,env){Date.now=()=>clock()+Number(env.OBS_TEST_CLOCK_MS||0);const p=');
+  }
   const contents=prefix.replaceAll("from './","from '../tests/")
     .replace("const routeFiles=['site-backup-observation',","const routeFiles=['site-backup-observation','site-backup-observation/transfer/worker.js',")
     .replace('p==="/api/site-backup-observation"||p==="/synthetic/obs-control"','p==="/api/site-backup-observation"||p==="/api/site-backup-observation/transfer/worker.js"||p==="/synthetic/obs-control"');
@@ -22,15 +31,15 @@ async function nativeFixture(t){
   return import(filename);
 }
 
-await test('encrypted owner observation, bounded cipher landing and independent empty restore',async t=>{
-  const {isolated,seed,secret,hash,jpeg,program,api,ok,refused}=await nativeFixture(t);
+async function exercise(t,standing){
+  const {isolated,seed,secret,hash,jpeg,program,api,ok,refused}=await nativeFixture(t,standing);
   const folder=await fs.mkdtemp(path.join(os.tmpdir(),'dot-encrypted-observation-'));t.after(()=>fs.rm(folder,{recursive:true,force:true}));
   const entry=path.join(folder,'unseal.mjs');
   await build({entryPoints:['scripts/site-backup-observation-unseal.mjs'],bundle:true,format:'esm',platform:'node',outfile:entry,logLevel:'silent'});
   const {receiveSealedObservation}=await import(entry);
   const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072});
   const source=await isolated(t,'encryptedobs',{},undefined,false,true),sample=await seed(source);
-  const scope='v150-portable-business-v2',destination='private-offline-dot-synthetic',endpoint='/api/site-backup-observation';
+  const scope='v150-portable-business-v2',destination=standing?'private-offline-test-frank-capture':'private-offline-dot-synthetic',endpoint='/api/site-backup-observation';
   const policy={project:source.project,origin:source.origin,owner:'frank',scope,destination,notBefore:Date.now()-60000,expires:Date.now()+3600000,
     recipientSpki:publicKey.export({format:'der',type:'spki'}).toString('base64url')};
   const [owner,staff,admin]=await Promise.all(['frank','employee','manager'].map(id=>source.cookie(id,sample.password)));
@@ -41,8 +50,11 @@ await test('encrypted owner observation, bounded cipher landing and independent 
   };
   const headers={'X-Observation-Scope':scope,'X-Observation-Destination':destination};
   await refused(await observed('GET',owner),404,'OBS_DISABLED');
-  await source.config({OBS_TEST_APPROVAL:JSON.stringify({...policy,recipientSpki:''})});await refused(await observed('GET',owner),404,'OBS_DISABLED');
-  await source.config({OBS_TEST_APPROVAL:JSON.stringify(policy)});
+  const configPin=pin=>source.config(standing?{PROCESS_BACKUP_OBSERVATION_RECIPIENT_SPKI:pin}:{OBS_TEST_APPROVAL:JSON.stringify({...policy,recipientSpki:pin})});
+  await configPin('not-an-approved-public-key');await refused(await observed('GET',owner),404,'OBS_DISABLED');
+  if(standing)assert.equal((await(await ok(await observed('GET',owner,{},api+'status'))).json()).ownerCapture,'disabled');
+  await configPin(policy.recipientSpki);
+  if(standing)assert.equal((await(await ok(await observed('GET',owner,{},api+'status'))).json()).ownerCapture,'available');
   for(const [cookie,status,code] of [['',401,'OBS_LOGIN'],[staff,403,'OBS_OWNER'],[admin,403,'OBS_OWNER']]){
     for(const method of ['GET','POST'])await refused(await observed(method,cookie,headers),status,code);
   }
@@ -54,9 +66,34 @@ await test('encrypted owner observation, bounded cipher landing and independent 
   assert.equal(worker.headers.get('content-type'),'text/javascript; charset=utf-8');assert.equal(worker.headers.get('service-worker-allowed'),null);
   const first=await(await ok(await observed('POST',owner,headers))).json();
   await refused(await observed('POST',owner,{...headers,'X-Observation-Continuation':first.next+'x'}),409,'OBS_CONTINUATION');
-  await source.config({OBS_TEST_APPROVAL:JSON.stringify({...policy,destination:'private-offline-other'})});
-  await refused(await observed('POST',owner,{...headers,'X-Observation-Destination':'private-offline-other','X-Observation-Continuation':first.next}),409,'OBS_CONTINUATION');
-  await source.config({OBS_TEST_APPROVAL:JSON.stringify(policy)});
+  if(standing){
+    await source.config({PROCESS_IMPORT_OWNER_ID:'manager'});
+    await refused(await observed('GET',owner),404,'OBS_DISABLED');
+    await source.config({PROCESS_IMPORT_OWNER_ID:'frank'});
+    const cursor={...headers,'X-Observation-Continuation':first.next};
+    await refused(await observed('POST',owner,{...cursor,'X-Observation-Transfer-Check':'1'}),409,'OBS_CONTINUATION');
+    await refused(await observed('POST',staff,cursor),403,'OBS_OWNER');
+    await refused(await observed('POST',owner,{...cursor,'X-Observation-Destination':'private-offline-other'}),403,'OBS_APPROVAL');
+    await refused(await source.send(endpoint,{method:'POST',cookie:owner,headers,body:{recipientSpki:'other'}}),403,'OBS_ORIGIN');
+    const newLogin=await source.cookie('frank',sample.password);
+    const separate=await(await ok(await observed('POST',newLogin,headers))).json();
+    await refused(await observed('POST',newLogin,cursor),409,'OBS_CONTINUATION');
+    await ok(await source.send('/api/platform-login',{method:'POST',cookie:newLogin,body:{action:'logout'}}));
+    await refused(await observed('POST',newLogin,{...headers,'X-Observation-Continuation':separate.next}),401,'OBS_LOGIN');
+    const nextPin=generateKeyPairSync('rsa',{modulusLength:3072}).publicKey.export({format:'der',type:'spki'}).toString('base64url');
+    await configPin(nextPin);await refused(await observed('POST',owner,cursor),409,'OBS_CONTINUATION');
+    await configPin('');await refused(await observed('POST',owner,cursor),404,'OBS_DISABLED');
+    await configPin(policy.recipientSpki);
+    await source.config({OBS_TEST_CLOCK_MS:70*60000});
+    assert.equal((await(await ok(await observed('POST',owner,cursor))).json()).id,first.id);
+    await source.config({OBS_TEST_CLOCK_MS:9*3600000});
+    await refused(await observed('POST',owner,cursor),401,'OBS_LOGIN');
+    await source.config({OBS_TEST_CLOCK_MS:0});
+  }else{
+    await source.config({OBS_TEST_APPROVAL:JSON.stringify({...policy,destination:'private-offline-other'})});
+    await refused(await observed('POST',owner,{...headers,'X-Observation-Destination':'private-offline-other','X-Observation-Continuation':first.next}),409,'OBS_CONTINUATION');
+    await configPin(policy.recipientSpki);
+  }
   const scale=process.env.OBSERVATION_CIPHER_SCALE==='1';
   const expected=new Map();
   for(let i=0;i<(scale?5:1);i++){
@@ -65,7 +102,7 @@ await test('encrypted owner observation, bounded cipher landing and independent 
     await source.bucket.put(key,bytes,{httpMetadata:{contentType:'image/jpeg'}});expected.set(key,sha);
   }
   const manual=process.env.OBSERVATION_MANAGED_DESKTOP==='1';
-  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual});
+  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff});
   const privateDirectory=path.join(folder,'private');await fs.mkdir(privateDirectory,{mode:0o700});
   const settings={id:landing.id,chain:landing.chain,privateKey,privateDirectory,project:source.project,origin:source.origin,program,destination};
   const copy=path.join(folder,'invalid.jwel');
@@ -85,6 +122,8 @@ await test('encrypted owner observation, bounded cipher landing and independent 
   const result=await receiveSealedObservation(landing.file,settings),r=result.receipt;
   assert.equal(r.cutCertified,false);assert.equal(r.archiveValidated,true);if(scale)assert(r.fileBytes>=141000000);
   const file=path.join(result.directory,'observed.backup');
+  assert.equal(hash(await fs.readFile(file)),r.fileSha256);
+  assert.equal(hash(await fs.readFile(landing.file)),r.captureFile.sha256);
   const name='encryptedtarget',origin='https://'+name+'.synthetic.invalid',project='appgprj_synthetic_'+name;
   const fingerprint=secret(),bootstrap=secret(),password=secret();
   const target=await isolated(t,name,{PROCESS_BACKUP_FRESH_PROJECT_ID:project,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:origin,PROCESS_IMPORT_MANIFEST_SHA256:r.manifestSha256,
@@ -101,7 +140,11 @@ await test('encrypted owner observation, bounded cipher landing and independent 
     const hash=createHash('sha256');for await(const chunk of (await target.bucket.get(key)).body)hash.update(chunk);assert.equal(hash.digest('hex'),sha);
   }
   assert.equal((await target.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first()).n,4);
+  if(standing)t.diagnostic(JSON.stringify({transferChecks:landing.transferChecks,changedIdentityRefusals:landing.denials,expiredSessionRefusals:landing.expired,
+    crossed70MinutesOfServerClockDuringDownload:landing.advanced,verifiedBlankRestore:!!r.archiveValidated,cutCertified:r.cutCertified}));
   t.diagnostic(JSON.stringify({calls:landing.calls,maxFrameBytes:landing.largestFrame,heap:landing.heap,encryptedBytes:r.captureFile.bytes,cipherSHA:r.captureFile.sha256,
     chain:landing.chain,v2Bytes:r.fileBytes,v2SHA:r.fileSha256,media:r.attachments,sourceWrites:0,manual}));
   if(manual)await fs.unlink(landing.file);
-});
+}
+await test('encrypted owner observation, bounded cipher landing and independent empty restore',t=>exercise(t,false));
+await test('standing owner export, session boundaries, ciphertext landing and exact blank restore',t=>exercise(t,true));
