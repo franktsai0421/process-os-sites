@@ -7,4 +7,10 @@ $null=New-Item -ItemType Directory -Path $install
 if($LASTEXITCODE){throw 'Local WSL2 unavailable'}
 & wsl.exe -d $dist -u receiver --cd /home/receiver --exec /bin/sh -c 'id && stat -f /home/receiver && /usr/bin/node -e "console.log(process.platform,process.version,process.getuid())"'
 if($LASTEXITCODE){throw 'POSIX receiver runtime unavailable'}
+# Only for these freshly created, empty CI facilities. The product rejects
+# unsuitable ACLs and never repairs the operator's files or distribution.
+$me=[Security.Principal.WindowsIdentity]::GetCurrent().User
+foreach($p in @($install,(Join-Path $install 'ext4.vhdx'))){
+  $acl=Get-Acl -LiteralPath $p;$acl.SetOwner($me);Set-Acl -LiteralPath $p -AclObject $acl
+}
 "SMOKE_DIST=$dist" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

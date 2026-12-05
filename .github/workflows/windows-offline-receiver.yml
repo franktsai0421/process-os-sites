@@ -58,3 +58,5 @@ jobs:
         run: node tests/windows-observation/browser.mjs
       - name: Run unchanged Windows receiver against the physically landed capture
         run: node tests/windows-observation/receiver-probe.mjs
+      - name: Receive these physical Windows bytes on private ext4, reject unsafe paths, restore exact V2
+        run: .\tests\windows-observation\handoff-check.ps1
