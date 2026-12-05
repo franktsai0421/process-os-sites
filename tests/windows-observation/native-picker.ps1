@@ -23,6 +23,8 @@ public static class SyntheticWindows {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent,IntPtr child);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dlg,int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
     public static string Class(IntPtr h){var s=new StringBuilder(100);GetClassName(h,s,100);return s.ToString();}
     public static IntPtr[] Owned(int browser) {
         var outp=new List<IntPtr>();
@@ -108,9 +110,17 @@ if($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern
   $item.SetFocus()
   Send-Owned ' '
 }
-$button=Find-Control $dlg $A::AutomationIdProperty '1'
-if(!$button -or $button.Current.Name -notmatch 'Open|Select Folder|Choose Folder'){throw 'Native folder confirmation missing'}
-Press $button
+$idok=[SyntheticWindows]::GetDlgItem($handle,1)
+if($idok -ne [IntPtr]::Zero -and [SyntheticWindows]::Class($idok) -eq 'Button' -and [SyntheticWindows]::IsWindowEnabled($idok)){
+  $label=$A::FromHandle($idok).Current.Name
+  if(![SyntheticWindows]::PostMessage($idok,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Native IDOK failed'}
+  Write-Output ('Native selected folder confirmation: '+$label)
+}else{
+  $buttons=$dlg.FindAll($tree::Descendants,[Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty,[Windows.Automation.ControlType]::Button))
+  $button=$buttons | Where-Object {$_.Current.Name -match '^(Open|Select|Choose|Select Folder|Choose Folder)(\s.*)?$' -and $_.Current.IsEnabled} | Select-Object -Last 1
+  if(!$button){throw ('Native confirmation missing; available controls: '+(($buttons | ForEach-Object {$_.Current.Name+'#'+$_.Current.AutomationId}) -join '|'))}
+  Press $button
+}
 'Native Windows folder selected'
 # A new browser profile can also show a browser-chrome permission prompt.
 $deadline=[DateTime]::UtcNow.AddSeconds(5)
