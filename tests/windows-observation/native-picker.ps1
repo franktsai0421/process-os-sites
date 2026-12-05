@@ -6,12 +6,51 @@ $tree=[Windows.Automation.TreeScope]
 $cls=[Windows.Automation.PropertyCondition]::new($A::ClassNameProperty,'#32770')
 $proc=[Windows.Automation.PropertyCondition]::new($A::ProcessIdProperty,$BrowserPid)
 $byDialog=[Windows.Automation.AndCondition]::new($cls,$proc)
-$deadline=[DateTime]::UtcNow.AddSeconds(20)
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SyntheticWindows {
+    delegate bool Enumerate(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Enumerate f,IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint how);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+    public static string Class(IntPtr h){var s=new StringBuilder(100);GetClassName(h,s,100);return s.ToString();}
+    public static IntPtr[] Owned(int browser) {
+        var outp=new List<IntPtr>();
+        EnumWindows(delegate(IntPtr h,IntPtr l) {
+            if(IsWindowVisible(h)){
+                IntPtr w=h;
+                for(int i=0;i<8 && w!=IntPtr.Zero;i++,w=GetWindow(w,4)){
+                    uint pid;GetWindowThreadProcessId(w,out pid);
+                    if(pid==browser){outp.Add(h);break;}
+                }
+            }
+            return true;
+        },IntPtr.Zero);
+        return outp.ToArray();
+    }
+}
+'@
+$deadline=[DateTime]::UtcNow.AddSeconds(15)
+$diagnostics=@()
 do {
-  $dlg=$A::RootElement.FindFirst($tree::Children,$byDialog)
-  if(!$dlg){Start-Sleep -Milliseconds 150}
+  $dlg=$null
+  foreach($h in [SyntheticWindows]::Owned($BrowserPid)){
+    $win=$A::FromHandle($h); $class=[SyntheticWindows]::Class($h)
+    $diagnostics+=($class+':'+$win.Current.ControlType.ProgrammaticName)
+    if($class -eq '#32770'){ $dlg=$win; break }
+    $dlg=$win.FindFirst($tree::Descendants,$cls)
+    if($dlg){break}
+  }
+  if(!$dlg){Start-Sleep -Milliseconds 250}
 }until($dlg -or [DateTime]::UtcNow -gt $deadline)
-if(!$dlg){throw 'No native Windows folder dialog belonging to the synthetic browser'}
+if(!$dlg){
+  throw ('No owned native dialog; session='+[Diagnostics.Process]::GetCurrentProcess().SessionId+'; interactive='+[Environment]::UserInteractive+'; ownedVisibleKinds='+(($diagnostics | Select-Object -Unique) -join ','))
+}
 function Find-Control($Parent,$Property,$Value){return $Parent.FindFirst($tree::Descendants,[Windows.Automation.PropertyCondition]::new($Property,$Value))}
 function Press($Element){$Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
 if($Mode -eq 'cancel'){
