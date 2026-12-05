@@ -22,7 +22,7 @@ if not os.environ.get('OBSERVATION_PRIVATE_XVFB') or not os.environ.get('DISPLAY
     raise RuntimeError('dedicated test display required')
 mode, directory = sys.argv[1:]
 path = Path(directory)
-if not path.is_dir() or path.name != 'picked-directory' or not path.parent.name.startswith('v150-observation-case-'):
+if not path.is_dir() or path.name != 'picked-directory' or path.parent.name != 'private-locations' or not path.parent.parent.name.startswith('v150-observation-case-'):
     raise RuntimeError('private synthetic destination required')
 
 until = time.monotonic() + 20
@@ -39,11 +39,6 @@ if mode == 'cancel':
     sys.exit(0)
 if mode != 'choose':
     raise RuntimeError('unknown picker action')
-xdo('key', '--clearmodifiers', 'ctrl+l')
-time.sleep(.2)
-xdo('key', '--clearmodifiers', 'ctrl+a')
-xdo('type', '--clearmodifiers', '--delay', '2', str(path))
-xdo('key', '--clearmodifiers', 'Return')
 # Some Chromium versions also require an explicit "Edit files" consent.
 # Accept only that local file-access dialog on this synthetic display.
 import pyatspi
@@ -65,7 +60,7 @@ def consent(node, depth=0):
     except (LookupError, RuntimeError, TypeError, NotImplementedError):
         return False
 
-def visible_consent():
+def screen_lines():
     # Some Chrome builds expose the permission bubble only in the browser
     # chrome. Read the isolated display and click an exactly labeled button.
     # No image or capture file leaves this test runner.
@@ -76,23 +71,41 @@ def visible_consent():
         if word['level']=='5' and word['text'].strip():
             group = tuple(word[k] for k in ('block_num','par_num','line_num'))
             lines.setdefault(group,[]).append(word)
-    text = [' '.join(w['text'] for w in words).strip() for words in lines.values()]
-    if not re.search(r'file|folder|director', ' '.join(text), re.I):
+    return [(' '.join(w['text'] for w in words).strip(),words[0]) for words in lines.values()]
+
+def click_label(word):
+    x=int(word['left'])+int(word['width'])//2
+    y=int(word['top'])+int(word['height'])//2
+    xdo('mousemove',str(x),str(y),'click','1')
+    time.sleep(.45)
+
+def native_label(predicate,what):
+    for _ in range(8):
+        lines=screen_lines()
+        for label,word in lines:
+            if predicate(label):
+                click_label(word)
+                print('Native control selected:',what,flush=True)
+                return
+        time.sleep(.25)
+    raise RuntimeError('Missing '+what+'; synthetic chooser labels: '+' / '.join(s for s,_ in lines)[:1100])
+
+# Select the directory row from its parent. An absolute location entry can
+# autocomplete to a hidden checkpoint subdirectory when reopening the picker.
+# The standard GTK bookmark changes only the private test profile's sidebar.
+native_label(lambda s:re.search(r'\bCAPTURE\b',s) is not None,'CAPTURE bookmark')
+native_label(lambda s:'pickeddirectory' in re.sub(r'[^a-z]','',s.lower()),'picked-directory row')
+native_label(lambda s:s.strip('|[]<> ').lower()=='open','Open')
+until = time.monotonic() + 5
+def visible_consent():
+    lines=screen_lines()
+    if not re.search(r'file|folder|director',' '.join(s for s,_ in lines),re.I):
         return False
-    choosing = any('picked-directory' in line.lower() for line in text) and any('folder' in line.lower() for line in text)
-    for words, line in zip(lines.values(),text):
-        label = line.strip('|[]<> ').lower()
-        if label in allowed or (choosing and label in {'open','select','select folder'}):
-            first=words[0]
-            x=int(first['left'])+int(first['width'])//2
-            y=int(first['top'])+int(first['height'])//2
-            xdo('mousemove',str(x),str(y),'click','1')
-            print('Native control selected:',line,flush=True)
-            time.sleep(.45)
-            # Folder selection is followed by the browser's consent dialog.
-            return label in allowed
-    # These images contain only synthetic Chromium and the test page.
-    print('Synthetic chooser labels:', ' / '.join(text)[:1100],flush=True)
+    for label,word in lines:
+        if label.strip('|[]<> ').lower() in allowed:
+            click_label(word)
+            print('Native consent selected:',label,flush=True)
+            return True
     return False
 
 while time.monotonic() < until:

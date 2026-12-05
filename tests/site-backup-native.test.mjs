@@ -771,9 +771,16 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   // Drive the real standalone page. Chromium writes to its local, origin-
   // private test directory. No picker, cookie or storage is connected to TEST.
   const {chromium}=await import('playwright');
-  const nativePicker=process.env.OBSERVATION_NATIVE_PICKER==='1',picked=path.join(folder,'picked-directory');
-  await fs.mkdir(picked,{mode:0o700});
-  const launch={headless:!nativePicker,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--disable-background-networking','--force-renderer-accessibility','--lang=en-US']};
+  const nativePicker=process.env.OBSERVATION_NATIVE_PICKER==='1',pickerParent=path.join(folder,'private-locations'),picked=path.join(pickerParent,'picked-directory');
+  await fs.mkdir(picked,{recursive:true,mode:0o700});
+  const pickerConfig=path.join(folder,'native-picker-config');
+  if(nativePicker){
+    for(const version of ['gtk-3.0','gtk-4.0']){
+      const config=path.join(pickerConfig,version);await fs.mkdir(config,{recursive:true,mode:0o700});
+      await fs.writeFile(path.join(config,'bookmarks'),pathToFileURL(pickerParent).href+' CAPTURE\n',{mode:0o600});
+    }
+  }
+  const launch={headless:!nativePicker,...(nativePicker?{env:{...process.env,XDG_CONFIG_HOME:pickerConfig}}:{}),...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--disable-background-networking','--force-renderer-accessibility','--lang=en-US']};
   const instance=nativePicker?await chromium.launchPersistentContext(path.join(folder,'browser-profile'),{...launch,serviceWorkers:'block'}):await chromium.launch(launch);
   const capturePath=path.join(folder,'observed.capture');
   let diskPath=capturePath,diskFault=false,writableDir;
