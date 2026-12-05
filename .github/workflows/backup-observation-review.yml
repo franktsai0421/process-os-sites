@@ -31,7 +31,7 @@ jobs:
       - run: node --test tests/site-backup-native.test.mjs
       - run: npm run test:sites-security
       - name: Install native Linux picker test tools
-        run: sudo apt-get install -y xdotool xvfb python3-pyatspi at-spi2-core openbox imagemagick tesseract-ocr
+        run: sudo apt-get install -y xdotool x11-utils xvfb python3-pyatspi at-spi2-core openbox imagemagick tesseract-ocr
       - name: Native Chromium private directory, recovery and full-scale empty restore
         env:
           OBSERVATION_SCALE: '1'
