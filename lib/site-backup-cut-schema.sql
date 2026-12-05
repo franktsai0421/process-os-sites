@@ -10,7 +10,8 @@ CREATE TABLE backup_cut_commit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   operation TEXT NOT NULL UNIQUE,
   plan_sha TEXT NOT NULL,
-  valid INTEGER NOT NULL CHECK (valid = 1)
+  valid INTEGER NOT NULL CHECK (valid = 1),
+  no_match INTEGER NOT NULL DEFAULT 0 CONSTRAINT backup_cut_matched CHECK (no_match = 0)
 );
 --> statement-breakpoint
 CREATE TABLE backup_cut_entry (

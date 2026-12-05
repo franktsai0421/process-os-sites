@@ -1,3 +1,6 @@
+import {projectedDeliveryMedia} from '../lib/site-backup-delivery-media.mjs';
+import {projectedModuleStatement} from '../lib/site-backup-module-write.mjs';
+import {replaceProjectedRelease,replaceProjectedHandoff} from '../lib/site-backup-replacement.mjs';
 // Bundled exclusively into the disposable workerd fixture. No production route.
 import {env} from 'cloudflare:workers';
 import {legacyPhotoReader} from './site-backup-legacy-reader.mjs';
@@ -23,28 +26,14 @@ async function readRowSource(key,options){
 }
 // The compiled real handlers still build, bind and issue their statements.
 export function projectedDatabase(db){
-  const shared='UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?';
-  const history='INSERT OR IGNORE INTO state_backups(id,revision,"values",reason,actor,created_at) VALUES(?,?,?,?,?,?)';
   return new Proxy(db,{get(target,key){
-    if(key!=='prepare'){const value=target[key];return typeof value==='function'?value.bind(target):value;}
-    return sql=>{
-      const q=target.prepare(sql);
-      if(sql!==shared&&sql!==history)return q;
-      return {bind(...args){return {async run(){
-        const row=sql===shared?{id:1,revision:args[0],values:args[1],updated_at:args[2]}:
-          {id:args[0],revision:args[1],values:args[2],reason:args[3],actor:args[4],created_at:args[5]};
-        try{
-          await catalog(null).writeProjectedRow({table:sql===shared?'shared_state':'state_backups',row,statement:q.bind(...args),readSource:readRowSource});
-          return {meta:{changes:1}};
-        }catch(e){
-          if(sql===shared?(await target.prepare('SELECT revision FROM shared_state WHERE id=1').first()).revision!==args[3]:
-            await target.prepare('SELECT id FROM state_backups WHERE id=?').bind(row.id).first())return {meta:{changes:0}};
-          throw e;
-        }
-      }};}};
-    };
+    if(key==='prepare')return sql=>projectedModuleStatement({db,sql,catalog:catalog(null),readSource:readRowSource});
+    if(['exec','batch','withSession'].includes(key))throw Error('CUT_MODULE_STATEMENT');
+    const value=target[key];return typeof value==='function'?value.bind(target):value;
   }});
 }
+export const coordinatedHandoff=(db,history,prepare)=>replaceProjectedHandoff(db,history,prepare,catalog(null),readRowSource);
+export const coordinatedReplacement=(db,input)=>replaceProjectedRelease(db,input,catalog(null),readRowSource);
 export async function coordinatedFeedback(db,revision,payload,authRevision){
   try{
     await catalog(null).writeProjectedRow({table:'web_feedback_store',row:{id:1,revision:revision+1,payload},
@@ -70,6 +59,18 @@ export async function coordinatedEventUpdate(db,next,expectedVersion,revision){
 async function current(path){
   const row=await env.DB.prepare('SELECT descriptor FROM backup_cut_entry WHERE path=? ORDER BY seq DESC LIMIT 1').bind(path).first();
   return row?.descriptor?JSON.parse(row.descriptor):null;
+}
+export function generationMedia(){
+  const bucket=env.PRIVATE_VERSIONS;
+  const probed={get:(...args)=>bucket.get(...args),put:async(key,...args)=>{
+    const result=await bucket.put(key,...args);
+    if(env.ROW_PROBE){
+      const signal=await env.ROW_PROBE.fetch('https://internal.invalid',{method:'POST',body:key});
+      if(!signal.ok)throw Error('SYNTHETIC_ACK_LOST');
+    }
+    return result;
+  }};
+  return projectedDeliveryMedia({catalog:catalog(null,probed),sequence,lookup:current,open:digest=>env.PRIVATE_VERSIONS.get('versions/'+env.CUT_PROJECT+'/'+digest)});
 }
 // The real equipment route still performs its authentication, permissions,
 // bounded upload read, content-addressing and response. Only its storage changes.

@@ -1,3 +1,4 @@
+import {replaceReleaseState} from '@/lib/release-replace.mjs';
 import {env} from 'cloudflare:workers';
 import {readState, encodeValues, decodeValues, sameOrigin, allowedKey, readPlatformUsers, backup, responseHeaders as headers} from '@/lib/process-state';
 
@@ -43,11 +44,6 @@ export async function POST(request:Request) {
   if(!Array.isArray(users)||!users.some((u)=>u.id==='admin'&&u.role==='admin'&&u.enabled!==false&&!u.deletedAt)||!snapshotValues.masterDataControl||!snapshotValues.approvalVersions)return Response.json({error:'Required data missing'},{status:400,headers});
   const oldId=crypto.randomUUID(), newId=crypto.randomUUID(), now=new Date().toISOString(), next=state.revision+1, stored=await encodeValues(snapshotValues,state);
   // All statements run in one transaction; the old snapshot is retained before replacement.
-  const results=await env.DB.batch([
-    env.DB.prepare('INSERT INTO state_backups(id,revision,"values",reason,actor,created_at) SELECT ?,revision,"values",?,?,? FROM shared_state WHERE id=1 AND revision=?').bind(oldId,'發布覆蓋前完整資料庫','release',now,state.revision),
-    env.DB.prepare('UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?').bind(next,stored,now,state.revision),
-    env.DB.prepare('INSERT INTO state_backups(id,revision,"values",reason,actor,created_at) SELECT ?,revision,"values",?,?,? FROM shared_state WHERE id=1 AND revision=? AND EXISTS(SELECT 1 FROM state_backups WHERE id=?)').bind(newId,'發布後新資料庫完整備份','release',now,next,oldId),
-  ]);
-  if(!results[1].meta.changes)return Response.json({error:'Concurrent update; not replaced'},{status:409,headers});
+  if(!await replaceReleaseState(env.DB,{oldId,newId,now,revision:state.revision,stored}))return Response.json({error:'Concurrent update; not replaced'},{status:409,headers});
   return Response.json({ok:true,revision:next,oldBackupId:oldId,newBackupId:newId},{headers});
 }

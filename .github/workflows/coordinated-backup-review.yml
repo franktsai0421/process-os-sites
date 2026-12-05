@@ -4,6 +4,9 @@ on:
     branches: ['review/v68-reset-base-20261123']
     paths:
       - 'lib/site-backup-*'
+      - 'lib/release-replace.mjs'
+      - 'app/api/release-state/route.ts'
+      - 'app/api/tooling/local-handoff/route.ts'
       - 'lib/piece-calibration-checkpoint.mjs'
       - 'lib/web-feedback.ts'
       - 'lib/access-events.ts'
@@ -46,6 +49,8 @@ jobs:
         env:
           PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
         run: node --test tests/piece-calibration-checkpoint-preflight.test.mjs tests/piece-calibration-reset-recovery.test.mjs tests/web-feedback-access.test.mjs
+      - name: Original automatic backup and equipment replacement policies
+        run: node scripts/test-automatic-backups-disabled.cjs && node scripts/test-quality-equipment-replacement.cjs
       - name: Matched employee workload
         run: node tests/site-backup-employee-costs.mjs
       - name: Ten isolated employee workflow cycles

@@ -20,7 +20,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex');
 const hostedLedgerSql='CREATE TABLE "__appgarden_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)';
 const secret=()=>randomBytes(32).toString('hex');
 const program='7'.repeat(40);
-const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo','access-events','web-feedback','shared-state','release-state'];
+const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo','access-events','web-feedback','shared-state','release-state','routine-equipment','iqc','ipqc-ab','ipqc-c','quality-equipment-replacement','state-media'];
 function pausePhotoBody(){
   // Yield only after the production reader returns bytes to an authorized
   // equipment upload. Workerd still performs the real D1 reads and R2 put.
@@ -34,14 +34,25 @@ function pausePhotoBody(){
 }
 async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=null){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
-  const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
+  const activeRoutes=[...routeFiles,...(peers?.routeFiles||[])];
+  const imports=activeRoutes.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
   const cutPlugin={name:'isolated-equipment-version-store',setup(b){
     b.onResolve({filter:/^\.\/site-backup-feedback-write\.mjs$/},args=>args.importer.endsWith('/lib/web-feedback.ts')?{path:'coordinated-feedback',namespace:'isolated-feedback'}:undefined);
     b.onLoad({filter:/.*/,namespace:'isolated-feedback'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedFeedback as writeFeedback} from "./tests/site-backup-cut-worker.mjs";'}));
     b.onResolve({filter:/^\.\/access-event-update\.mjs$/},args=>args.importer.endsWith('/lib/access-events.ts')?{path:'coordinated-audit',namespace:'isolated-audit'}:undefined);
     b.onLoad({filter:/.*/,namespace:'isolated-audit'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedEventUpdate as writeAccessEventUpdate} from "./tests/site-backup-cut-worker.mjs";'}));
-    if(peers?.rowProbe){
-      b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/process-state\.ts|app\/api\/shared-state\/route\.ts)$/.test(args.importer)?{path:'writer-db',namespace:'isolated-writers'}:undefined);
+    if(peers?.moldFixture){
+      // Exercise the original mold feature policy with its checked-in project
+      // fixture inside workerd. The backup handler still has its synthetic ID.
+      b.onResolve({filter:/hosting\.json$/},args=>args.importer.endsWith('/lib/mold-inspection-access.ts')?{path:'mold',namespace:'isolated-mold'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'isolated-mold'},async()=>({loader:'json',contents:await fs.readFile('.openai/hosting.json','utf8')}));
+    }
+    if(peers?.rowProbe&&peers.projectWrites!==false){
+      b.onResolve({filter:/^@\/lib\/release-replace\.mjs$/},()=>({path:'release',namespace:'isolated-release'}));
+      b.onLoad({filter:/.*/,namespace:'isolated-release'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedReplacement as replaceReleaseState,coordinatedHandoff as writeLocalHandoff} from "./tests/site-backup-cut-worker.mjs";'}));
+      b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/state-media\.ts|app\/api\/state-media\/route\.ts)$/.test(args.importer)?{path:'delivery',namespace:'isolated-media'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'isolated-media'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as original} from "cloudflare:workers";import {generationMedia} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(original,{get(t,k){return k==="STATE_ARCHIVE"?generationMedia():t[k]}});'}));
+      b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/(?:versioned-shared-workflow|process-state)\.ts|app\/api\/(?:[a-z-]+\/workflow|shared-state|routine-equipment|iqc|ipqc-ab|ipqc-c|quality-equipment-replacement|user-access|routine-fqc|routine-iqc|routine-plan-intent|routine-start-retirement|routine-fqc\/page|piece-calibration|mold-inspection|routine-reset|routine-reset-enrollment)\/route\.ts)$/.test(args.importer)?{path:'writer-db',namespace:'isolated-writers'}:undefined);
       b.onLoad({filter:/.*/,namespace:'isolated-writers'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as base} from "cloudflare:workers";import {projectedDatabase} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(t,k){return k==="DB"?projectedDatabase(t.DB):t[k]}});'}));
     }
     b.onResolve({filter:/^synthetic:legacy-photo$/},()=>({path:'legacy-photo',namespace:'synthetic-legacy-photo'}));
@@ -60,7 +71,7 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
   const reference='import {dispatchBackup} from "./lib/site-backup-handler.mjs";import {createSiteExport} from "./lib/site-backup-source.mjs";import {observe} from "./tests/site-backup-export-probe.mjs";'+
     'const reference=(req,env,project)=>dispatchBackup(req,env,project,createSiteExport);';
   const entry=reference+imports+(cut?'import {exercise,readyRoute,stageFixturePart} from "./tests/site-backup-cut-worker.mjs";import {PUT as legacyPhoto} from "synthetic:legacy-photo";':'')+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
-    'const routes={'+routeFiles.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
+    'const routes={'+activeRoutes.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
     'if(p==="/synthetic/reference-export")return '+(probe?'observe(reference,':'reference(')+'new Request(new URL("/api/site-backup?action=export",req.url),req),env,'+JSON.stringify(project)+');'+
     cutAssets+(cut?'if(p==="/synthetic/legacy-photo")return legacyPhoto(req);if(p==="/synthetic/cut")return exercise(req);if(p==="/synthetic/stage")return stageFixturePart(req);if(p==="/api/site-backup"&&["status","ready","download-part"].includes(new URL(req.url).searchParams.get("action")))return readyRoute(req,r0.GET);':'')+
@@ -114,8 +125,10 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
   for(const f of (await fs.readdir('drizzle-sites-fresh')).filter(s=>s.endsWith('.sql')).sort()){
     for(const sql of (await fs.readFile('drizzle-sites-fresh/'+f,'utf8')).split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
   }
-  async function send(route,{method='GET',cookie='',body,headers={},worker}={}){
-    const destination=worker?'https://'+name+'-'+worker+'.synthetic.invalid':origin;
+  async function send(route,{method='GET',cookie='',body,headers={},worker,localHandoff=false,moldFixture=false}={}){
+    if(localHandoff&&route!=='/api/tooling/local-handoff')throw Error('Unexpected local fixture route');
+    if(moldFixture&&(!peers?.moldFixture||route.split('?')[0]!=='/api/mold-inspection'))throw Error('Unexpected mold fixture route');
+    const destination=moldFixture?peers.moldFixture:localHandoff?'http://localhost':worker?'https://'+name+'-'+worker+'.synthetic.invalid':origin;
     const outgoing=new Headers({Cookie:cookie,...(method==='GET'?{}:{Origin:destination,'Content-Type':'application/json'})});
     for(const [key,value] of Object.entries(headers))outgoing.set(key,value);
     const init={method,duplex:'half',redirect:'manual',headers:Object.fromEntries(outgoing),...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)||body?.pipe?body:JSON.stringify(body)})};
@@ -720,4 +733,45 @@ await test('inline state, history and real audit handling publish redacted after
 await test('external state and historical writers, calibration rehydration and owner feedback deletion retain one atomic view',async t=>{
   const {runExternalRows}=await import('./site-backup-external-rows.mjs');
   await runExternalRows(t,{isolated,seed,hash,jpeg,ok});
+});
+
+await test('module writes, read-generated media and transactional release replacement retain a restorable cut',async t=>{
+  const {moduleWrites}=await import('./site-backup-module-writes.mjs');
+  await moduleWrites(t,{isolated,ok,jpeg,assembleForTest});
+});
+
+await test('bounded coordinated real workflow modules',async t=>{
+  const {moduleWorkflows}=await import('./site-backup-module-workflows.mjs');
+  await moduleWorkflows(t,{isolated,ok,jpeg});
+});
+
+await test('routine commands preserve revision guards and expose the unrelated incomplete aggregate boundary',async t=>{
+  const {routineCuts}=await import('./site-backup-routine-cuts.mjs');
+  await routineCuts(t,{isolated,ok});
+});
+
+await test('equipment replacement and piece calibration preserve the owned scope and row CAS',async t=>{
+  const {equipmentWriters}=await import('./site-backup-equipment-writers.mjs');
+  await equipmentWriters(t,{isolated,ok});
+});
+
+await test('local-only tooling handoff binds the historical source and replacement to one cut',async t=>{
+  const {toolingHandoff}=await import('./site-backup-equipment-writers.mjs');
+  await t.test('default Local storage',st=>toolingHandoff(st,{isolated,ok},false));
+  await t.test('candidate catalog',st=>toolingHandoff(st,{isolated,ok}));
+});
+
+await test('mold inspection keeps its compiled origin policy and exact stored-row guard',async t=>{
+  const {moldWriter}=await import('./site-backup-equipment-writers.mjs');
+  await moldWriter(t,{isolated,ok});
+});
+
+await test('whole-page routine save preserves old receipts and its idempotent retry',async t=>{
+  const {routinePage}=await import('./site-backup-routine-cuts.mjs');
+  await routinePage(t,{isolated,ok});
+});
+
+await test('offline canonical repair has a partial-write window and native reset authority stays closed',async t=>{
+  const {maintenanceBoundaries}=await import('./site-backup-maintenance-boundaries.mjs');
+  await maintenanceBoundaries(t,{isolated,ok});
 });

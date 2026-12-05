@@ -1,3 +1,4 @@
+import {writeLocalHandoff} from '@/lib/release-replace.mjs';
 import {env} from 'cloudflare:workers';
 import {readState,identity,sameOrigin,encodeValues,responseHeaders} from '@/lib/process-state';
 import {parseTooling,type ToolingControl} from '@/lib/tooling-workflow';
@@ -52,12 +53,12 @@ export async function POST(request:Request){
   if(body.preview)return reply(summary);
   if(missingPhotos.length)throw new DraftConflict('HANDOFF_PHOTOS_MISSING',422,{missingPhotos});
   const backupId=crypto.randomUUID();
-  const backup=await env.DB.prepare('INSERT INTO state_backups(id,revision,"values",reason,actor,created_at) SELECT ?,revision,"values",?,?,? FROM shared_state WHERE id=1 AND revision=?').bind(backupId,'tooling Local handoff '+body.operationId,actor.id,new Date().toISOString(),state.revision).run();
-  if(backup.meta.changes!==1)throw new DraftConflict('HANDOFF_TARGET_REVISION_CHANGED');
-  const at=new Date().toISOString(),prepared=state.recordStorage?new Map([['toolingMasterControl',source]]):undefined;
-  const values={...state.values,toolingMasterControl:prepared?'null':JSON.stringify(source)};
-  const write=await env.DB.prepare('UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?').bind(state.revision+1,await encodeValues(values,state,prepared),at,state.revision).run();
-  if(write.meta.changes!==1)throw new DraftConflict('HANDOFF_TARGET_REVISION_CHANGED');
+  const at=await writeLocalHandoff(env.DB,{id:backupId,revision:state.revision,reason:'tooling Local handoff '+body.operationId,actor:actor.id,created_at:new Date().toISOString()},async()=>{
+   const updated_at=new Date().toISOString(),prepared=state.recordStorage?new Map([['toolingMasterControl',source]]):undefined;
+   const values={...state.values,toolingMasterControl:prepared?'null':JSON.stringify(source)};
+   return {id:1,revision:state.revision+1,values:await encodeValues(values,state,prepared),updated_at};
+  });
+  if(!at)throw new DraftConflict('HANDOFF_TARGET_REVISION_CHANGED');
   return reply({...summary,revision:state.revision+1,actor:actor.id,at,operationId:body.operationId,backupId});
  }catch(error){if(error instanceof DraftConflict)return reply({error:error.code,details:error.details},error.status);return reply({error:'HANDOFF_FAILED'},422);}
 }
