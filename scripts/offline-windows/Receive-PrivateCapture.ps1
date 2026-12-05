@@ -31,6 +31,7 @@ try{
   $source.Input.Position=0
   $start=[Diagnostics.ProcessStartInfo]::new()
   $start.FileName=Join-Path ([Environment]::SystemDirectory) 'wsl.exe'
+  $null=$start.Environment.Remove('WSLENV');$null=$start.Environment.Remove('NODE_OPTIONS')
   $start.UseShellExecute=$false;$start.RedirectStandardInput=$true
   $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
   foreach($arg in @('--distribution',$Distribution,'--user',$LinuxUser,'--cd','/','--exec','/usr/bin/node','/usr/lib/process-offline/handoff.mjs',$PrivateDirectory,$Job,$digest,$Project,$Origin,$Program,$Destination)){$start.ArgumentList.Add($arg)}

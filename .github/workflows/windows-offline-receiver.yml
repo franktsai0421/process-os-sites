@@ -59,4 +59,6 @@ jobs:
       - name: Run unchanged Windows receiver against the physically landed capture
         run: node tests/windows-observation/receiver-probe.mjs
       - name: Receive these physical Windows bytes on private ext4, reject unsafe paths, restore exact V2
+        env:
+          SMOKE_CHANNEL_SIZE: ${{ matrix.channel == 'chrome' && 'large' || 'small' }}
         run: .\tests\windows-observation\handoff-check.ps1

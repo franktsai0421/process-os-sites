@@ -65,11 +65,12 @@ Reject @{Capture=$bad;ExpectedSHA256=(Get-FileHash $bad).Hash.ToLowerInvariant()
 if($LASTEXITCODE){throw 'Failure cleanup failed'}
 # Hand only the exact synthetic V2 back to a brand-new private file on this VM.
 # stdout is consumed as a binary stream; no capture or archive enters CI logs/artifacts.
+function RestoreSynthetic($r,[string]$jobName){
 $start=[Diagnostics.ProcessStartInfo]::new()
 $start.FileName=Join-Path ([Environment]::SystemDirectory) 'wsl.exe'
 $start.UseShellExecute=$false;$start.RedirectStandardOutput=$true
-foreach($arg in @('-d',$env:SMOKE_DIST,'-u','receiver','--cd','/','--exec','/bin/cat',('/home/receiver/verified/verified/'+$r.id+'/observed.backup'))){$start.ArgumentList.Add($arg)}
-$output=Join-Path $env:SMOKE_ROOT 'physical-roundtrip.backup'
+foreach($arg in @('-d',$env:SMOKE_DIST,'-u','receiver','--cd','/','--exec','/bin/cat',('/home/receiver/'+$jobName+'/verified/'+$r.id+'/observed.backup'))){$start.ArgumentList.Add($arg)}
+$output=Join-Path $env:SMOKE_ROOT ($jobName+'-roundtrip.backup')
 $file=[IO.File]::Open($output,'CreateNew','Write','None')
 try{
   $proc=[Diagnostics.Process]::Start($start)
@@ -78,3 +79,20 @@ try{
 if((Get-FileHash -LiteralPath $output).Hash.ToLowerInvariant() -cne $r.fileSHA256){throw 'Readback hash mismatch'}
 node tests/windows-observation/restore-smoke.mjs "$output"
 if($LASTEXITCODE){throw 'Isolated Windows workerd restore failed'}
+
+}
+RestoreSynthetic $r 'verified'
+if($env:SMOKE_CHANNEL_SIZE -eq 'large'){
+  node tests/windows-observation/large-handoff.mjs
+  if($LASTEXITCODE){throw 'Synthetic large capture generation failed'}
+  $large=Join-Path $env:SMOKE_ROOT 'large.capture';TestOwner $large
+  $params=$args0.Clone()
+  $params.Capture=$large;$params.Job='large';$params.ExpectedSHA256=(Get-FileHash -LiteralPath $large).Hash.ToLowerInvariant()
+  if($params.ExpectedSHA256 -cne '34dd90b2cabb52a07a53c7c1433b752ea80fa3b42064091993a89b66abb6531c'){throw 'Synthetic large fixture hash changed'}
+  $before=[Diagnostics.Stopwatch]::StartNew()
+  $big=& $cmd @params
+  if($big.fileBytes -ne 141561450 -or $big.fileSHA256 -cne 'fd218cd1ac92d8714b051da8b854378ee7847e3654afb757a6ff2e48962a9903'){throw 'Large V2 mismatch'}
+  $big | ConvertTo-Json -Compress
+  Write-Output ('Large local handoff and V2 verification ms: '+$before.ElapsedMilliseconds)
+  RestoreSynthetic $big 'large'
+}
