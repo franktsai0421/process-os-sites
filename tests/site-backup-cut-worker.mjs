@@ -38,6 +38,11 @@ export async function exercise(req){
       case 'progress':result=await c.progress(args.job);break;
       case 'advance':result=await c.advance(args.job,args.page);break;
       case 'cancel':await c.cancel(args.job);result=true;break;
+      case 'pack-begin':result=await c.pack.begin(args.job,args.digest);break;
+      case 'pack-index':result=await c.pack.index(args.job,args.offset);break;
+      case 'pack-advance':result=await c.pack.advance(args.job,args.part);break;
+      case 'packed':result=await c.pack.packed(args.job);break;
+      case 'sweep':result=await c.delivery.sweepOne(args.job);break;
       case 'ready':result=await c.ready(args.job);break;
       case 'part':return await c.part(args.job,args.index);
       case 'page':result=await c.page(args.job,args.after);break;
@@ -59,6 +64,11 @@ export async function exercise(req){
   }catch(e){return Response.json({error:/^CUT_[A-Z_]+$/.test(e.message)?e.message:'TEST_REFUSED'},{status:409});}
 }
 
+export async function stageFixturePart(req){
+  try{
+    return Response.json(await catalog(req).delivery.stage(new URL(req.url).searchParams.get('job'),new Uint8Array(await req.arrayBuffer())));
+  }catch(e){return Response.json({error:e.message},{status:409});}
+}
 export async function readyRoute(req,normalStatus){
   const url=new URL(req.url),action=url.searchParams.get('action'),c=catalog(req);
   if(action==='status'){

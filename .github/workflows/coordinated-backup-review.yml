@@ -3,10 +3,9 @@ on:
   pull_request:
     branches: ['review/v68-reset-base-20261123']
     paths:
-      - 'lib/site-backup-cut*'
-      - 'tests/site-backup-cut*'
-      - 'tests/site-backup-ready.test.mjs'
-      - 'tests/site-backup-native.test.mjs'
+      - 'lib/site-backup-*'
+      - 'tests/site-backup-*'
+      - 'scripts/test-integrated-workflow-cycles.cjs'
       - 'public/process/site-backup*.mjs'
       - '.github/workflows/coordinated-backup-review.yml'
 permissions:
@@ -31,6 +30,13 @@ jobs:
           BACKUP_STREAM_STRESS: '1'
           BACKUP_BROWSER_RESTORE: '1'
           CHROMIUM_PATH: /usr/bin/google-chrome
-        run: node --test tests/site-backup-native.test.mjs tests/site-backup-ready.test.mjs
+        run: node --test tests/site-backup-native.test.mjs tests/site-backup-ready.test.mjs tests/site-backup-enrollment.test.mjs tests/site-backup-hash.test.mjs
+      - name: Built application menu and strict source refusal
+        env:
+          PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run build && node tests/site-backup-browser.mjs
+      - name: Matched employee workload
+        run: node tests/site-backup-employee-costs.mjs
       - name: Ten isolated employee workflow cycles
         run: node scripts/test-integrated-workflow-cycles.cjs

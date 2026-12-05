@@ -1,6 +1,6 @@
 # 資料備份與還原
 
-Isolated coordinated-cut implementation, scope and release gates are in [Coordinated backup cuts](COORDINATED_BACKUP.md).
+本草案的正式下載入口在無法證明全站來源切點時回覆 HTTP 409，不產生檔案。下方記錄 V2 格式、既有檔案匯入與先前 V150 匯出行為。隔離版分批封裝不代表舊寫入端已排空。[實作、重現與放行條件](COORDINATED_BACKUP.md)。
 
 Frank 以平台帳號登入後，在資料後台上方、網頁問題回報正下方開啟此頁。伺服器以既有平台工作階段、有效且唯一的主要管理員帳號和獨立的 `PROCESS_IMPORT_OWNER_ID` 比對穩定 ID。一般 ADMIN、同名使用者及缺少綁定時均拒絕。直接進入目的頁及所有操作都會重新驗證。
 

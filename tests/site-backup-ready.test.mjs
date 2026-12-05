@@ -19,7 +19,7 @@ test('bounded desktop ready protocol binds every response, header, cut time and 
   for(const o of [
     {headers:{'X-Backup-Cut':randomUUID()}},{headers:{'X-Backup-Manifest':'0'.repeat(64)}},
     {frames:[Buffer.alloc(frames[0].length)]},{frames:[frames[0].subarray(1)]},
-    {info:{parts:[{sha:info.fileSha,bytes:5*1024**2}]}},{info:{cutAt:'2026-12-05T01:01:00.001Z'}}
+    {info:{parts:[{sha:info.fileSha,bytes:5*1024**2}]}},{info:{cutAt:'2026-12-05T01:01:00.001Z'}},{info:{fileSha:'0'.repeat(64)}}
   ])await assert.rejects(receive(o),/BACKUP_/);
   const wrong=Buffer.from(frames[1]);wrong[wrong.length-2]=0;
   await assert.rejects(receive({frames:[frames[0],wrong],info:{parts:[info.parts[0],{bytes:wrong.length,sha:sha(wrong)}]}}),/BACKUP_TRUNCATED/);

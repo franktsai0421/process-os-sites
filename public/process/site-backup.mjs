@@ -107,7 +107,7 @@ export async function mountBackup(host){
           const info=await response.json();
           if(readyJob&&info.job!==readyJob)throw Error('BACKUP_READY_RECEIPT');
           const {receiveReady}=await import('./site-backup-ready.mjs');
-          blob=await receiveReady(info,(job,i)=>request('download-part&job='+job+'&part='+i,{signal}),(n,rate)=>{
+          blob=await receiveReady(info,(job,i,partSignal)=>request('download-part&job='+job+'&part='+i,{signal:AbortSignal.any([signal,partSignal])}),(n,rate)=>{
             if(current())status.textContent=t('資料備份時間','Thời điểm sao lưu dữ liệu')+' '+info.cutAt+' · '+(n/1e6).toFixed(1)+' / '+(info.bytes/1e6).toFixed(1)+' MB · '+rate.toFixed(2)+' MB/s';
           });
           state.readyJob=info.job;manifest=info.manifestSha;cutAt=info.cutAt;
@@ -138,6 +138,7 @@ export async function mountBackup(host){
         exportRun=exportRun||safeRun(error.run);
         if(exportRun)code+=' · '+t('追蹤碼','Mã tra cứu')+' '+exportRun;
       }
+      if(current()&&code.startsWith('BACKUP_SOURCE_CUT_UNAVAILABLE')){status.textContent=t('目前無法固定全站資料與附件的同一備份時間。未產生備份檔。','Chưa thể cố định dữ liệu và tệp đính kèm toàn trang tại cùng một thời điểm. Chưa tạo tệp sao lưu.');return;}
       if(current())status.textContent=(submitted?t('還原結果尚待確認；請重新開啟站點核對，勿重送。','Chưa xác minh kết quả. Mở lại trang để kiểm tra trước khi thử lại.'):t('無法完成。','Không thể hoàn tất.'))+' '+code;
       if(action!=='export')preview=null;
     }finally{busy=false;if(current())controls();}

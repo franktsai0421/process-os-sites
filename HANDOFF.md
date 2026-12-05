@@ -1,6 +1,6 @@
 ## 2026-12-04 · Desktop backup candidate
 
-The [coordinated-cut implementation and remaining enrollment gates](docs/sites/COORDINATED_BACKUP.md) are isolated; the candidate cannot publish a whole-Site backup.
+#241 blocks an uncertified public download; native D1 enrollment, private bounded V2 packing and owner-bound cleanup are exercised only on isolated sources. [Proof and remaining gates](docs/sites/COORDINATED_BACKUP.md).
 
 Owner-only backup, isolated target activation and the disabled same-Site mode are documented in [desktop backup](docs/sites/DESKTOP_BACKUP.md). Shared TEST acceptance requires a separate publication and read-only verification.
 

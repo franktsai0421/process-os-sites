@@ -1,3 +1,4 @@
+import {ArchiveHash} from './site-backup-sha256.mjs';
 // The authenticated server supplies only server-owned IDs and digests. No URLs
 // or bearer tokens are taken from a receipt. Retry uses the same immutable job.
 const hex=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -16,9 +17,10 @@ export async function receiveReady(info,fetchPart,progress){
     check(p&&hex.test(p.sha)&&Number.isSafeInteger(p.bytes)&&p.bytes>0&&p.bytes<=maxPart,'BACKUP_READY_RECEIPT');total+=p.bytes;
   }
   check(total===info.bytes,'BACKUP_READY_RECEIPT');
-  const blobs=[],start=performance.now();let received=0;
-  for(const [i,p] of info.parts.entries()){
-    const response=await fetchPart(info.job,i);
+  const fileHash=new ArchiveHash(),blobs=[],start=performance.now();let received=0;
+  const cancel=new AbortController();
+  async function loadPart(i){
+    const p=info.parts[i],response=await fetchPart(info.job,i,cancel.signal);
     check(response.ok&&response.headers.get('X-Backup-Cut')===info.cutId&&response.headers.get('X-Backup-Manifest')===info.manifestSha&&
       response.headers.get('Content-Length')===String(p.bytes),'BACKUP_READY_PART');
     const reader=response.body.getReader(),raw=new Uint8Array(p.bytes);let used=0;
@@ -29,8 +31,22 @@ export async function receiveReady(info,fetchPart,progress){
       }
     }finally{reader.releaseLock();}
     check(used===p.bytes&&await hash(raw)===p.sha,'BACKUP_READY_PART');
-    blobs.push(new Blob([raw]));received+=used;progress(received,(received/1e6)/Math.max(.001,(performance.now()-start)/1000));
+    return raw;
   }
+  // Two private authenticated requests at most. A late failure cannot hand
+  // off a partial file. Hash and concatenate strictly in manifest order.
+  const pending=new Map();
+  try{
+    for(let i=0;i<info.parts.length;i++){
+      for(let j=i;j<=i+1&&j<info.parts.length;j++){
+        if(!pending.has(j))pending.set(j,loadPart(j).then(raw=>({raw}),error=>({error})));
+      }
+      const result=await pending.get(i);pending.delete(i);
+      if(result.error)throw result.error;
+      fileHash.append(result.raw);blobs.push(new Blob([result.raw]));received+=result.raw.length;
+      progress(received,(received/1e6)/Math.max(.001,(performance.now()-start)/1000));
+    }
+  }finally{cancel.abort();}
   const blob=new Blob(blobs,{type:'application/octet-stream'});
   const prefix='PROCESS-OS-BACKUP/2\n',offset=prefix.length+9,header=await blob.slice(0,offset).text();
   check(header.startsWith(prefix)&&/^\d{8}\n$/.test(header.slice(prefix.length)),'BACKUP_FORMAT');
@@ -39,5 +55,6 @@ export async function receiveReady(info,fetchPart,progress){
   const manifest=await blob.slice(offset,offset+size).arrayBuffer();
   check(await hash(manifest)===info.manifestSha&&JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(manifest)).createdAt===info.cutAt,'BACKUP_READY_MANIFEST');
   check(await blob.slice(-tail.length).text()===tail,'BACKUP_TRUNCATED');
+  check(fileHash.digest()===info.fileSha,'BACKUP_READY_FILE_HASH');
   return blob;
 }

@@ -7,7 +7,7 @@ export const exportProbe={name:'isolated-backup-export-observer',setup(build){
     'export const handleSiteBackup=(...args)=>('+observe.toString()+')(handle,...args);'}));
 }};
 
-async function observe(handle,req,env,project){
+export async function observe(handle,req,env,project){
   const make=()=>({gets:0,lists:0,listed:0,statements:0,batches:0});
   const stats=globalThis.backupProbe={pre:make(),stream:make(),peakGets:0,peakOverlappingBytes:0,largeReads:0,events:[]};
   // One synthetic export at a time per isolate. Capture only the test events.

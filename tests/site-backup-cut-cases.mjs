@@ -110,6 +110,41 @@ export async function runCutCases(t,{isolated,seed,jpeg,hash,ok}){
   await expect(request({action:'pin',job:other}),'CUT_NOT_ACTIVE');
   const released=randomUUID();await call({action:'pin',job:released});await call({action:'cancel',job:released});
   costs.sort((a,b)=>a-b);t.diagnostic(JSON.stringify({privatePhotoCommits:costs.length,localRequestMedianMs:+costs[33].toFixed(1),localRequestP95Ms:+costs[62].toFixed(1),resumedPages:3,duplicatePageVerified:true}));
+  // All restoration-relevant photo namespaces, including media written by a
+  // read. Both receipt-bearing modules bind the producer receipt and body.
+  let observed=(await site.db.prepare('SELECT MAX(seq) AS n FROM backup_cut_commit').first()).n;
+  const roots=['iqc/photos','ipqc-ab/photos','ipqc-c/photos','tooling/photos','routine-fqc/photos','routine-iqc/photos','mold-inspection/photos','piece-calibration/photos','process-authoring/photos/line_A','piece-calibration/recovery/v1/media/piece-calibration/photos','piece-calibration/recovery/v1/media/routine-equipment/photos','delivery/media'];
+  const paths=[];
+  for(const root of roots){
+    const data=Buffer.concat([jpeg,Buffer.from('isolated '+root)]),id=hash(data),type='image/jpeg';
+    const mediaId=root==='delivery/media'?hash('data:'+type+';base64,'+data.toString('base64')):id;
+    const path=root+'/'+mediaId,operation=randomUUID(),body={action:'photo',operation,expectedSequence:observed,path,raw:Array.from(data),type};
+    if(root==='ipqc-ab/photos')body.upload={actorId:'worker',uploadId:operation,receipt:{actorId:'worker',uploadId:operation,id}};
+    if(root==='routine-fqc/photos')body.upload={actorId:'worker',uploadId:id,receipt:{scope:'routine-fqc:page',inputHash:id,photoId:id,contentType:type,bytes:data.length}};
+    const seq=await call(body);assert(seq>observed);observed=seq;paths.push(path);
+    if(body.upload){
+      const rows=(await site.db.prepare('SELECT path FROM backup_cut_entry WHERE seq=?').bind(seq).all()).results;
+      assert.equal(rows.length,2);assert(rows.some(r=>r.path===path));assert(rows.some(r=>r.path.includes('uploads/')));
+    }
+  }
+  await call({action:'cancel',job:resume});await call({action:'cancel',job:fourth});
+  const mediaJob=randomUUID();await call({action:'pin',job:mediaJob});
+  for(const path of paths)assert((await request({action:'read',job:mediaJob,path})).ok);
+  const partBody=Buffer.from('synthetic staged bytes'),stage=()=>site.send('/synthetic/stage?job='+mediaJob,{method:'POST',cookie:owner,body:partBody});
+  const staged=await (await ok(await stage())).json();assert.deepEqual(await (await ok(await stage())).json(),staged);
+  await expect(request({action:'sweep',job:mediaJob}),'CUT_RETENTION');
+  const cap=await site.db.prepare('SELECT SUM(size) AS b FROM backup_delivery_object WHERE job=?').bind(mediaJob).first();assert.equal(cap.b,partBody.length);
+  // Unresolved provider acknowledgement keeps its object/charge after expiry.
+  await site.db.prepare('INSERT INTO backup_delivery_attempt VALUES(?,?,?)').bind(mediaJob,staged.sha,randomUUID()).run();
+  await call({action:'cancel',job:mediaJob});assert.equal((await call({action:'sweep',job:mediaJob})).pending,1);
+  assert(await site.privateVersions.head('deliveries/'+site.project+'/'+mediaJob+'/'+staged.sha));
+  const quotaJob=randomUUID();await call({action:'pin',job:quotaJob});
+  await site.db.prepare(`WITH RECURSIVE nums(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM nums WHERE n<127)
+    INSERT INTO backup_delivery_object(job,sha,size) SELECT ?,printf('%064x',n),4194304-CASE WHEN n=0 THEN 4 ELSE 0 END FROM nums`).bind(quotaJob).run();
+  const lastSlot=await Promise.all(['abcd','efgh'].map(s=>site.send('/synthetic/stage?job='+quotaJob,{method:'POST',cookie:owner,body:Buffer.from(s)})));
+  assert.deepEqual(lastSlot.map(r=>r.status).sort(),[200,409]);assert.equal((await lastSlot.find(r=>r.status===409).json()).error,'CUT_STAGE_QUOTA');
+  const reserved=await site.db.prepare('SELECT SUM(size) AS bytes FROM backup_delivery_object WHERE job=?').bind(quotaJob).first();
+  assert.equal(reserved.bytes,512*1024**2);await call({action:'cancel',job:quotaJob});
   await site.config({PROCESS_IMPORT_OWNER_ID:'manager'});await expect(request({action:'page',job}),'CUT_OWNER');
   await site.config({PROCESS_IMPORT_OWNER_ID:'frank',CUT_PROJECT:'appgprj_wrong'});await expect(request({action:'page',job}),'CUT_SITE');
 }

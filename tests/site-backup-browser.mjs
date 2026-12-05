@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
+import {archivePrefix,bytes,columns,end,format,schema} from '../lib/site-backup-format.mjs';
 import {chromium} from 'playwright';
 import {createRootEntryFixture} from './root-entry-native-fixture.mjs';
 
@@ -10,7 +11,7 @@ try{
   const password=randomUUID(),users=['frank','manager'].map(id=>({id,name:'Synthetic',password,role:'admin',enabled:true,inheritRole:true}));
   const state={platformUsers:JSON.stringify(users),processCustomRoles:'[]',processRoleTemplateOverrides:'{}',processAccessControl:'{"schemaVersion":2,"primaryAdminId":"frank","audit":[]}',masterDataControl:'{"active":{"AB":{"products":[],"lines":[],"categoryGroups":[]},"C":{"products":[],"lines":[],"categoryGroups":[]},"PROCESS":{}},"versions":[]}',processMasterData:'{}',bomOverrides:'{"replaceAll":true,"data":{}}'};
   await fixture.db.prepare('INSERT INTO shared_state VALUES(1,1,?,?)').bind(JSON.stringify(state),'synthetic').run();
-  browser=await chromium.launch({headless:true,...(fs.existsSync('/usr/bin/chromium')?{executablePath:'/usr/bin/chromium'}:{}),args:['--disable-background-networking']});
+  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:fs.existsSync('/usr/bin/chromium')?{executablePath:'/usr/bin/chromium'}:{}),args:['--disable-background-networking']});
   for(const [id,lang,width] of [['frank','zh',1440],['frank','vi',390],['manager','zh',1440]]){
     const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'});
     await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.url.origin?route.continue():route.abort());
@@ -28,9 +29,17 @@ try{
     assert.equal(await page.locator('.site-backup input[type=radio]:checked').count(),0);
     const layout=await page.locator('.sb-grid').evaluate(n=>({cols:getComputedStyle(n).gridTemplateColumns.split(' ').length,overflow:n.scrollWidth>n.clientWidth+1}));
     assert.equal(layout.cols,width===390?1:2);assert.equal(layout.overflow,false);
-    const download=page.waitForEvent('download');await page.locator('.sb-card').first().getByRole('button').click();const file=await download;
-    assert.equal(await file.failure(),null);const local=await file.path();
-    await page.locator('input[value=same-site]').check();await page.locator('.sb-file input').setInputFiles({name:'synthetic.backup',mimeType:'application/octet-stream',buffer:fs.readFileSync(local)});
+    const downloads=[];page.on('download',d=>downloads.push(d));
+    const denied=page.waitForResponse(r=>r.url().endsWith('/api/site-backup?action=export'));
+    await page.locator('.sb-card').first().getByRole('button').click();
+    const blocked=await denied;assert.equal(blocked.status(),409);assert.equal((await blocked.json()).error,'BACKUP_SOURCE_CUT_UNAVAILABLE');
+    await page.getByText(/未產生備份檔|Chưa tạo tệp sao lưu/).waitFor();assert.equal(downloads.length,0);
+    const current=await (await page.request.get(fixture.url.origin+'/api/site-backup?action=status')).json();
+    const tables=Object.fromEntries(Object.keys(columns).map(name=>[name,[]]));
+    tables.shared_state=[{id:1,revision:1,values:JSON.stringify({...state,platformUsers:JSON.stringify(users.map(({password,...portable})=>portable))}),updated_at:'synthetic'}];
+    const header=bytes(JSON.stringify({format,schema,site:{project:current.project,origin:fixture.url.origin},program:current.program,createdAt:new Date().toISOString(),tables,documents:{},media:[],frames:[]}));
+    const independentFile=Buffer.concat([archivePrefix(header.length),header,bytes(end(2))]);
+    await page.locator('input[value=same-site]').check();await page.locator('.sb-file input').setInputFiles({name:'synthetic.backup',mimeType:'application/octet-stream',buffer:independentFile});
     await page.locator('.sb-card').last().locator('button.sb-primary').click();
     const dialog=page.locator('.sb-dialog[open]');await dialog.waitFor().catch(async()=>{throw Error('Preview dialog missing '+JSON.stringify([failures,await page.locator('.sb-message').allTextContents()]));});assert(await dialog.locator('.sb-primary').isDisabled());
     await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
@@ -46,7 +55,7 @@ try{
       await page.getByText('BACKUP_TRUNCATED',{exact:false}).waitFor();
       assert((await page.locator('.sb-message').allTextContents()).some(text=>text.includes(run)));assert.equal(downloads,0);
     }
-    console.log('PASS',lang,width,'actual menu → file download → same-site preview → disabled recovery');
+    console.log('PASS',lang,width,'actual menu → source-cut denial → independent V2 same-site preview → disabled recovery');
     await context.close();
   }
 }finally{await browser?.close();await fixture.close();}

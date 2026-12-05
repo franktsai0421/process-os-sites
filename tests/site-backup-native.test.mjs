@@ -36,21 +36,26 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
   const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
   const cutPlugin={name:'isolated-equipment-version-store',setup(b){
+    b.onResolve({filter:/^synthetic:legacy-photo$/},()=>({path:'legacy-photo',namespace:'synthetic-legacy-photo'}));
+    b.onLoad({filter:/.*/,namespace:'synthetic-legacy-photo'},async()=>({loader:'ts',resolveDir:process.cwd(),contents:await fs.readFile('app/api/routine-equipment/photo/route.ts','utf8')}));
     b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.split(path.sep).join('/').endsWith('/routine-equipment/photo/route.ts')?{path:'equipment-env',namespace:'isolated-cut'}:undefined);
     b.onLoad({filter:/.*/,namespace:'isolated-cut'},()=>({loader:'js',resolveDir:process.cwd(),contents:
       'import {env as base} from "cloudflare:workers";import {equipmentStore} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(target,key){return key==="STATE_ARCHIVE"?equipmentStore:target[key]}});'}));
   }};
   let cutAssets='';
   if(cut){
-    for(const [name,type] of [['site-backup.mjs','text/javascript'],['site-backup-ready.mjs','text/javascript'],['site-backup.css','text/css']]){
+    for(const [name,type] of [['site-backup.mjs','text/javascript'],['site-backup-ready.mjs','text/javascript'],['site-backup-sha256.mjs','text/javascript'],['site-backup.css','text/css']]){
       const raw=await fs.readFile('public/process/'+name,'utf8');
       cutAssets+='if(p==="/process/'+name+'")return new Response('+JSON.stringify(raw)+',{headers:{"Content-Type":"'+type+'"}});';
     }
   }
-  const entry=imports+(cut?'import {exercise,readyRoute} from "./tests/site-backup-cut-worker.mjs";':'')+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
+  const reference='import {dispatchBackup} from "./lib/site-backup-handler.mjs";import {createSiteExport} from "./lib/site-backup-source.mjs";import {observe} from "./tests/site-backup-export-probe.mjs";'+
+    'const reference=(req,env,project)=>dispatchBackup(req,env,project,createSiteExport);';
+  const entry=reference+imports+(cut?'import {exercise,readyRoute,stageFixturePart} from "./tests/site-backup-cut-worker.mjs";import {PUT as legacyPhoto} from "synthetic:legacy-photo";':'')+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
     'const routes={'+routeFiles.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
-    cutAssets+(cut?'if(p==="/synthetic/cut")return exercise(req);if(p==="/api/site-backup"&&["status","ready","download-part"].includes(new URL(req.url).searchParams.get("action")))return readyRoute(req,r0.GET);':'')+
+    'if(p==="/synthetic/reference-export")return '+(probe?'observe(reference,':'reference(')+'new Request(new URL("/api/site-backup?action=export",req.url),req),env,'+JSON.stringify(project)+');'+
+    cutAssets+(cut?'if(p==="/synthetic/legacy-photo")return legacyPhoto(req);if(p==="/synthetic/cut")return exercise(req);if(p==="/synthetic/stage")return stageFixturePart(req);if(p==="/api/site-backup"&&["status","ready","download-part"].includes(new URL(req.url).searchParams.get("action")))return readyRoute(req,r0.GET);':'')+
     (probe?'if(p==="/synthetic/metrics")return Response.json(globalThis.backupProbe);':'')+
     'if(p==="/synthetic/report")return new Response((await problemZip(await req.json(),"access",new Set(),()=>{throw Error("unexpected image")})).bytes);'+
     'if(p==="/synthetic/chunked")return new Response(await encodeChunkedValues(env.STATE_ARCHIVE,await req.json()));'+
@@ -65,7 +70,7 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false){
     d1Databases:{DB:name},r2Buckets:{STATE_ARCHIVE:name,...(cut?{PRIVATE_VERSIONS:name+'-private'}:{})},d1Persist:path.join(dir,'d1'),r2Persist:path.join(dir,'r2'),cachePersist:false,bindings:values,outboundService:denyLocalWorkerOutbound,
     ...(pause?{serviceBindings:{TEST_PAUSE:pause}}:{})};
   const mf=new Miniflare(options);t.after(async()=>{await mf.dispose();await fs.rm(dir,{recursive:true,force:true});});
-  await mf.ready;let db=await mf.getD1Database('DB'),bucket=await mf.getR2Bucket('STATE_ARCHIVE');
+  await mf.ready;let db=await mf.getD1Database('DB'),bucket=await mf.getR2Bucket('STATE_ARCHIVE'),privateVersions=cut?await mf.getR2Bucket('PRIVATE_VERSIONS'):null;
   for(const f of (await fs.readdir('drizzle-sites-fresh')).filter(s=>s.endsWith('.sql')).sort()){
     for(const sql of (await fs.readFile('drizzle-sites-fresh/'+f,'utf8')).split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
   }
@@ -76,8 +81,8 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false){
   }
   const login=(id,password)=>send('/api/platform-login',{method:'POST',body:{id,password}});
   async function cookie(id,password){const r=await login(id,password);await ok(r);return r.headers.get('Set-Cookie').split(';')[0];}
-  const config=async patch=>{Object.assign(values,patch);await mf.setOptions({...options,bindings:values});await mf.ready;db=await mf.getD1Database('DB');bucket=await mf.getR2Bucket('STATE_ARCHIVE');};
-  return {...(cut?{localUrl:(await mf.ready).origin,privateVersions:await mf.getR2Bucket('PRIVATE_VERSIONS')}:{}),get db(){return db;},get bucket(){return bucket;},origin,project,send,login,cookie,config,values};
+  const config=async patch=>{Object.assign(values,patch);await mf.setOptions({...options,bindings:values});await mf.ready;db=await mf.getD1Database('DB');bucket=await mf.getR2Bucket('STATE_ARCHIVE');if(cut)privateVersions=await mf.getR2Bucket('PRIVATE_VERSIONS');};
+  return {...(cut?{localUrl:(await mf.ready).origin}:{}),get privateVersions(){return privateVersions;},get db(){return db;},get bucket(){return bucket;},origin,project,send,login,cookie,config,values};
 }
 async function ok(r){if(r.status!==200){const e=await r.json().catch(()=>({}));assert.fail('Unexpected HTTP '+r.status+' '+(e.error||''));}return r;}
 async function refused(r,status,code){assert.equal(r.status,status);if(code)assert.equal((await r.json()).error,code);}
@@ -206,7 +211,12 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   await refused(await src.send(api+'status',{cookie:owner}),403);await refused(await src.send(direct,{cookie:owner}),403);
   await refused(await src.send(api+'schema-check',{cookie:owner}),403);
   await src.config({PROCESS_IMPORT_OWNER_ID:'frank'});
-  const exportFile=()=>src.send(api+'export',{method:'POST',cookie:owner});
+  for(const [action,method] of [['export','POST'],['ready','POST'],['download-part','GET']]){
+    const blocked=await src.send(api+action,{method,cookie:owner});
+    assert.equal(blocked.headers.get('Content-Disposition'),null);assert.equal(blocked.headers.get('X-Backup-Manifest'),null);
+    await refused(blocked,409,'BACKUP_SOURCE_CUT_UNAVAILABLE');
+  }
+  const exportFile=()=>src.send('/synthetic/reference-export',{method:'POST',cookie:owner});
   const schemaCheck=()=>src.send(api+'schema-check',{cookie:owner});
   const before=await (await ok(await schemaCheck())).json();
   assert.equal(hash(hostedLedgerSql),'b76d297e895f78e778326766a975e278d0facfc8da14892ca0908f33244362d9');
@@ -405,7 +415,7 @@ await test('same-site preflight refuses activation and the current maintenance f
   await site.db.prepare('INSERT INTO shared_state VALUES(1,1,?,?)').bind(JSON.stringify(values),'synthetic').run();
   const frank=await site.cookie('frank',ownerPassword);
   await ok(await site.send('/api/process-bootstrap?system=process&view=data&dataTab=site-backup',{cookie:frank}));
-  const archive=Buffer.from(await (await ok(await site.send(api+'export',{method:'POST',cookie:frank}))).arrayBuffer());
+  const archive=Buffer.from(await (await ok(await site.send('/synthetic/reference-export',{method:'POST',cookie:frank}))).arrayBuffer());
   await ok(await site.send('/api/user-access',{method:'POST',cookie:frank,body:{action:'password',id:'inspector',baseRevision:1,password:newPassword,confirmation:newPassword}}));
   const inspector=await site.cookie('inspector',newPassword);
   const asset=Buffer.concat([jpeg,Buffer.from('synthetic-in-flight')]),assetKey='routine-equipment/photos/'+hash(asset);
@@ -479,7 +489,7 @@ await test('schema refusals distinguish failed queries, invalid rows, missing ro
 
 await test('owner export includes the last permitted history row and refuses row and byte overflows before sending a file',async t=>{
   const src=await isolated(t,'historylimits'),sample=await seed(src),owner=await src.cookie('frank',sample.password);
-  const exportFile=()=>src.send(api+'export',{method:'POST',cookie:owner});
+  const exportFile=()=>src.send('/synthetic/reference-export',{method:'POST',cookie:owner});
   const count=await src.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first();
   const insert="INSERT INTO state_backups SELECT 'synthetic-' || n,1,'{}','limit','employee','2026-01-01' FROM seq";
   await src.db.prepare('WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?) '+insert)
@@ -525,7 +535,8 @@ await test('aggregate over 128 MiB exports, previews and restores through file s
       await src.bucket.put('state-records/v1/'+hash(raw)+'.json',raw,{httpMetadata:{contentType:'application/json'}});
     }
   }
-  const out=await ok(await src.send(api+'export',{method:'POST',cookie:owner}));
+  const referenceStarted=performance.now();
+  const out=await ok(await src.send('/synthetic/reference-export',{method:'POST',cookie:owner}));
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'site-backup-stream-'));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   let file=path.join(dir,'synthetic.backup');
@@ -534,7 +545,7 @@ await test('aggregate over 128 MiB exports, previews and restores through file s
   let digest=out.headers.get('X-Backup-Manifest');
   if(desktop){
     const {verifyDesktopDelivery}=await import('./site-backup-cut-desktop.mjs');
-    ({digest,file}=await verifyDesktopDelivery(t,{site:src,owner,file,dir,initialDigest:digest}));
+    ({digest,file}=await verifyDesktopDelivery(t,{site:src,owner,employee:await src.cookie('employee',sample.password),file,dir,initialDigest:digest,referenceMs:Math.round(performance.now()-referenceStarted)}));
   }
   const name='stresstarget';
   const id='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid',init=secret(),pw=secret(),fingerprint=secret();
@@ -561,7 +572,7 @@ await test('aggregate over 128 MiB exports, previews and restores through file s
 
 await test('export phase diagnostics are bounded, private, correlated and distinguish faults across headers',async t=>{
   const src=await isolated(t,'diagnostics',{},null,true),sample=await seed(src),owner=await src.cookie('frank',sample.password);
-  const start=()=>src.send(api+'export',{method:'POST',cookie:owner}),metrics=async()=>(await src.send('/synthetic/metrics')).json();
+  const start=()=>src.send('/synthetic/reference-export',{method:'POST',cookie:owner}),metrics=async()=>(await src.send('/synthetic/metrics')).json();
   const manager=await src.cookie('manager',sample.password);
   const no=await src.send(api+'export',{method:'POST',cookie:manager});await refused(no,403);
   assert.equal((await metrics()).events.length,0);
@@ -630,7 +641,7 @@ await test('measure isolated export phases',{skip:process.env.BACKUP_EXPORT_BENC
   }
   for(let i=0;i<730;i++)await src.bucket.put('delivery/v1/'+hash('projection'+i)+'.json','{}',{httpMetadata:{contentType:'application/json'}});
   for(let i=0;i<3;i++){
-    const start=performance.now(),r=await ok(await src.send(api+'export',{method:'POST',cookie:owner})),headers=performance.now();
+    const start=performance.now(),r=await ok(await src.send('/synthetic/reference-export',{method:'POST',cookie:owner})),headers=performance.now();
     const archive=Buffer.from(await r.arrayBuffer()),elapsed=Math.round(performance.now()-start);
     assert(archive.subarray(-30).toString().endsWith('PROCESS-OS-BACKUP-COMPLETE/2\n'));
     const {pre,stream,peakGets,events}=await (await src.send('/synthetic/metrics')).json();

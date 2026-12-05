@@ -57,3 +57,36 @@ CREATE TABLE backup_cut_page (
   page_sha TEXT NOT NULL,
   PRIMARY KEY(job,page)
 ) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE TABLE backup_delivery_object (
+  job TEXT NOT NULL REFERENCES backup_cut_pin(job), sha TEXT NOT NULL, size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 4194304),
+  stored INTEGER NOT NULL DEFAULT 0 CHECK(stored IN (0,1)), PRIMARY KEY(job,sha)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE TABLE backup_delivery_attempt (
+  job TEXT NOT NULL, sha TEXT NOT NULL, attempt TEXT NOT NULL PRIMARY KEY,
+  FOREIGN KEY(job,sha) REFERENCES backup_delivery_object(job,sha)
+);
+--> statement-breakpoint
+CREATE INDEX backup_delivery_attempt_object ON backup_delivery_attempt(job,sha);
+--> statement-breakpoint
+CREATE TABLE backup_pack (
+  job TEXT PRIMARY KEY REFERENCES backup_cut_pin(job), header_sha TEXT NOT NULL, manifest_sha TEXT NOT NULL,
+  members INTEGER NOT NULL, total INTEGER NOT NULL, indexed INTEGER NOT NULL DEFAULT 0,
+  ordinal INTEGER NOT NULL DEFAULT 0, off INTEGER NOT NULL DEFAULT 0, part INTEGER NOT NULL DEFAULT 0,
+  member_hash TEXT NOT NULL,file_hash TEXT NOT NULL, packed_sha TEXT
+);
+--> statement-breakpoint
+CREATE TABLE backup_pack_member (
+  job TEXT NOT NULL REFERENCES backup_pack(job), ordinal INTEGER NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL,
+  PRIMARY KEY(job,ordinal)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE TABLE backup_pack_part (
+  job TEXT NOT NULL REFERENCES backup_pack(job), part INTEGER NOT NULL, sha TEXT NOT NULL,size INTEGER NOT NULL,
+  PRIMARY KEY(job,part)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE TABLE backup_version_hold (
+  sha TEXT PRIMARY KEY NOT NULL, size INTEGER NOT NULL CHECK(size>0 AND size<=33554432)
+) WITHOUT ROWID;

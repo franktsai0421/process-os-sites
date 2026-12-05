@@ -1,6 +1,6 @@
 ## 2026-12-05 · 資料備份匯出診斷
 
-Coordinated backup catalog and interrupted desktop transfer tested in isolation. [Implementation scope and release gates](../docs/sites/COORDINATED_BACKUP.md).
+#241 blocks an uncertified public download; native D1 enrollment, private bounded V2 packing and owner-bound cleanup are exercised only on isolated sources. [Proof and remaining gates](../docs/sites/COORDINATED_BACKUP.md).
 
 owner 匯出依階段記錄耗時及讀取計數。D1 維持容量與修訂檢查，減少重複統計；媒體預檢可在固定大小與件數內並行讀取。瀏覽器核對預期長度與完整尾標後才提供檔案。[診斷、資料範圍與限制](../docs/sites/DESKTOP_BACKUP.md)。
 
