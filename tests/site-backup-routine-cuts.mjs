@@ -29,6 +29,7 @@ export async function routineCuts(t,{isolated,ok}){
     assert.equal((await(await ok(upload)).json()).id,id);
     assert.deepEqual(Buffer.from(await(await ok(await request(url))).arrayBuffer()),image);
     const enroll=async()=>cut({action:'photo',operation:randomUUID(),expectedSequence:await seq(),path:photo,raw:[...image],type:'image/jpeg'});
+    const unenrolled=hasProof?await pin():null;
     if(hasProof)await enroll();
     for(const scope of ['fqc','iqc']){
       const retire={action:'retire-first-start',scope,expectedRevision:0,operationId:'synthetic-retire-'+scope,confirm:'RETIRE '+scope.toUpperCase()+' START'};
@@ -107,6 +108,8 @@ export async function routineCuts(t,{isolated,ok}){
         return m;
       }
       const manifest=await inventory(beforeCut),afterManifest=await inventory(afterCut);
+      await refuse(await stageHeader(unenrolled,manifest),'CUT_RETAINED_GAP');
+      await cut({action:'cancel',job:unenrolled.job});
       assert.equal(manifest.tables.shared_state[0].revision,before.revision);
       assert.equal(afterManifest.tables.shared_state[0].revision,before.revision+1);
       await refuse(await stageHeader(afterCut,afterManifest),'CUT_RETAINED_BINDING');
