@@ -22,7 +22,7 @@ if not os.environ.get('OBSERVATION_PRIVATE_XVFB') or not os.environ.get('DISPLAY
     raise RuntimeError('dedicated test display required')
 mode, directory = sys.argv[1:]
 path = Path(directory)
-if not path.is_dir() or path.name != 'picked-directory' or path.parent.name != 'private-locations' or not path.parent.parent.name.startswith('v150-observation-case-'):
+if not path.is_dir() or path.name != 'ARCHIVE' or path.parent.name != 'private-locations' or not path.parent.parent.name.startswith('v150-observation-case-'):
     raise RuntimeError('private synthetic destination required')
 
 until = time.monotonic() + 20
@@ -60,50 +60,59 @@ def consent(node, depth=0):
     except (LookupError, RuntimeError, TypeError, NotImplementedError):
         return False
 
-def screen_lines():
+def screen_lines(target=None):
     # Some Chrome builds expose the permission bubble only in the browser
     # chrome. Read the isolated display and click an exactly labeled button.
     # No image or capture file leaves this test runner.
-    pixels = subprocess.check_output(['import','-window','root','png:-'],timeout=5)
+    origin=(0,0)
+    if target:
+        details=subprocess.check_output(['xwininfo','-id',target],text=True)
+        origin=tuple(int(re.search(r'Absolute upper-left '+axis+r':\s*(-?\d+)',details).group(1)) for axis in ('X','Y'))
+    pixels = subprocess.check_output(['import','-window',target or 'root','-resize','200%','png:-'],timeout=5)
     tsv = subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],input=pixels,capture_output=True,timeout=8,check=True).stdout.decode()
     lines = {}
     for word in csv.DictReader(io.StringIO(tsv), delimiter='\t'):
         if word['level']=='5' and word['text'].strip():
             group = tuple(word[k] for k in ('block_num','par_num','line_num'))
             lines.setdefault(group,[]).append(word)
-    return [(' '.join(w['text'] for w in words).strip(),words[0]) for words in lines.values()]
+    for words in lines.values():
+        for word in words:
+            word['x']=origin[0]+(int(word['left'])+int(word['width'])//2)//2
+            word['y']=origin[1]+(int(word['top'])+int(word['height'])//2)//2
+    return [(' '.join(w['text'] for w in words).strip(),words) for words in lines.values()]
 
 def click_label(word):
-    x=int(word['left'])+int(word['width'])//2
-    y=int(word['top'])+int(word['height'])//2
+    x=word['x']
+    y=word['y']
     xdo('mousemove',str(x),str(y),'click','1')
     time.sleep(.45)
 
-def native_label(predicate,what):
+def native_label(expected,what):
     for _ in range(8):
-        lines=screen_lines()
-        for label,word in lines:
-            if predicate(label):
-                click_label(word)
-                print('Native control selected:',what,flush=True)
-                return
+        lines=screen_lines(window)
+        for _,words in lines:
+            for word in words:
+                if re.sub(r'[^A-Z]','',word['text'].upper())==expected:
+                    click_label(word)
+                    print('Native control selected:',what,flush=True)
+                    return
         time.sleep(.25)
     raise RuntimeError('Missing '+what+'; synthetic chooser labels: '+' / '.join(s for s,_ in lines)[:1100])
 
 # Select the directory row from its parent. An absolute location entry can
 # autocomplete to a hidden checkpoint subdirectory when reopening the picker.
 # The standard GTK bookmark changes only the private test profile's sidebar.
-native_label(lambda s:re.search(r'\bCAPTURE\b',s) is not None,'CAPTURE bookmark')
-native_label(lambda s:'pickeddirectory' in re.sub(r'[^a-z]','',s.lower()),'picked-directory row')
-native_label(lambda s:s.strip('|[]<> ').lower()=='open','Open')
+native_label('CAPTURE','CAPTURE bookmark')
+native_label('ARCHIVE','ARCHIVE directory row')
+native_label('OPEN','Open')
 until = time.monotonic() + 5
 def visible_consent():
     lines=screen_lines()
     if not re.search(r'file|folder|director',' '.join(s for s,_ in lines),re.I):
         return False
-    for label,word in lines:
+    for label,words in lines:
         if label.strip('|[]<> ').lower() in allowed:
-            click_label(word)
+            click_label(words[-1])
             print('Native consent selected:',label,flush=True)
             return True
     return False

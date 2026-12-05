@@ -772,7 +772,7 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   // Drive the real standalone page. Chromium writes to its local, origin-
   // private test directory. No picker, cookie or storage is connected to TEST.
   const {chromium}=await import('playwright');
-  const nativePicker=process.env.OBSERVATION_NATIVE_PICKER==='1',pickerParent=path.join(folder,'private-locations'),picked=path.join(pickerParent,'picked-directory');
+  const nativePicker=process.env.OBSERVATION_NATIVE_PICKER==='1',pickerParent=path.join(folder,'private-locations'),picked=path.join(pickerParent,'ARCHIVE');
   await fs.mkdir(picked,{recursive:true,mode:0o700});
   const pickerConfig=path.join(folder,'native-picker-config');
   if(nativePicker){
