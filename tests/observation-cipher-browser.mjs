@@ -7,9 +7,10 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
-export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual}){
+export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff}){
   const token=crypto.randomUUID(),port=manual?39646:0;
   let calls=0,largestFrame=0,interrupted=false,failures=0;
+  let transferChecks=0,afterFrame,denials=0,expired=0,advanced=false;
   const server=createServer(async(req,res)=>{
     try{
       const headers=new Headers(req.headers);
@@ -17,16 +18,31 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
       if(req.url==='/start/'+token&&req.method==='GET'){
         res.writeHead(303,{'set-cookie':owner+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800',location:endpoint,'Cache-Control':'no-store'});return res.end();
       }
-      if(![endpoint,endpoint+'/transfer/worker.js'].includes(req.url)||!['GET','POST'].includes(req.method))return res.writeHead(404).end();
+      const assets={'/process/site-backup.css':'text/css','/process/site-backup.mjs?v=20261205-owner-capture':'text/javascript'};
+      if(standing&&req.method==='GET'&&Object.hasOwn(assets,req.url)){
+        return res.writeHead(200,{'Content-Type':assets[req.url]}).end(await fs.readFile('public'+req.url.split('?')[0]));
+      }
+      const dashboard=standing&&req.method==='GET'&&['/api/site-backup?action=page','/api/site-backup?action=status'].includes(req.url);
+      if(!dashboard&&![endpoint,endpoint+'/transfer/worker.js'].includes(req.url)||!['GET','POST'].includes(req.method))return res.writeHead(404).end();
       if(req.method==='POST'){
-        if(headers.get('origin')!==origin||headers.get('sec-fetch-site')!=='same-origin')return res.writeHead(403).end();
+        if(headers.get('origin')!==origin||headers.get('sec-fetch-site')!=='same-origin'){
+          t.diagnostic('synthetic adapter rejected Origin/Sec-Fetch-Site '+String(headers.get('origin')===origin)+'/'+headers.get('sec-fetch-site'));return res.writeHead(403).end();
+        }
         headers.set('origin',source.origin);
       }
       // Browser cookie is forwarded as received, without a fallback identity.
+      const transfer=headers.get('x-observation-transfer-check')==='1';
       const r=await observed(req.method,headers.get('cookie')||'',Object.fromEntries(headers),req.url),body=await r.text();
+      if(transfer){
+        transferChecks++;
+        if(headers.get('cookie')===staff){assert.equal(r.status,403);denials++;}
+        if(r.status===401)expired++;
+        if(afterFrame){assert(r.ok);await afterFrame();afterFrame=null;}
+      }
       if(!r.ok){let reason;try{const e=JSON.parse(body);reason=[e.phase,e.error].join(' ');}catch{}t.diagnostic('fixture HTTP '+r.status+' '+(reason||'refused'));}
       const out=Object.fromEntries(r.headers);delete out['content-length'];
-      if(req.method==='POST'&&r.ok){
+      if(transfer&&r.ok)assert.deepEqual(Object.keys(JSON.parse(body)),['id']);
+      if(req.method==='POST'&&r.ok&&!transfer){
         const part=JSON.parse(body);assert.deepEqual(Object.keys(part).sort(),['complete','frame','id','next']);calls++;
         largestFrame=Math.max(largestFrame,part.frame?.length||0);
         if(part.frame&&!interrupted&&calls>15&&failures++<3){
@@ -60,6 +76,11 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
     try{
       const context=await browser.newContext({acceptDownloads:true});
       const page=await context.newPage();await page.goto(entry);
+      if(standing){
+        await page.goto(origin+'/api/site-backup?action=page');
+        await page.getByRole('button',{name:'下載備份檔'}).click();
+        await page.waitForURL(origin+endpoint);
+      }
       await page.locator('#start').click();await page.locator('#status').filter({hasText:'未完成'}).waitFor({timeout:90000});
       assert.match(await page.locator('#status').textContent(),/LOCAL_CAPTURE_FAILED/);
       await page.reload();await page.locator('#start').click();await page.locator('#download:enabled').waitFor({timeout:300000});
@@ -76,6 +97,27 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
         await page.goto(entry);await page.locator('#start').click();await page.locator('#download:enabled').waitFor();
         await page.locator('#download').click();await page.locator('#save:visible').waitFor();
       }
+      if(standing){
+        const interrupt=async change=>{
+          afterFrame=change;
+          const attempt=page.waitForEvent('download');await page.locator('#save').click();
+          assert(await(await attempt).failure());
+        };
+        const rearm=async()=>{
+          await page.goto(entry);await page.locator('#start').click();await page.locator('#download:enabled').waitFor();
+          await page.locator('#download').click();await page.locator('#save:visible').waitFor();
+        };
+        await interrupt(async()=>{
+          const sep=staff.indexOf('=');
+          await context.addCookies([{name:staff.slice(0,sep),value:staff.slice(sep+1),url:origin,httpOnly:true,sameSite:'Strict'}]);
+        });
+        assert.equal(denials,1);
+        await rearm();
+        await interrupt(()=>source.config({OBS_TEST_CLOCK_MS:9*3600000}));
+        assert.equal(expired,1);
+        await source.config({OBS_TEST_CLOCK_MS:0});await rearm();
+        afterFrame=async()=>{await source.config({OBS_TEST_CLOCK_MS:70*60000});advanced=true;};
+      }
       const done=page.waitForEvent('download',{timeout:120000});await page.locator('#save').click();
       const download=await done;file=path.join(folder,download.suggestedFilename());await download.saveAs(file);
       assert.equal(await download.failure(),null);
@@ -89,5 +131,6 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
   }
   const match=proof.match(/ID ([0-9a-f]{32}) · (\d+) bytes · SHA-256 chain ([a-f0-9]{64})/);
   assert(match);assert.equal((await fs.stat(file)).size,Number(match[2]));assert(interrupted);
-  return {file,id:match[1],chain:match[3],calls,largestFrame,heap};
+  if(standing&&!manual)assert(denials===1&&expired===1&&advanced&&transferChecks>6);
+  return {file,id:match[1],chain:match[3],calls,largestFrame,heap,transferChecks,denials,expired,advanced};
 }
