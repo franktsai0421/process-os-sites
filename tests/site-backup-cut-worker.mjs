@@ -1,3 +1,4 @@
+import {projectedCalibrationReset,recoverProjectedCalibration} from '../lib/calibration-reset-write.mjs';
 import {projectedDeliveryMedia} from '../lib/site-backup-delivery-media.mjs';
 import {projectedModuleStatement} from '../lib/site-backup-module-write.mjs';
 import {replaceProjectedRelease,replaceProjectedHandoff} from '../lib/site-backup-replacement.mjs';
@@ -25,6 +26,21 @@ async function readRowSource(key,options){
   return result;
 }
 // The compiled real handlers still build, bind and issue their statements.
+export function coordinatedCalibrationReset(input,stored){
+  const original=env.PRIVATE_VERSIONS;
+  const privateBucket={get:(...args)=>original.get(...args),async put(key,...args){
+    const result=await original.put(key,...args);
+    const signal=await env.ROW_PROBE.fetch('https://internal.invalid',{method:'POST',body:key});
+    if(!signal.ok)throw Error('SYNTHETIC_PRIVATE_ACK_LOST');
+    return result;
+  }};
+  return projectedCalibrationReset(input,stored,{catalog:catalog(null,privateBucket),db:env.DB,readSource:readRowSource,stageBucket:bucket=>({...bucket,async put(path,...args){
+    const result=await bucket.put(path,...args);
+    const signal=await env.ROW_PROBE.fetch('https://internal.invalid',{method:'POST',body:path});
+    if(!signal.ok)throw Error('SYNTHETIC_UPLOAD_ACK_LOST');
+    return result;
+  }})});
+}
 export function projectedDatabase(db){
   return new Proxy(db,{get(target,key){
     if(key==='prepare')return sql=>projectedModuleStatement({db,sql,catalog:catalog(null),readSource:readRowSource});
@@ -60,6 +76,7 @@ async function current(path){
   const row=await env.DB.prepare('SELECT descriptor FROM backup_cut_entry WHERE path=? ORDER BY seq DESC LIMIT 1').bind(path).first();
   return row?.descriptor?JSON.parse(row.descriptor):null;
 }
+export const canonicalStore={async get(path){const op=await catalog(null).beginMaintenance('canonical');return op.bucket.get(path);}};
 export function generationMedia(){
   const bucket=env.PRIVATE_VERSIONS;
   const probed={get:(...args)=>bucket.get(...args),put:async(key,...args)=>{
@@ -90,6 +107,7 @@ export async function exercise(req){
   try{
     let result;
     switch(args.action){
+      case 'recover-calibration':result=await recoverProjectedCalibration({catalog:c,db:env.DB,checkpoint:args.checkpoint,revision:args.revision});break;
       case 'pin':result=await c.pin(args.job);break;
       case 'progress':result=await c.progress(args.job);break;
       case 'advance':result=await c.advance(args.job,args.page);break;

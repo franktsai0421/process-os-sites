@@ -1,5 +1,7 @@
 ## 2026-12-04 · 可攜備份
 
+隔離候選已驗證校正重設與多圖離線匯入的單次提交，以及受保護重設的登錄、取消與授權。詳見[範圍、故障測試及上線條件](../docs/sites/COORDINATED_BACKUP.md#calibration-reset-offline-import-and-protected-reset-authority)。
+
 隔離候選 D1 新增 FQC 可攜引用收據、不可釋放的版本保留關係，以及共享列各次提交的收據連結。未能驗證的原有引用會明確阻擋該切點封裝。[適用欄位與驗證](../docs/sites/COORDINATED_BACKUP.md#unavailable-fqc-evidence-during-iqc-create)。
 
 Bounded external-row and checkpoint/feedback writer coverage, in-flight rollback, and full-pack randomized employee arrivals are tracked in the [isolated draft evidence](../docs/sites/COORDINATED_BACKUP.md#external-rows-repairs-and-deletion). Production export remains guarded.

@@ -47,14 +47,23 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
       b.onResolve({filter:/hosting\.json$/},args=>args.importer.endsWith('/lib/mold-inspection-access.ts')?{path:'mold',namespace:'isolated-mold'}:undefined);
       b.onLoad({filter:/.*/,namespace:'isolated-mold'},async()=>({loader:'json',contents:await fs.readFile('.openai/hosting.json','utf8')}));
     }
+    if(peers?.resetFixture){
+      // Use the checked-in authority configuration exactly as compiled for the application.
+      b.onResolve({filter:/hosting\.json$/},args=>args.importer.endsWith('/lib/routine-reset-authority.ts')?{path:'reset',namespace:'fixture-reset-config'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'fixture-reset-config'},async()=>({loader:'json',contents:await fs.readFile('.openai/hosting.json','utf8')}));
+    }
     if(peers?.rowProbe&&peers.projectWrites!==false){
+      b.onResolve({filter:/^@\/lib\/calibration-reset-write\.mjs$/},()=>({path:'reset',namespace:'isolated-reset-write'}));
+      b.onLoad({filter:/.*/,namespace:'isolated-reset-write'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedCalibrationReset as calibrationResetWrite} from "./tests/site-backup-cut-worker.mjs";'}));
       b.onResolve({filter:/^@\/lib\/release-replace\.mjs$/},()=>({path:'release',namespace:'isolated-release'}));
       b.onLoad({filter:/.*/,namespace:'isolated-release'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedReplacement as replaceReleaseState,coordinatedHandoff as writeLocalHandoff} from "./tests/site-backup-cut-worker.mjs";'}));
       b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/state-media\.ts|app\/api\/state-media\/route\.ts)$/.test(args.importer)?{path:'delivery',namespace:'isolated-media'}:undefined);
       b.onLoad({filter:/.*/,namespace:'isolated-media'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as original} from "cloudflare:workers";import {generationMedia} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(original,{get(t,k){return k==="STATE_ARCHIVE"?generationMedia():t[k]}});'}));
-      b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/(?:versioned-shared-workflow|process-state)\.ts|app\/api\/(?:[a-z-]+\/workflow|shared-state|routine-equipment|iqc|ipqc-ab|ipqc-c|quality-equipment-replacement|user-access|routine-fqc|routine-iqc|routine-plan-intent|routine-start-retirement|routine-fqc\/page|piece-calibration|mold-inspection|routine-reset|routine-reset-enrollment)\/route\.ts)$/.test(args.importer)?{path:'writer-db',namespace:'isolated-writers'}:undefined);
+      b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/(?:versioned-shared-workflow|process-state|routine-reset-authority)\.ts|app\/api\/(?:[a-z-]+\/workflow|shared-state|routine-equipment|iqc|ipqc-ab|ipqc-c|quality-equipment-replacement|user-access|routine-fqc|routine-iqc|routine-plan-intent|routine-start-retirement|routine-fqc\/page|piece-calibration|mold-inspection|routine-reset|routine-reset-enrollment)\/route\.ts)$/.test(args.importer)?{path:'writer-db',namespace:'isolated-writers'}:undefined);
       b.onLoad({filter:/.*/,namespace:'isolated-writers'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as base} from "cloudflare:workers";import {projectedDatabase} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(t,k){return k==="DB"?projectedDatabase(t.DB):t[k]}});'}));
     }
+    b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.endsWith('/canonical-assets/route.ts')?{path:'canonical',namespace:'isolated-canonical'}:undefined);
+    b.onLoad({filter:/.*/,namespace:'isolated-canonical'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as base} from "cloudflare:workers";import {canonicalStore} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(t,k){return k==="STATE_ARCHIVE"?canonicalStore:t[k]}});'}));
     b.onResolve({filter:/^synthetic:legacy-photo$/},()=>({path:'legacy-photo',namespace:'synthetic-legacy-photo'}));
     b.onLoad({filter:/.*/,namespace:'synthetic-legacy-photo'},async()=>({loader:'ts',resolveDir:process.cwd(),contents:await fs.readFile('app/api/routine-equipment/photo/route.ts','utf8')}));
     b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.split(path.sep).join('/').endsWith('/routine-equipment/photo/route.ts')?{path:'equipment-env',namespace:'isolated-cut'}:undefined);
@@ -125,10 +134,11 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
   for(const f of (await fs.readdir('drizzle-sites-fresh')).filter(s=>s.endsWith('.sql')).sort()){
     for(const sql of (await fs.readFile('drizzle-sites-fresh/'+f,'utf8')).split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
   }
-  async function send(route,{method='GET',cookie='',body,headers={},worker,localHandoff=false,moldFixture=false}={}){
+  async function send(route,{method='GET',cookie='',body,headers={},worker,localHandoff=false,moldFixture=false,resetFixture=false}={}){
     if(localHandoff&&route!=='/api/tooling/local-handoff')throw Error('Unexpected local fixture route');
     if(moldFixture&&(!peers?.moldFixture||route.split('?')[0]!=='/api/mold-inspection'))throw Error('Unexpected mold fixture route');
-    const destination=moldFixture?peers.moldFixture:localHandoff?'http://localhost':worker?'https://'+name+'-'+worker+'.synthetic.invalid':origin;
+    if(resetFixture&&(!peers?.resetFixture||!['/api/routine-reset','/api/routine-reset-enrollment'].includes(route.split('?')[0])))throw Error('Unexpected authority fixture route');
+    const destination=resetFixture?peers.resetFixture:moldFixture?peers.moldFixture:localHandoff?'http://localhost':worker?'https://'+name+'-'+worker+'.synthetic.invalid':origin;
     const outgoing=new Headers({Cookie:cookie,...(method==='GET'?{}:{Origin:destination,'Content-Type':'application/json'})});
     for(const [key,value] of Object.entries(headers))outgoing.set(key,value);
     const init={method,duplex:'half',redirect:'manual',headers:Object.fromEntries(outgoing),...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)||body?.pipe?body:JSON.stringify(body)})};
@@ -774,4 +784,19 @@ await test('whole-page routine save preserves old receipts and its idempotent re
 await test('offline canonical repair has a partial-write window and native reset authority stays closed',async t=>{
   const {maintenanceBoundaries}=await import('./site-backup-maintenance-boundaries.mjs');
   await maintenanceBoundaries(t,{isolated,ok});
+});
+
+await test('calibration reset atomically publishes its inverse, both archived photos and original business CAS',async t=>{
+  const {maintenanceReset}=await import('./site-backup-maintenance-reset.mjs');
+  await maintenanceReset(t,{isolated,ok});
+});
+
+await test('offline sync atomically publishes two canonical WebPs, the business row and a recoverable base receipt',async t=>{
+  const {offlineImport}=await import('./site-backup-offline-import.mjs');
+  await offlineImport(t,{isolated,ok});
+});
+
+await test('enrollment and reset commit with the local authority fixture and original D1 lineage predicates',async t=>{
+  const {protectedReset}=await import('./site-backup-protected-reset.mjs');
+  await protectedReset(t,{isolated,ok});
 });

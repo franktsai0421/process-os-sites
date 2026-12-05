@@ -8,6 +8,9 @@ on:
       - 'app/api/release-state/route.ts'
       - 'app/api/tooling/local-handoff/route.ts'
       - 'lib/piece-calibration-checkpoint.mjs'
+      - 'lib/calibration-reset-write.mjs'
+      - 'lib/data-collaboration.mjs'
+      - 'app/api/piece-calibration/route.ts'
       - 'lib/web-feedback.ts'
       - 'lib/access-events.ts'
       - 'lib/access-event-update.mjs'
@@ -49,6 +52,12 @@ jobs:
         env:
           PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
         run: node --test tests/piece-calibration-checkpoint-preflight.test.mjs tests/piece-calibration-reset-recovery.test.mjs tests/web-feedback-access.test.mjs
+      - name: Isolated reset authority, enrollment, cancellation and intent registration
+        env:
+          PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test tests/site-backup-reset-cancel.test.mjs tests/routine-admin-reset.test.cjs tests/routine-reset-enrollment-rebuild.test.cjs tests/routine-reset-pending-settlement.test.cjs
+          node tests/routine-plan-intent-native.mjs
       - name: Original automatic backup and equipment replacement policies
         run: node scripts/test-automatic-backups-disabled.cjs && node scripts/test-quality-equipment-replacement.cjs
       - name: Matched employee workload

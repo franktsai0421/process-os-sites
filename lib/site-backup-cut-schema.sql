@@ -109,3 +109,10 @@ CREATE TABLE backup_cut_row_reference (
   seq INTEGER NOT NULL REFERENCES backup_cut_commit(seq), slot TEXT NOT NULL,
   receipt TEXT REFERENCES backup_cut_reference(id), PRIMARY KEY(seq,slot)
 ) WITHOUT ROWID;
+--> statement-breakpoint
+-- Trusted Local import acknowledgement. No filesystem path or account data.
+CREATE TABLE backup_cut_local_import (
+  id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL REFERENCES backup_cut_commit(seq),
+  package_sha TEXT NOT NULL, previous_base TEXT NOT NULL, next_base TEXT NOT NULL,
+  domain_sha TEXT NOT NULL, revision INTEGER NOT NULL
+);

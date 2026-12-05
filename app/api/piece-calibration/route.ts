@@ -6,7 +6,7 @@ import {readLedger,effective,transition,listFacts} from '@/lib/piece-calibration
 import {listMaster,listDocuments,listLedger,calibrationView,solePendingPlan,workStages} from '@/lib/piece-calibration-list.mjs';
 import {pinEquipmentReferences} from '@/lib/piece-calibration-reference.mjs';
 import {calibrationMetadata} from '@/lib/piece-calibration-metadata.mjs';
-import {prepareResetCheckpoint} from '@/lib/piece-calibration-checkpoint.mjs';
+import {calibrationResetWrite} from '@/lib/calibration-reset-write.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
 import {blockingEquipmentStandards,blockingStoredEquipmentStandards,ledgerKey} from '@/lib/piece-calibration-master';
 import {calibrationCode,vietnamToday} from '@/lib/routine-equipment';
@@ -147,21 +147,21 @@ async function handle(request:Request,write:boolean){
    if(index.length)full.calibrationUnavailable=index;else delete full.calibrationUnavailable;
    masterChanged=true;
   }
-  let confirmSources:(()=>Promise<void>)|undefined;
+  let checkpoint:Awaited<ReturnType<typeof calibrationResetWrite>>|undefined;
   if(resetPreview){
-   const checkpoint=await prepareResetCheckpoint({bucket:env.STATE_ARCHIVE,before:ledger,after:next,master:JSON.parse(v[masterKey]),nextMaster:full,preview:resetPreview,today,
-    beforeArchiveWrite:async()=>{if(!await stateRevisionIsCurrent(state))throw Error('CALIBRATION_RESET_STALE');}});
+   checkpoint=await calibrationResetWrite({bucket:env.STATE_ARCHIVE,before:ledger,after:next,master:JSON.parse(v[masterKey]),nextMaster:full,preview:resetPreview,today,
+    beforeArchiveWrite:async()=>{if(!await stateRevisionIsCurrent(state))throw Error('CALIBRATION_RESET_STALE');}},row.values);
    next.audit.at(-1).checkpoint=checkpoint.id;
-   confirmSources=checkpoint.confirmSources;
   }
   const ledgerValue=JSON.stringify(next);
-  const encoded=scoped?await scoped.encode(ledgerValue,masterChanged?full:null):
-   await encodeValues({...v,[ledgerKey]:ledgerValue,...(masterChanged?{[masterKey]:JSON.stringify(full)}:{})},state);
+  const nextValues=()=>({...v,[ledgerKey]:ledgerValue,...(masterChanged?{[masterKey]:JSON.stringify(full)}:{})});
+  const encodeOriginal=()=>scoped?scoped.encode(ledgerValue,masterChanged?full:null):encodeValues(nextValues(),state);
+  const encoded=checkpoint?await checkpoint.encode(nextValues,encodeOriginal):await encodeOriginal();
   if(!await phase.current()||!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
-  await confirmSources?.();
-  const sql='UPDATE shared_state SET revision=?, "values"=?, updated_at=? WHERE id=1 AND revision=?';
-  const result=scoped?await env.DB.prepare(sql+' AND "values"=?').bind(revision+1,encoded,now,revision,row.values).run():
-   await env.DB.prepare(sql).bind(revision+1,encoded,now,revision).run();
+  await checkpoint?.confirmSources();
+  const sql='UPDATE shared_state SET revision=?, "values"=?, updated_at=? WHERE id=1 AND revision=?'+(scoped?' AND "values"=?':'');
+  const args=scoped?[revision+1,encoded,now,revision,row.values]:[revision+1,encoded,now,revision];
+  const result=checkpoint?await checkpoint.run(env.DB,sql,args,{id:1,revision:revision+1,values:encoded,updated_at:now}):await env.DB.prepare(sql).bind(...args).run();
   if(result.meta.changes!==1)return cmd.action==='reset'?resetRevisionConflict('commit'):reply({error:'REVISION'},409);
   // Read the committed envelope before reusing any request-local dependency.
   // A racing writer, unavailable read or older storage format uses the usual fresh GET.
