@@ -1,0 +1,41 @@
+// Test-only instrumentation surrounds the native bindings used by the route,
+// owner/session readers and middleware. Synthetic fixture writes are separate.
+export const observationReadProbe={name:'observation-native-read-probe',setup(b){
+  b.onResolve({filter:/^\.\/site-backup-observation-approval\.mjs$/},()=>({path:'test-permit',namespace:'observation-permit'}));
+  b.onLoad({filter:/.*/,namespace:'observation-permit'},()=>({contents:"import {env} from 'cloudflare:workers';export const observationApproval=()=>JSON.parse(env.OBS_TEST_APPROVAL||'null');"}));
+  b.onResolve({filter:/^cloudflare:workers$/},args=>args.namespace==='native-observation'?{path:args.path,external:true}:{path:'env',namespace:'native-observation'});
+  b.onLoad({filter:/.*/,namespace:'native-observation'},()=>({contents:`
+    import {env as real} from 'cloudflare:workers';
+    const track=()=>globalThis.observationStats;
+    function deny(type){track().writes++;track()[type]++;throw Error('synthetic forbidden source mutation');}
+    const cachePrototype=Object.getPrototypeOf(caches.default);
+    for(const method of ['put','delete']){
+      const original=cachePrototype[method];
+      cachePrototype[method]=function(...args){if(track())return deny('cacheWrites');return original.apply(this,args);};
+    }
+    const db=new Proxy(real.DB,{get(target,prop){
+      if(!track())return typeof target[prop]==='function'?target[prop].bind(target):target[prop];
+      if(prop==='prepare')return sql=>{
+        if(!/^(?:SELECT |PRAGMA table_info\\()/i.test(sql.trim())||sql.includes(';'))return deny('dbWrites');
+        track().sql++;return target.prepare(sql);
+      };
+      if(prop==='batch')return target.batch.bind(target);
+      return ()=>deny('dbWrites');
+    }});
+    const bucket=new Proxy(real.STATE_ARCHIVE,{get(target,prop){
+      if(!track())return typeof target[prop]==='function'?target[prop].bind(target):target[prop];
+      if(prop==='list'||prop==='get'||prop==='head')return (...args)=>{
+        track()[prop]=(track()[prop]||0)+1;
+        if(prop==='get'&&real.OBS_TEST_FAULT&&args[0]===real.OBS_TEST_FAULT)throw Error('synthetic private storage detail');
+        return target[prop](...args);
+      };
+      return ()=>deny('objectWrites');
+    }});
+    globalThis.observationControl=async()=>{
+      for(const f of [()=>db.exec('unused'),()=>bucket.delete('unused'),()=>caches.default.delete('https://synthetic.invalid/unused')]){
+        try{await f();}catch{}
+      }
+    };
+    export const env=new Proxy(real,{get:(obj,prop)=>prop==='DB'?db:prop==='STATE_ARCHIVE'?bucket:obj[prop]});
+  `}));
+}};
