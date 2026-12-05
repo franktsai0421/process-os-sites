@@ -25,7 +25,15 @@ async function observe(handle,req,env,project){
     async list(opts){
       phase.lists++;
       if(env.PROBE_FAULT==='inventory'||(env.PROBE_FAULT==='completion'&&phase===stats.stream))throw Error('synthetic private provider detail');
-      const page=await env.STATE_ARCHIVE.list(opts);phase.listed+=page.objects.length;return page;
+      if(phase===stats.stream&&phase.lists===1&&env.PROBE_AT==='before'){
+        await env.TEST_PAUSE.fetch('https://barrier.invalid/inventory');
+      }
+      const page=await env.STATE_ARCHIVE.list(opts);
+      if(phase===stats.stream&&phase.lists===1&&env.PROBE_AT==='after'){
+        if(!page.truncated||page.objects.at(-1).key<=env.PROBE_NEW_KEY)throw Error('bad synthetic ordering');
+        await env.TEST_PAUSE.fetch('https://barrier.invalid/inventory');
+      }
+      phase.listed+=page.objects.length;return page;
     },
     async get(key,opts){
       phase.gets++;pending++;stats.peakGets=Math.max(stats.peakGets,pending);
