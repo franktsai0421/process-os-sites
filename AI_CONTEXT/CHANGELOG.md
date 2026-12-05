@@ -1,5 +1,7 @@
 ## 2026-12-05 · 資料備份匯出診斷
 
+隔離校正與離線匯入保留 records-v1／分塊來源格式和歷史引用，兩種可攜檔均通過空站還原。[驗證範圍與啟用條件](../docs/sites/COORDINATED_BACKUP.md#encoded-maintenance-sources)。
+
 隔離候選支援較大校正與離線照片的分批私有準備、固定版本提交及安全清理。[容量、故障驗證和發布條件](../docs/sites/COORDINATED_BACKUP.md#resumable-private-maintenance-preparation)。
 
 隔離候選已驗證校正重設與多圖離線匯入的單次提交，以及受保護重設的登錄、取消與授權。詳見[範圍、故障測試及上線條件](../docs/sites/COORDINATED_BACKUP.md#calibration-reset-offline-import-and-protected-reset-authority)。

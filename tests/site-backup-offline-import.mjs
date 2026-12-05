@@ -9,10 +9,11 @@ import sharp from 'sharp';
 import {project,recordBase,baseFile,syncData} from '../lib/data-collaboration.mjs';
 import {writePackage} from '../lib/canonical-data.mjs';
 import {imageKey} from '../lib/canonical-images.mjs';
-import {sha} from '../lib/site-backup-format.mjs';
+import {archivePrefix,format,schema,columns,sha} from '../lib/site-backup-format.mjs';
+import {restorePinnedFixture} from './site-backup-retained-restore.mjs';
 import {provisionCatalog} from './site-backup-generation.mjs';
 
-export async function offlineImport(t,{isolated,ok},large=false){
+export async function offlineImport(t,{isolated,ok},large=false,codec=null){
   const site=await isolated(t,'localimport',{},null,false,true,{routeFiles:['canonical-assets']});
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'cut-local-import-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
@@ -43,7 +44,11 @@ export async function offlineImport(t,{isolated,ok},large=false){
   const cookie=await site.cookie('frank',pw);
   const cut=async body=>(await ok(await site.send('/synthetic/cut',{method:'POST',cookie,body}))).json();
   const pin=async()=>{const job=randomUUID();return {job,...await cut({action:'pin',job})};};
-  await cut({action:'inline-shared',baseRevision:1,row:{id:1,revision:2,values:JSON.stringify(values),updated_at:'synthetic'}});
+  if(codec)values.syntheticHistory=JSON.stringify({versions:[{id:'previous',snapshot:{approved:'historical member',memo:'x'.repeat(32768)}}]});
+  const encoded=codec?await(await ok(await site.send('/synthetic/'+codec,{method:'POST',body:values}))).text():JSON.stringify(values);
+  await cut({action:'inline-shared',baseRevision:1,row:{id:1,revision:2,values:encoded,updated_at:'synthetic'}});
+  if(codec)await cut({action:'inline-history',row:{id:'maintenance-before',revision:2,values:encoded,reason:'fixture',actor:'frank',created_at:new Date().toISOString()}});
+
   const before=await pin(),getRow=()=>site.db.prepare('SELECT * FROM shared_state WHERE id=1').first(),initial=await getRow();
   const domains=project(root,values,{}),manifest=writePackage(root,domains);
   recordBase(root,{domains,manifest});const initialBase=await fs.readFile(baseFile(root),'utf8');
@@ -66,6 +71,119 @@ export async function offlineImport(t,{isolated,ok},large=false){
   const receipt=()=>site.db.prepare('SELECT * FROM backup_cut_local_import').first();
   async function unchanged(){assert.deepEqual(await getRow(),initial);assert.equal(await seq(),before.seq);assert.equal(await receipt(),null);assert.equal(await fs.readFile(baseFile(root),'utf8'),initialBase);}
   await assert.rejects(syncData(root,{open:async()=>({...context,catalog:null})}),/LOCAL_COORDINATED_BINDING_REQUIRED/);
+  if(codec){
+    const original=JSON.parse(encoded),records=codec==='encode';
+    const getJson=async key=>JSON.parse(await(await site.bucket.get(key)).text());
+    let historyPath;
+    if(records){
+      const aggregate=await getJson(original.__processRecords.values.syntheticHistory.key);
+      historyPath=aggregate.versions[0].snapshot.__immutableBody.key;
+    }else{
+      const m=await getJson(original.__processChunks.key);
+      historyPath='state-chunks/v1/packs/'+m.blocks[m.values.syntheticHistory.chunks[0]].pack;
+    }
+    // Two independent intents can share the exact source and media. Canceling
+    // one after a private PUT must not reclaim the other job's versions.
+    if(records){
+      const m=structuredClone(original);m.__processRecords.legacySources.syntheticHistory={key:historyPath,sha256:'0'.repeat(64)};
+      await assert.rejects(catalog.maintenanceState(JSON.stringify(m),site.bucket),/PREP_SOURCE_REF/);
+      const tooMany=structuredClone(original);
+      for(let i=0;i<33;i++){
+        const value=JSON.stringify({i}),h=sha(value),key='state-records/v1/'+h+'.json';
+        await site.bucket.put(key,value);tooMany.__processRecords.legacySources['bounded'+i]={key,sha256:h};
+      }
+      await assert.rejects(catalog.maintenanceState(JSON.stringify(tooMany),site.bucket),/PREP_DOCUMENT_LIMIT/);
+    }else{
+      const m=await getJson(original.__processChunks.key),entry=m.values.syntheticHistory;
+      const invalid=async expected=>{
+        const raw=JSON.stringify(m),h=sha(raw),key='state-chunks/v1/manifests/'+h+'.json';
+        await site.bucket.put(key,raw);
+        await assert.rejects(catalog.maintenanceState(JSON.stringify({...original,__processChunks:{version:1,key,sha256:h}}),site.bucket),expected);
+      };
+      const len=entry.bytes;entry.bytes=1024*1024;await invalid(/PREP_DOCUMENT_LIMIT/);entry.bytes=len;
+      m.blocks[entry.chunks[0]].index=-1;await invalid(/PREP_SOURCE_REF/);
+    }
+    await assert.rejects(catalog.maintenanceState(JSON.stringify({...original,platformUsers:'[]'}),site.bucket),/PREP_ACCOUNT_MIRROR/);
+    const competitor=await catalog.prepareMaintenance({intent:sha('second independently canceled intent'),revision:2,stored:encoded,items:images.map(({record,raw})=>({
+      path:imageKey(record),descriptor:{size:raw.length,type:'image/webp',metadata:{sourceSha256:record.sha256,webSha256:record.web.sha256},sha256:sha(raw)},load:()=>raw}))},site.db);
+    await competitor.advance();
+    let erased;
+
+    // Lose a historical member after private preparation. A stale verified
+    // source read must not authorize publishing the new state.
+    intercept=async key=>{
+      if(!erased&&key.startsWith('maintenance/')){
+        erased=await(await site.bucket.get(historyPath)).arrayBuffer();
+        await site.bucket.put(historyPath,new Uint8Array(erased.byteLength));
+      }
+    };
+    await assert.rejects(syncData(root,{open}),/PREP_SOURCE_CHANGED/);
+    await unchanged();assert(erased);await site.bucket.put(historyPath,erased);
+    intercept=null;
+    let collision;
+    const businessBucket={get:key=>site.bucket.get(key),async put(key,raw,options){
+      assert.deepEqual(options.onlyIf,{etagDoesNotMatch:'*'});
+      if(!collision&&!await site.bucket.head(key)){
+        collision={key,raw};await site.bucket.put(key,'corrupt competing write');
+      }
+      return site.bucket.put(key,raw,options);
+    }};
+    await assert.rejects(syncData(root,{open:async()=>({...context,bucket:businessBucket})}),/PREP_SOURCE_CHANGED/);
+    assert(collision);assert.equal(await(await site.bucket.get(collision.key)).text(),'corrupt competing write');
+    await unchanged();await site.bucket.put(collision.key,collision.raw);
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    beforeCommit=async id=>{entered.resolve(id);await release.promise;};
+    const racing=syncData(root,{open});
+    try{
+      const id=await Promise.race([entered.promise,racing.then(()=>{throw Error('premature publication');})]);
+      assert.notEqual(id,competitor.id);
+      while((await catalog.sweepMaintenance(competitor.id,true)).remaining){}
+      await cut({action:'inline-shared',baseRevision:2,row:{...initial,revision:3,updated_at:'racing-writer'}});
+    }finally{release.resolve();}
+    await assert.rejects(racing);assert.equal((await getRow()).revision,3);assert.equal((await getRow()).values,encoded);
+    assert.equal(await receipt(),null);
+    beforeCommit=null;
+    await assert.rejects(syncData(root,{open,afterWrite(){throw Error('lost local receipt');}}),/lost local receipt/);
+    assert((await syncData(root,{open})).replayed);
+    const current=await getRow(),storage=JSON.parse(current.values);
+    if(records){
+      assert.deepEqual(storage.__processRecords.legacySources,original.__processRecords.legacySources);
+      assert.deepEqual(storage.__processRecords.values.syntheticHistory,original.__processRecords.values.syntheticHistory);
+    }else{
+      const m=await getJson(storage.__processChunks.key),old=await getJson(original.__processChunks.key);
+      assert.deepEqual(m.values.syntheticHistory,old.values.syntheticHistory);
+      for(const id of old.values.syntheticHistory.chunks)assert.deepEqual(m.blocks[id],old.blocks[id]);
+    }
+    const after=await pin(),manifest={format,schema,site:{project:site.project,origin:site.origin},program:site.values.PROCESS_PROGRAM_COMMIT,tables:Object.fromEntries(Object.keys(columns).map(k=>[k,[]])),documents:{},media:[],frames:[]};
+    let cursor;
+    do{
+      const page=await cut({action:'page',job:after.job,after:cursor});
+      for(const {path,value} of page.rows){
+        if(path.startsWith('row/'))manifest.tables[path.split('/')[1]].push(value);
+        else if(path.startsWith('state-records/'))manifest.frames.push({key:path,size:value.size});
+        else manifest.media.push({key:path,type:value.type,size:value.size,sha256:value.sha256,customMetadata:value.metadata});
+      }
+      cursor=page.next;
+    }while(cursor);
+    assert.equal(manifest.tables.state_backups.length,1);assert.equal(manifest.media.length,images.length);
+    const stageHeader=async(pin,m)=>{
+      const h=Buffer.from(JSON.stringify({...m,createdAt:pin.cut_at})),raw=Buffer.concat([archivePrefix(h.length),h]),digest=sha(raw);
+      await site.privateVersions.put('versions/'+site.project+'/'+digest,raw);return {action:'pack-begin',job:pin.job,digest};
+    };
+    const request=(url,body)=>site.send(url,{method:'POST',cookie,body});
+    const {dst,file}=await restorePinnedFixture(t,{site,cut,request,ok,isolated,pin:after,manifest,stageHeader});
+    assert(!file.includes(pw));
+    for(const table of ['shared_state','state_backups']){
+      const target=await dst.db.prepare('SELECT * FROM '+table).first(),source=table==='shared_state'?current:initial;
+      assert.equal(target.revision,source.revision);
+      const a=(await catalog.maintenanceState(target.values,dst.bucket)).values,b=(await catalog.maintenanceState(source.values,site.bucket)).values;
+      for(const k of Object.keys(b).filter(k=>k!=='platformUsers'))assert.deepEqual(JSON.parse(a[k]),JSON.parse(b[k]));
+      assert.equal(JSON.parse(a.platformUsers)[0].id,'frank');assert(!a.platformUsers.includes(pw));
+    }
+    for(const {record,raw} of images)assert.deepEqual(Buffer.from(await(await dst.bucket.get(imageKey(record))).arrayBuffer()),raw);
+    assert((await catalog.maintenanceState(encoded,site.bucket)).values.syntheticHistory===values.syntheticHistory);
+    t.diagnostic(JSON.stringify({codec,verifiedBytes:file.length,frames:manifest.frames.length,historyRows:1,attachments:images.length}));return;
+  }
   if(large){
     assert(images.reduce((n,i)=>n+i.raw.length,0)>1024*1024);assert.equal(images[0].record.web.sha256,images[1].record.web.sha256);
     const job=()=>site.db.prepare('SELECT * FROM backup_prepare_job ORDER BY rowid DESC LIMIT 1').first();

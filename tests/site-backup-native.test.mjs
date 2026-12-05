@@ -54,7 +54,7 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
     }
     if(peers?.rowProbe&&peers.projectWrites!==false){
       b.onResolve({filter:/^@\/lib\/calibration-reset-write\.mjs$/},()=>({path:'reset',namespace:'isolated-reset-write'}));
-      b.onLoad({filter:/.*/,namespace:'isolated-reset-write'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedCalibrationReset as calibrationResetWrite} from "./tests/site-backup-cut-worker.mjs"; export {projectedResetSource as calibrationResetSource} from "./lib/calibration-reset-write.mjs";'}));
+      b.onLoad({filter:/.*/,namespace:'isolated-reset-write'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedCalibrationReset as calibrationResetWrite} from "./tests/site-backup-cut-worker.mjs"; export {coordinatedResetSource as calibrationResetSource} from "./tests/site-backup-cut-worker.mjs";'}));
       b.onResolve({filter:/^@\/lib\/release-replace\.mjs$/},()=>({path:'release',namespace:'isolated-release'}));
       b.onLoad({filter:/.*/,namespace:'isolated-release'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedReplacement as replaceReleaseState,coordinatedHandoff as writeLocalHandoff} from "./tests/site-backup-cut-worker.mjs";'}));
       b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/state-media\.ts|app\/api\/state-media\/route\.ts)$/.test(args.importer)?{path:'delivery',namespace:'isolated-media'}:undefined);
@@ -82,13 +82,14 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
   }
   const reference='import {dispatchBackup} from "./lib/site-backup-handler.mjs";import {createSiteExport} from "./lib/site-backup-source.mjs";import {observe} from "./tests/site-backup-export-probe.mjs";'+
     'const reference=(req,env,project)=>dispatchBackup(req,env,project,createSiteExport);';
-  const entry=reference+imports+(cut?'import {exercise,readyRoute,stageFixturePart} from "./tests/site-backup-cut-worker.mjs";import {PUT as legacyPhoto} from "synthetic:legacy-photo";':'')+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
+  const entry=reference+imports+(cut?'import {exercise,readyRoute,stageFixturePart} from "./tests/site-backup-cut-worker.mjs";import {PUT as legacyPhoto} from "synthetic:legacy-photo";':'')+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues,decodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues,decodeRecordValues} from "./lib/state-records.ts";'+
     'const routes={'+activeRoutes.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
     'if(p==="/synthetic/reference-export")return '+(probe?'observe(reference,':'reference(')+'new Request(new URL("/api/site-backup?action=export",req.url),req),env,'+JSON.stringify(project)+');'+
     cutAssets+(cut?'if(p==="/synthetic/legacy-photo")return legacyPhoto(req);if(p==="/synthetic/cut")return exercise(req);if(p==="/synthetic/stage")return stageFixturePart(req);if(p==="/api/site-backup"&&["status","ready","download-part"].includes(new URL(req.url).searchParams.get("action")))return readyRoute(req,r0.GET);':'')+
     (probe?'if(p==="/synthetic/metrics")return Response.json(globalThis.backupProbe);':'')+
     'if(p==="/synthetic/report")return new Response((await problemZip(await req.json(),"access",new Set(),()=>{throw Error("unexpected image")})).bytes);'+
+    'if(p==="/synthetic/decode-state"){const e=await req.json();return Response.json((e.__processRecords?await decodeRecordValues(env.STATE_ARCHIVE,e):await decodeChunkedValues(env.STATE_ARCHIVE,e)).values);}'+
     'if(p==="/synthetic/chunked")return new Response(await encodeChunkedValues(env.STATE_ARCHIVE,await req.json()));'+
     'if(p==="/synthetic/encode")return new Response(await encodeRecordValues(env.STATE_ARCHIVE,await req.json()));'+
     'const refused=await proxy(req);if(refused)return refused;if(p.startsWith("/process/iqc-media/")&&req.method==="GET")return companyAsset(req);return routes[p]?.[req.method]?.(req)??new Response(null,{status:404});}}';
@@ -812,3 +813,14 @@ await test('large Local multi-image preparation resumes, cleans private staging 
   const {offlineImport}=await import('./site-backup-offline-import.mjs');
   await offlineImport(t,{isolated,ok},true);
 });
+
+for(const codec of ['encode','chunked']){
+  await test('encoded calibration '+codec+' retains native history through reset and inverse',async t=>{
+    const {maintenanceReset}=await import('./site-backup-maintenance-reset.mjs');
+    await maintenanceReset(t,{isolated,ok},false,codec);
+  });
+  await test('encoded maintenance '+codec+' verifies history, independent cancellation and blank-site restore',async t=>{
+    const {offlineImport}=await import('./site-backup-offline-import.mjs');
+    await offlineImport(t,{isolated,ok},false,codec);
+  });
+}

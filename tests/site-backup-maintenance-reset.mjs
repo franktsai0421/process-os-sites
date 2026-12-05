@@ -5,7 +5,7 @@ import {readLedger,transition} from '../lib/piece-calibration.mjs';
 import {recoverResetCheckpoint} from '../lib/piece-calibration-checkpoint.mjs';
 import {sha} from '../lib/site-backup-format.mjs';
 
-export async function maintenanceReset(t,{isolated,ok},large=false){
+export async function maintenanceReset(t,{isolated,ok},large=false,codec=null){
   const prefix='piece-calibration/recovery/v1/';let intercept=null;
   const site=await isolated(t,'calresetcut',{PIECE_CALIBRATION_RESET_ENABLED:'1'},null,false,true,{routeFiles:['piece-calibration'],calibrationPhotos:large,rowProbe:async req=>{
     const accept=await intercept?.(await req.text());return new Response(null,{status:accept===false?503:204});
@@ -27,6 +27,47 @@ export async function maintenanceReset(t,{isolated,ok},large=false){
   const pin=async()=>{const job=randomUUID();return {job,...await cut({action:'pin',job})};};
   const seq=async()=>(await site.db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM backup_cut_commit').first()).n;
   for(const [i,id] of ids.entries())await cut({action:'photo',operation:randomUUID(),expectedSequence:await seq(),path:'piece-calibration/photos/'+id,type:'image/jpeg',raw:[...photos[i]],metadata:{createdBy:'synthetic-uploader'}});
+  if(codec){
+    values.syntheticHistory=JSON.stringify({versions:[{id:'older',snapshot:{note:'retained original history'}}]});
+    const encoded=await(await ok(await site.send('/synthetic/'+codec,{method:'POST',body:values}))).text();
+    await cut({action:'inline-shared',baseRevision:1,row:{id:1,revision:2,values:encoded,updated_at:today}});
+    const before=await pin(),row=async()=>site.db.prepare('SELECT * FROM shared_state WHERE id=1').first();
+    const read=async stored=>(await(await ok(await post('/synthetic/decode-state',JSON.parse(stored)))).json());
+    const preview=await(await ok(await post(route,{action:'resetPreview',id:null,revision:2}))).json();
+    const cmd={action:'reset',id:null,revision:2,confirm:'RESET all',token:preview.token};
+    for(let i=0;i<6;i++){
+      const r=await post(route,cmd);assert.equal(r.status,202);
+      const {progress}=await r.json();
+      if(progress.done){cmd.preparedJob=progress.id;break;}
+    }
+    assert(cmd.preparedJob);assert.equal((await row()).values,encoded);assert.equal((await pin()).seq,before.seq);
+    await site.db.prepare("CREATE TRIGGER reset_abort BEFORE UPDATE ON shared_state BEGIN SELECT RAISE(ABORT,'isolated reset rollback'); END").run();
+    assert(!(await post(route,cmd)).ok);assert.equal((await row()).values,encoded);assert.equal(await seq(),before.seq);
+    await site.db.prepare('DROP TRIGGER reset_abort').run();
+    await ok(await post(route,cmd));await ok(await post(route,cmd));assert.equal(await seq(),before.seq+1);
+    const reset=await row(),after=await read(reset.values),checkpoint=JSON.parse(after.pieceCalibrationLedger).audit.at(-1).checkpoint;
+    const original=JSON.parse(encoded);
+    const ref=async raw=>{
+      const e=JSON.parse(raw);
+      if(codec==='encode'){
+        assert.deepEqual(e.__processRecords.legacySources,original.__processRecords.legacySources);
+        return e.__processRecords.values.syntheticHistory;
+      }
+      const m=JSON.parse(await(await site.bucket.get(e.__processChunks.key)).text()),item=m.values.syntheticHistory;
+      return [item,...item.chunks.map(id=>m.blocks[id])];
+    };
+    assert.deepEqual(await ref(reset.values),await ref(encoded));assert.equal(after.syntheticHistory,values.syntheticHistory);
+    let result;
+    for(let i=0;i<6;i++){
+      result=await cut({action:'recover-calibration',checkpoint,revision:reset.revision});if(!result.progress)break;
+    }
+    assert.equal(result.revision,4);const recovered=await row();assert.deepEqual(await ref(recovered.values),await ref(encoded));
+    const restored=await read(recovered.values);assert.equal(restored.platformUsers,values.platformUsers);
+    for(const k of ['plans','docs','retired'])assert.deepEqual(JSON.parse(restored.pieceCalibrationLedger)[k],ledger[k]);
+    assert.deepEqual(JSON.parse(restored.routineEquipmentControl),master);
+    assert.deepEqual((await read(encoded)),values);
+    return;
+  }
   if(large){
     values.syntheticHistory='q'.repeat(150*1024);
     const raw=JSON.stringify(values),digest=sha(raw),key='snapshots/'+digest+'.json';

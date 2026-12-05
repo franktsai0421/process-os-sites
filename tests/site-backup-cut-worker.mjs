@@ -1,4 +1,4 @@
-import {projectedCalibrationReset,recoverProjectedCalibration} from '../lib/calibration-reset-write.mjs';
+import {projectedCalibrationReset,projectedResetSource,recoverProjectedCalibration} from '../lib/calibration-reset-write.mjs';
 import {projectedDeliveryMedia} from '../lib/site-backup-delivery-media.mjs';
 import {projectedModuleStatement} from '../lib/site-backup-module-write.mjs';
 import {replaceProjectedRelease,replaceProjectedHandoff} from '../lib/site-backup-replacement.mjs';
@@ -26,6 +26,7 @@ async function readRowSource(key,options){
   return result;
 }
 // The compiled real handlers still build, bind and issue their statements.
+export function coordinatedResetSource(row,action,bucket){return projectedResetSource(row,action,bucket,catalog(null).maintenanceState);}
 export function coordinatedCalibrationReset(input,stored,preparedJob){
   const original=env.PRIVATE_VERSIONS;
   const privateBucket={get:(...args)=>original.get(...args),delete:(...args)=>original.delete(...args),async put(key,...args){
@@ -103,7 +104,7 @@ export async function exercise(req){
   try{
     let result;
     switch(args.action){
-      case 'recover-calibration':result=await recoverProjectedCalibration({catalog:c,db:env.DB,checkpoint:args.checkpoint,revision:args.revision});break;
+      case 'recover-calibration':result=await recoverProjectedCalibration({catalog:c,db:env.DB,sourceBucket:env.STATE_ARCHIVE,checkpoint:args.checkpoint,revision:args.revision});break;
       case 'pin':result=await c.pin(args.job);break;
       case 'progress':result=await c.progress(args.job);break;
       case 'advance':result=await c.advance(args.job,args.page);break;

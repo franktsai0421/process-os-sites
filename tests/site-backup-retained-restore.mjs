@@ -9,6 +9,22 @@ import {createGraph} from '../lib/site-backup-graph.mjs';
 export async function restoreRetainedFixture(t,{site,cut,request,ok,isolated,pin,manifest,stageHeader,photo,image}){
   assert.equal(manifest.tables.shared_state.length,1);
   assert.deepEqual(manifest.media.map(file=>file.key),[photo]);
+  const {dst,file}=await restorePinnedFixture(t,{site,cut,request,ok,isolated,pin,manifest,stageHeader,required:[photo]});
+  const restored=await dst.db.prepare('SELECT "values" FROM shared_state WHERE id=1').first();
+  const actual=JSON.parse(restored.values).__processRecords,expected=JSON.parse(manifest.tables.shared_state[0].values).__processRecords;
+  for(const group of ['values','allocations','legacySources'])for(const slot of ['qualityMasterControl','routineFqcControl','routineIqcControl']){
+    assert.deepEqual(actual[group]?.[slot],expected[group]?.[slot]);
+  }
+  for(const frame of manifest.frames){
+    const obj=await dst.bucket.get(frame.key);assert(obj);
+    const raw=Buffer.from(await obj.arrayBuffer());assert.equal(sha(raw),frame.key.split('/').at(-1).slice(0,-5));
+    assert(!raw.includes('discard-this-synthetic-secret'));
+  }
+  assert.deepEqual(Buffer.from(await(await dst.bucket.get(photo)).arrayBuffer()),image);
+  t.diagnostic(JSON.stringify({portableBytes:file.length,restoredFrames:manifest.frames.length,restoredPhotos:manifest.media.length,revision:manifest.tables.shared_state[0].revision}));
+}
+
+export async function restorePinnedFixture(t,{site,cut,request,ok,isolated,pin,manifest,stageHeader,required=[]}){
   const recipe=new Map(),keys=new Set([...manifest.frames,...manifest.media].map(f=>f.key));
   const graph=createGraph({keys,read:async path=>{
     const r=await ok(await request('/synthetic/cut',{action:'read',job:pin.job,path}));
@@ -17,7 +33,7 @@ export async function restoreRetainedFixture(t,{site,cut,request,ok,isolated,pin
   for(const [table,rows] of Object.entries(manifest.tables)){
     for(const row of rows)assert.equal(JSON.stringify(await graph.visit(row,'',table,2)),JSON.stringify(row));
   }
-  assert(graph.required.has(photo));
+  for(const path of required)assert(graph.required.has(path));
   const authority=currentAuthorityKeys(manifest.tables);
   for(const key of authority){assert(recipe.has(key));manifest.documents[key]=recipe.get(key);}
   manifest.frames=[...recipe].reverse().filter(([key])=>!authority.has(key)).map(([key,text])=>({key,size:Buffer.byteLength(text)}));
@@ -42,16 +58,5 @@ export async function restoreRetainedFixture(t,{site,cut,request,ok,isolated,pin
   assert.equal((await dst.bucket.list()).objects.length,0);
   headers['X-Backup-Confirmation']=preview.confirmation;headers['X-Backup-Confirm-Site']=origin;
   assert((await(await ok(await post('restore'))).json()).restored);
-  const restored=await dst.db.prepare('SELECT "values" FROM shared_state WHERE id=1').first();
-  const actual=JSON.parse(restored.values).__processRecords,expected=JSON.parse(manifest.tables.shared_state[0].values).__processRecords;
-  for(const group of ['values','allocations','legacySources'])for(const slot of ['qualityMasterControl','routineFqcControl','routineIqcControl']){
-    assert.deepEqual(actual[group]?.[slot],expected[group]?.[slot]);
-  }
-  for(const frame of manifest.frames){
-    const obj=await dst.bucket.get(frame.key);assert(obj);
-    const raw=Buffer.from(await obj.arrayBuffer());assert.equal(sha(raw),frame.key.split('/').at(-1).slice(0,-5));
-    assert(!raw.includes('discard-this-synthetic-secret'));
-  }
-  assert.deepEqual(Buffer.from(await(await dst.bucket.get(photo)).arrayBuffer()),image);
-  t.diagnostic(JSON.stringify({portableBytes:file.length,restoredFrames:manifest.frames.length,restoredPhotos:manifest.media.length,revision:manifest.tables.shared_state[0].revision}));
+  return {dst,file};
 }
