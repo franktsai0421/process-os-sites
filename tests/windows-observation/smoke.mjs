@@ -42,7 +42,10 @@ else if(mode==='serve'||mode==='interrupt'){
     const index=req.headers['x-observation-continuation']||'0';
     if(!/^\d+$/.test(index)||!replies[Number(index)])return end(400);
     posts++;
-    if(mode==='interrupt'&&index==='8'&&failed++<3){console.log('Synthetic response dropped',failed);return req.socket.destroy();}
+    if(mode==='interrupt'&&index==='8'&&failed++<3){
+      console.log('Synthetic response truncated',failed);
+      return end(200,'{"id":','application/json');
+    }
     return end(200,JSON.stringify(replies[Number(index)]),'application/json');
   });
   server.listen(39427,'127.0.0.1',()=>console.log('Synthetic pages only. Open '+origin+endpoint+' in the local browser. Ctrl+C stops the server.'));

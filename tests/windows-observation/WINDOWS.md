@@ -7,7 +7,7 @@
 1. 使用原本的 Windows Chrome 或 Edge 桌面版與其實際管理政策。記錄瀏覽器、Windows、原生 Node、接收端及磁碟種類。首選停用同步的私人測試設定檔。明文資料夾應位於本機 NTFS，避免 OneDrive、Drive、企業同步、備份代理程式會複製的位置、重新導向資料夾、網路共享和 reparse point。另行確認磁碟與系統管理者的存取是否符合收件人批准。瀏覽器 API 無法證明這些條件。
 2. 在私有本機資料夾內新建空的測試子目錄，避免拿既有目錄改權限。以 `Get-Acl -LiteralPath $dir` 核對 owner、是否受保護與實際可讀寫的 SID，亦核對在裡面新增的子目錄與檔案。用 `Get-Volume -DriveLetter C`（換實際磁碟代號）檢查檔案系統，以 `Get-Item -LiteralPath $dir -Force` 檢查其本身與各層父目錄。公司設備另請考慮備份權限與管理者；DACL 無法排除特權存取。驗收 VM 的測試目錄政策只授權該帳戶及 SYSTEM。
 3. 在 PowerShell 從驗收 checkout 執行 `node tests/windows-observation/smoke.mjs interrupt`。同一台電腦手動開啟 `http://127.0.0.1:39427/synthetic-picker`。這會載入 #242 實際獨立頁，回應只來自寫死的合成資料；此步只驗證瀏覽器及本機磁碟。實站准入、D1/R2 讀取及去敏另由 #242 隔離測試驗證。
-4. 初次按鈕先取消，確認畫面顯示 PICKER_CANCELLED、沒有 POST 或磁碟檔案。再次按鈕選同一私有目錄並核准原生權限。測試伺服器在第八步後丟棄三次回應，檢查有 checkpoint 且沒有完成的 .capture。重載**同一分頁**、重新選原目錄。取得一份 observed-*.capture，獨立從磁碟讀算 SHA-256。若裝置政策拒絕，記錄拒絕原因並停用此交付路徑。若要重複，使用新空目錄並重啟測試伺服器。完成後用 Ctrl+C 停止。
+4. 初次按鈕先取消，確認畫面顯示 PICKER_CANCELLED、沒有 POST 或磁碟檔案。再次按鈕選同一私有目錄並核准原生權限。測試伺服器在第八步後截斷三次回應，檢查有 checkpoint 且沒有完成的 .capture。重載**同一分頁**、重新選原目錄。取得一份 observed-*.capture，獨立從磁碟讀算 SHA-256。若裝置政策拒絕，記錄拒絕原因並停用此交付路徑。若要重複，使用新空目錄並重啟測試伺服器。完成後用 Ctrl+C 停止。
 5. 合成檔預期 4,106 bytes，SHA-256 為 `8c55d5940fbd1aad06af56c9f8753407337c34a939fe71373498de55b36a8f62`。以 PowerShell 比對，勿透過文字管線重新寫入檔案。Windows PowerShell 5 的輸出重導可能改變文字編碼。
 
 ~~~powershell

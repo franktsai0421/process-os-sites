@@ -16,6 +16,7 @@ const server=spawn(process.execPath,['tests/windows-observation/smoke.mjs','inte
 let context,locker;
 try{
   await new Promise((yes,no)=>{const timer=setTimeout(()=>no(Error('Loopback fixture did not start')),10000);server.stdout.once('data',()=>{clearTimeout(timer);yes()});server.once('exit',()=>{clearTimeout(timer);no(Error('Loopback fixture exited'))});});
+  server.stdout.on('data',b=>console.log(b.toString().trim()));
   const args=['--disable-background-networking','--force-renderer-accessibility','--lang=en-US'];
   const profile=path.join(process.env.SMOKE_ROOT,'synthetic-profile');
   context=await chromium.launchPersistentContext(profile,{channel,headless:false,args,serviceWorkers:'block'});
@@ -39,11 +40,18 @@ try{
       throw e;
     }
   }
+  async function waitStatus(fragment){
+    try {await page.waitForFunction(v=>document.querySelector('#status').textContent.includes(v),fragment,{timeout:18000});}
+    catch(e){
+      console.log(JSON.stringify({channel,expected:fragment,pageStatus:await page.locator('#status').textContent(),posts,selectedDirectoryEntries:(await fs.readdir(dir)).length}));
+      throw e;
+    }
+  }
   await picker('cancel');
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('PICKER_CANCELLED'));
   assert.equal(posts,0);assert.deepEqual(await fs.readdir(dir),[]);
   await picker('select');
-  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未完成'));
+  await waitStatus('未完成');
   assert(posts>=8);
   const staged=(await fs.readdir(dir)).find(n=>n.startsWith('.process-observation-'));
   const checkpoint=JSON.parse(await fs.readFile(path.join(dir,staged,'checkpoint')));
@@ -57,14 +65,14 @@ try{
   });
   const beforeDisk=posts;
   await page.reload();await picker('select');
-  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未完成'));
+  await waitStatus('未完成');
   const failure=await page.locator('#status').textContent();
   assert.match(failure,/LOCAL_WRITE_DENIED|LOCAL_OR_NETWORK_FAILURE/);
   assert(posts>beforeDisk);assert(!(await fs.readdir(dir)).some(n=>n.endsWith('.capture')));
   assert.equal(JSON.parse(await fs.readFile(path.join(dir,staged,'checkpoint'))).steps,8);
   locker.stdin.end('release\n');await unlocked;locker=null;
   await page.reload();await picker('select');
-  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('待離線驗證'),null,{timeout:30000});
+  await waitStatus('待離線驗證');
   const list=(await fs.readdir(dir)).filter(f=>f.endsWith('.capture'));assert.equal(list.length,1);
   const bytes=await fs.readFile(path.join(dir,list[0]));
   const sha=createHash('sha256').update(bytes).digest('hex');
