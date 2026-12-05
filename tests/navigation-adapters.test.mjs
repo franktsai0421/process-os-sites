@@ -147,7 +147,7 @@ void test('changed persistent-navigation executable references have coherent new
   'ipqc-ab.js':'20261203-lines-stage-review1',
   'ipqc-c.js':'20261203-lines-stage-review1',
   'iqc-master.js':'20261202-equipment-catalog',
-  'master-data.js':'20261204-stream-v2',
+  'master-data.js':'20261205-backup-trace',
   'master-shared-client.js':'20261203-lines-stage-review1',
   'permission-controls.js':'20261029-dispatch-rights1',
   'process-authoring-v3.js':'20261127-canvas-recovery',

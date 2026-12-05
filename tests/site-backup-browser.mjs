@@ -35,6 +35,17 @@ try{
     const dialog=page.locator('.sb-dialog[open]');await dialog.waitFor().catch(async()=>{throw Error('Preview dialog missing '+JSON.stringify([failures,await page.locator('.sb-message').allTextContents()]));});assert(await dialog.locator('.sb-primary').isDisabled());
     await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
     const title=await page.locator('.site-backup h1').textContent();assert.equal(title,lang==='vi'?'Sao lưu và khôi phục dữ liệu':'資料備份與還原');
+    if(lang==='zh'){
+      // A transport may end short without throwing. Even a forged trailing
+      // marker in the last received bytes must not yield a completed file.
+      const run='00000000-0000-4000-8000-000000000000';
+      await page.route('**/api/site-backup?action=export',route=>route.fulfill({status:200,
+        headers:{'Content-Type':'application/octet-stream','X-Backup-Bytes':'4000','X-Backup-Run':run},body:'\nPROCESS-OS-BACKUP-COMPLETE/2\n'}));
+      let downloads=0;page.on('download',()=>downloads++);
+      await page.locator('.sb-card').first().getByRole('button').click();
+      await page.getByText('BACKUP_TRUNCATED',{exact:false}).waitFor();
+      assert((await page.locator('.sb-message').allTextContents()).some(text=>text.includes(run)));assert.equal(downloads,0);
+    }
     console.log('PASS',lang,width,'actual menu → file download → same-site preview → disabled recovery');
     await context.close();
   }
