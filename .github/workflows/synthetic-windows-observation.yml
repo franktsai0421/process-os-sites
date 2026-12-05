@@ -1,0 +1,63 @@
+name: Windows private capture rehearsal
+on:
+  push:
+    branches: ['validation/windows-observation-20261205']
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Native Windows ${{ matrix.channel }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [chrome, msedge]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Create and inspect disposable NTFS ACL
+        run: .\tests\windows-observation\private-probe.ps1
+      - name: Build unchanged receiver and inspect Windows primitives
+        run: |
+          & .\node_modules\.bin\esbuild.cmd scripts/site-backup-observation-receiver.mjs --bundle --platform=node --format=esm "--outfile=$env:SMOKE_ROOT\receiver.mjs"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tests/windows-observation/receiver-probe.mjs
+      - name: Inspect pre-existing WSL distributions without installation
+        run: |
+          if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+            $distros = (& wsl.exe --list --quiet 2>$null | Out-String) -replace [char]0,''
+            if ($LASTEXITCODE -eq 0 -and $distros.Trim()) { Write-Output ('Existing WSL distributions: '+$distros.Trim()) } else { Write-Output 'No usable pre-existing WSL distribution found' }
+          } else { Write-Output 'No WSL executable present' }
+          exit 0
+      - name: User-gesture OS picker, cancel, interrupted response, resume and disk SHA
+        env:
+          SMOKE_CHANNEL: ${{ matrix.channel }}
+        run: node tests/windows-observation/browser.mjs
+      - name: Run unchanged Windows receiver against the physically landed capture
+        run: node tests/windows-observation/receiver-probe.mjs
+  reference:
+    name: Linux reference bytes and isolated empty restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          umask 077
+          d=$(mktemp -d)
+          mkdir "$d/output"
+          node tests/windows-observation/smoke.mjs fixture > "$d/demo.capture"
+          node_modules/.bin/esbuild scripts/site-backup-observation-receiver.mjs --bundle --platform=node --format=esm --outfile="$d/receiver.mjs"
+          node "$d/receiver.mjs" "$d/demo.capture" "$d/output" appgprj_synthetic_windows https://windows.synthetic.invalid 7777777777777777777777777777777777777777 private-offline-synthetic
+          node tests/windows-observation/restore-smoke.mjs "$d"/output/*/observed.backup
