@@ -20,6 +20,9 @@ public static class SyntheticWindows {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr w,string value);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent,IntPtr child);
     public static string Class(IntPtr h){var s=new StringBuilder(100);GetClassName(h,s,100);return s.ToString();}
     public static IntPtr[] Owned(int browser) {
         var outp=new List<IntPtr>();
@@ -72,16 +75,38 @@ if($Mode -eq 'cancel'){
 }
 $directory=Join-Path $env:SMOKE_ROOT 'capture'
 if(!(Test-Path -LiteralPath $directory -PathType Container)){throw 'Private synthetic capture directory missing'}
-$edits=$dlg.FindAll($tree::Descendants,[Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty,[Windows.Automation.ControlType]::Edit))
-$edit=@($edits | Where-Object {$_.Current.Name -match '^(Folder|File name)(:|$)' -or $_.Current.AutomationId -eq '1148'}) | Select-Object -First 1
-if(!$edit){throw ('Folder field missing; synthetic edit labels: '+[string]::Join('|',@($edits | ForEach-Object {$_.Current.Name+'#'+$_.Current.AutomationId})))}
-$value=$null
-if($edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)){
-  $value.SetValue($directory)
+# Navigate the owned shell dialog to the parent and select the actual
+# directory row. Folder-picking dialogs need not expose a "File name" edit.
+Add-Type -AssemblyName System.Windows.Forms
+$handle=[IntPtr]$dlg.Current.NativeWindowHandle
+$null=[SyntheticWindows]::SetForegroundWindow($handle)
+Start-Sleep -Milliseconds 150
+function Send-Owned([string]$Keys){
+  if([SyntheticWindows]::GetForegroundWindow() -ne $handle){throw 'Synthetic chooser is not foreground'}
+  [System.Windows.Forms.SendKeys]::SendWait($Keys)
+}
+Send-Owned '%d'
+Start-Sleep -Milliseconds 250
+$address=$A::FocusedElement
+$editHandle=[IntPtr]$address.Current.NativeWindowHandle
+if($editHandle -eq [IntPtr]::Zero -or ![SyntheticWindows]::IsChild($handle,$editHandle) -or [SyntheticWindows]::Class($editHandle) -ne 'Edit'){
+  throw ('Owned address bar unavailable: '+$address.Current.ClassName+' / '+$address.Current.AutomationId)
+}
+$null=[SyntheticWindows]::SendMessage($editHandle,0x000C,[IntPtr]::Zero,$env:SMOKE_ROOT)
+Send-Owned '{ENTER}'
+$deadline=[DateTime]::UtcNow.AddSeconds(7);$item=$null
+do{
+  $named=$dlg.FindAll($tree::Descendants,[Windows.Automation.PropertyCondition]::new($A::NameProperty,'capture'))
+  $item=$named | Where-Object {$_.Current.ControlType -in @([Windows.Automation.ControlType]::ListItem,[Windows.Automation.ControlType]::DataItem)} | Select-Object -First 1
+  if(!$item){Start-Sleep -Milliseconds 200}
+}until($item -or [DateTime]::UtcNow -gt $deadline)
+if(!$item){throw 'Synthetic capture directory row absent after navigating to its parent'}
+$selection=$null
+if($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)){
+  $selection.Select()
 }else{
-  $h=[IntPtr]$edit.Current.NativeWindowHandle
-  if($h -eq [IntPtr]::Zero -or [SyntheticWindows]::Class($h) -ne 'Edit'){throw 'Expected a native folder path edit'}
-  $null=[SyntheticWindows]::SendMessage($h,0x000C,[IntPtr]::Zero,$directory)
+  $item.SetFocus()
+  Send-Owned ' '
 }
 $button=Find-Control $dlg $A::AutomationIdProperty '1'
 if(!$button -or $button.Current.Name -notmatch 'Open|Select Folder|Choose Folder'){throw 'Native folder confirmation missing'}
