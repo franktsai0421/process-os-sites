@@ -7,6 +7,7 @@ import path from 'node:path';
 import {createHash,generateKeyPairSync} from 'node:crypto';
 import {build} from 'esbuild';
 import './observation-r2-directory.mjs';
+import './observation-graph-limits.mjs';
 import {cipherBrowser} from './observation-cipher-browser.mjs';
 
 // The Windows receiver separately pins this shared synthetic harness. Extend
@@ -112,6 +113,50 @@ async function exercise(t,standing){
     const sha=hash(bytes),key='routine-equipment/photos/'+sha;
     await source.bucket.put(key,bytes,{httpMetadata:{contentType:'image/jpeg'}});expected.set(key,sha);
   }
+  // Wide first D1 row exercises actual fallback, opaque continuation, cipher
+  // delivery and the independent receiver. Inject fixture data before capture.
+  const wide=new Map();
+  if(standing){
+    const row=await source.db.prepare('SELECT "values" AS payload FROM shared_state WHERE id=1').first();
+    const state=JSON.parse(row.payload);
+    for(let i=0;i<65;i++){
+      const name='processEditor:fixture'+i,doc={fixture:i,linked:'routine-equipment/photos/'+hash(jpeg)};
+      const raw=JSON.stringify(i===42?{...doc,passwordHash:'fixture-private-sentinel'}:doc);
+      const digest=hash(raw),key='state-records/v1/'+digest+'.json';
+      await source.bucket.put(key,raw,{httpMetadata:{contentType:'application/json'}});
+      state.__processRecords.values[name]={key,sha256:digest};wide.set(name,JSON.stringify(doc));
+    }
+    const update=payload=>source.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(payload).run();
+    const frozen=JSON.stringify(state);
+    // A single oversized native object remains indivisible. Exercise the
+    // sanitized HTTP response, including the backend phase, on an empty walk.
+    const huge=JSON.stringify('x'.repeat(6*1024**2)),digest=hash(huge),key='state-records/v1/'+digest+'.json';
+    await source.bucket.put(key,huge,{httpMetadata:{contentType:'application/json'}});
+    state.__processRecords.values={'processEditor:oversized':{key,sha256:digest},...state.__processRecords.values};
+    await update(JSON.stringify(state));
+    let cursor=null,blocked=false;
+    for(let i=0;i<100;i++){
+      const response=await observed('POST',owner,{...headers,...(cursor?{'X-Observation-Continuation':cursor}:{})});
+      const body=await response.json();
+      if(!response.ok){
+        assert.equal(response.status,409);
+        assert.deepEqual(body,{error:'OBS_GRAPH_OBJECT_BYTES',phase:'rows'});blocked=true;break;
+      }
+      assert(!body.frame&&!body.complete);cursor=body.next;
+    }
+    assert(blocked);await update(frozen);
+    // First emitted frame belongs to the wide admitted row. Change that row
+    // and make the production route reject its continuation without a frame.
+    let step;for(let i=0;i<100&&!step?.frame;i++){
+      const requestHeaders={...headers,...(step?{'X-Observation-Continuation':step.next}:{})};
+      step=await(await ok(await observed('POST',owner,requestHeaders))).json();
+    }
+    assert(step?.frame&&step.next);
+    await update(frozen+' ');
+    const changed=await observed('POST',owner,{...headers,'X-Observation-Continuation':step.next});
+    assert.equal(changed.status,409);assert.deepEqual(await changed.json(),{error:'OBS_SOURCE_CHANGED',phase:'rows'});
+    await update(frozen);
+  }
   const manual=process.env.OBSERVATION_MANAGED_DESKTOP==='1';
   const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff});
   const privateDirectory=path.join(folder,'private');await fs.mkdir(privateDirectory,{mode:0o700});
@@ -151,6 +196,12 @@ async function exercise(t,standing){
     const hash=createHash('sha256');for await(const chunk of (await target.bucket.get(key)).body)hash.update(chunk);assert.equal(hash.digest('hex'),sha);
   }
   assert.equal((await target.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first()).n,4);
+  if(standing){
+    for(const document of wide.values()){
+      const stored=await target.bucket.get('state-records/v1/'+hash(document)+'.json');
+      assert(stored);assert.equal(await stored.text(),document);
+    }
+  }
   if(standing)t.diagnostic(JSON.stringify({transferChecks:landing.transferChecks,changedIdentityRefusals:landing.denials,expiredSessionRefusals:landing.expired,
     crossed70MinutesOfServerClockDuringDownload:landing.advanced,verifiedBlankRestore:!!r.archiveValidated,cutCertified:r.cutCertified}));
   t.diagnostic(JSON.stringify({calls:landing.calls,maxFrameBytes:landing.largestFrame,heap:landing.heap,encryptedBytes:r.captureFile.bytes,cipherSHA:r.captureFile.sha256,
