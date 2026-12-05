@@ -645,14 +645,15 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   const policy={project:source.project,origin:source.origin,owner:'frank',scope,destination,notBefore:Date.now()-60000,expires:Date.now()+3600000};
   const owner=await source.cookie('frank',sample.password),staff=await source.cookie('employee',sample.password),otherAdmin=await source.cookie('manager',sample.password);
   const headers={'X-Observation-Scope':scope,'X-Observation-Destination':destination};
-  const counts={requests:0,maxSql:0,maxGets:0,maxLists:0,dbWrites:0,objectWrites:0,cacheWrites:0};
+  const counts={requests:0,maxSql:0,maxGets:0,maxLists:0,maxHeads:0,maxRequestMs:0,dbWrites:0,objectWrites:0,cacheWrites:0};
   const control=await(await source.send('/synthetic/obs-control')).json();
   assert.deepEqual([control.dbWrites,control.objectWrites,control.cacheWrites],[1,1,1]);
   async function observed(method,route,options={}){
-    const res=await source.send(route,{method,...options});
+    const began=performance.now(),res=await source.send(route,{method,...options});
+    counts.maxRequestMs=Math.max(counts.maxRequestMs,Math.round(performance.now()-began));
     const m=await(await source.send('/synthetic/obs-stats')).json();
     assert.deepEqual([m.writes,m.dbWrites,m.objectWrites,m.cacheWrites],[0,0,0,0]);
-    counts.requests++;counts.maxSql=Math.max(counts.maxSql,m.sql);counts.maxGets=Math.max(counts.maxGets,m.get);counts.maxLists=Math.max(counts.maxLists,m.list);
+    counts.requests++;counts.maxSql=Math.max(counts.maxSql,m.sql);counts.maxGets=Math.max(counts.maxGets,m.get);counts.maxLists=Math.max(counts.maxLists,m.list);counts.maxHeads=Math.max(counts.maxHeads,m.head||0);
     return res;
   }
   const post=(cursor=null,cookie=owner,extra={},route=endpoint)=>observed('POST',route,{cookie,headers:{...headers,...(cursor?{'X-Observation-Continuation':cursor}:{}),...extra}});
@@ -814,7 +815,7 @@ await test('read-only fallback route binds owner, pages, destination and verifie
     }
     await choose();
     await page.waitForFunction(()=>document.querySelector('[role=status]').textContent.includes('未完成'),null,{timeout:240000});
-    assert.equal(discarded,3);
+    assert.equal(discarded,3,JSON.stringify({status:await page.locator('#status').textContent(),requests:seen.length,selectedDirectoryEntries:nativePicker?(await fs.readdir(picked)).length:null}));
     if(nativePicker&&await page.locator('#status').textContent().then(v=>v.includes('PICKER_UNAVAILABLE')))throw Error('native directory permission denied');
     const saved=nativePicker?JSON.parse(await fs.readFile(path.join(picked,(await fs.readdir(picked)).find(k=>k.startsWith('.process-observation-')),'checkpoint'),'utf8')):await page.evaluate(async()=>{
       const root=await navigator.storage.getDirectory();
@@ -865,7 +866,11 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   await assert.rejects(receiveObservationFile(broken,optionsFile),/OBS_RECEIPT/);
   assert.deepEqual(await fs.readdir(privateDir),[]);
   }
+  const landed=createHash('sha256');
+  for await(const bytes of createReadStream(diskPath))landed.update(bytes);
+  const diskDigest=landed.digest('hex');
   const output=await receiveObservationFile(diskPath,optionsFile);
+  assert.deepEqual(output.receipt.captureFile,{bytes:(await fs.stat(diskPath)).size,sha256:diskDigest});
   const stored=path.join(output.directory,'observed.backup'),receipt=JSON.parse(await fs.readFile(path.join(output.directory,'receipt.json')));
   const storedHash=createHash('sha256');for await(const block of createReadStream(stored))storedHash.update(block);
   assert.equal(receipt.fileSha256,storedHash.digest('hex'));assert.equal(receipt.cutCertified,false);
@@ -920,5 +925,5 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   const employee=await target.cookie('employee',newPassword);
   assert.deepEqual(Buffer.from(await(await ok(await target.send('/api/routine-equipment/photo?id='+photoId,{cookie:employee}))).arrayBuffer()),independent);
   await refused(await target.send(api+'status',{cookie:employee}),403);
-  t.diagnostic(JSON.stringify({sourceRoute:counts,browserRequests:browserCalls,offlineSteps:receipt.receiverSteps,coveragePages:receipt.pages,history:histories.length,nativePicker,diskFault,sourceObjects:receipt.sourceObjects,bytes:receipt.fileBytes,media:manifest.media.length,frames:manifest.frames.length,captureMs,lastSavedSteps,discarded,rangePages,rangeBytesSeen}));
+  t.diagnostic(JSON.stringify({sourceRoute:counts,browserRequests:browserCalls,offlineSteps:receipt.receiverSteps,coveragePages:receipt.pages,history:histories.length,nativePicker,diskFault,sourceObjects:receipt.sourceObjects,captureFile:receipt.captureFile,fileSha256:receipt.fileSha256,manifestSha256:receipt.manifestSha256,bytes:receipt.fileBytes,media:manifest.media.length,frames:manifest.frames.length,captureMs,lastSavedSteps,discarded,rangePages,rangeBytesSeen}));
 });

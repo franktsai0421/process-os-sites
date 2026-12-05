@@ -1,7 +1,7 @@
 // Private offline receiver. The caller supplies an authenticated same-origin
 // transport and approved private directory. Never accepts a remote destination.
 import fs from 'node:fs/promises';
-import {createReadStream,createWriteStream} from 'node:fs';
+import {constants,createReadStream,createWriteStream} from 'node:fs';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {createHash} from 'node:crypto';
@@ -12,7 +12,7 @@ import {recordPath} from '../lib/site-backup-graph.mjs';
 import {inspectArchive} from '../lib/site-backup-restore.mjs';
 
 const MiB=1024**2;
-export async function receiveObservation({requestPage,project,origin,program,destination,privateDirectory}){
+export async function receiveObservation({requestPage,project,origin,program,destination,privateDirectory,captureFileReceipt}){
   const parent=await fs.lstat(privateDirectory);
   check(parent.isDirectory()&&(parent.mode&0o077)===0,'OBS_PRIVATE_DIRECTORY');
   const work=await fs.mkdtemp(path.join(privateDirectory,'.preparing-'));
@@ -123,6 +123,7 @@ export async function receiveObservation({requestPage,project,origin,program,des
     const final={...receipt,archiveValidated:true,receiverSteps:calls,rows:Object.fromEntries(Object.entries(tables).map(([t,r])=>[t,r.length])),
       documents:summary.documents,attachments:summary.attachments,manifestSha256:sha(header),
       fileSha256:hash.digest('hex'),fileBytes:(await fs.stat(candidate)).size,localValidation:'V2 graph, members, footer and disk SHA-256 verified'};
+    if(captureFileReceipt)final.captureFile=captureFileReceipt();
     await fs.writeFile(path.join(work,'receipt.json'),JSON.stringify(final,null,2)+'\n',{mode:0o600,flag:'wx'});
     await fs.rm(members,{recursive:true});
     const published=path.join(privateDirectory,id);
@@ -135,11 +136,14 @@ export async function receiveObservation({requestPage,project,origin,program,des
 // never enter the file. Reject trailing lines, a missing terminal receipt or
 // any content exceeding a page before accepting the terminal result.
 export async function receiveObservationFile(filename,options){
-  const stat=await fs.lstat(filename);
-  check(stat.isFile()&&stat.size<=1040*MiB,'OBS_LOCAL_LIMIT');
+  const disk=await fs.open(filename,constants.O_RDONLY|constants.O_NOFOLLOW);
+  const digest=createHash('sha256');let count=0,evidence;
   async function* lines(){
+    const baseline=await disk.stat({bigint:true});
+    check(baseline.isFile()&&baseline.size<=1040n*1024n*1024n,'OBS_LOCAL_LIMIT');
     let parts=[],length=0;
-    for await(const chunk of createReadStream(filename)){
+    for await(const chunk of disk.createReadStream({autoClose:false})){
+      count+=chunk.length;check(BigInt(count)<=baseline.size,'OBS_LOCAL_SOURCE_CHANGED');digest.update(chunk);
       let at=0;
       while(at<chunk.length){
         const newline=chunk.indexOf(10,at),stop=newline===-1?chunk.length:newline;
@@ -151,16 +155,19 @@ export async function receiveObservationFile(filename,options){
       }
     }
     check(length===0,'OBS_INCOMPLETE');
+    const end=await disk.stat({bigint:true});
+    check(BigInt(count)===baseline.size&&end.size===baseline.size&&end.ctimeNs===baseline.ctimeNs&&end.mtimeNs===baseline.mtimeNs,'OBS_LOCAL_SOURCE_CHANGED');
+    evidence={bytes:count,sha256:digest.digest('hex')};
   }
   const iterator=lines();
   try{
-    return await receiveObservation({...options,requestPage:async()=>{
+    return await receiveObservation({...options,captureFileReceipt:()=>{check(evidence,'OBS_INCOMPLETE');return evidence;},requestPage:async()=>{
       const {done,value}=await iterator.next();
       check(!done&&!!value.page!==!!value.receipt,'OBS_INCOMPLETE');
       if(value.receipt)check((await iterator.next()).done,'OBS_TRAILING');
       return {...value,next:value.receipt?null:'next'};
     }});
-  }finally{await iterator.return();}
+  }finally{await iterator.return();await disk.close();}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){

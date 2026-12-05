@@ -43,7 +43,7 @@ xdo('type', '--clearmodifiers', '--delay', '2', str(path))
 xdo('key', '--clearmodifiers', 'Return')
 for _ in range(12):
     time.sleep(.35)
-    if not dialog():
+    if dialog() != window:
         break
     # GTK may first navigate into the typed folder. Its Select button
     # performs the final directory selection.
@@ -66,3 +66,4 @@ while time.monotonic() < until:
     if consent(pyatspi.Registry.getDesktop(0)):
         break
     time.sleep(.15)
+print('Native folder selection finished',flush=True)
