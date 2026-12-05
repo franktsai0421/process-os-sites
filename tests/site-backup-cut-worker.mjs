@@ -26,15 +26,15 @@ async function readRowSource(key,options){
   return result;
 }
 // The compiled real handlers still build, bind and issue their statements.
-export function coordinatedCalibrationReset(input,stored){
+export function coordinatedCalibrationReset(input,stored,preparedJob){
   const original=env.PRIVATE_VERSIONS;
-  const privateBucket={get:(...args)=>original.get(...args),async put(key,...args){
+  const privateBucket={get:(...args)=>original.get(...args),delete:(...args)=>original.delete(...args),async put(key,...args){
     const result=await original.put(key,...args);
     const signal=await env.ROW_PROBE.fetch('https://internal.invalid',{method:'POST',body:key});
     if(!signal.ok)throw Error('SYNTHETIC_PRIVATE_ACK_LOST');
     return result;
   }};
-  return projectedCalibrationReset(input,stored,{catalog:catalog(null,privateBucket),db:env.DB,readSource:readRowSource,stageBucket:bucket=>({...bucket,async put(path,...args){
+  return projectedCalibrationReset(input,stored,{preparedJob,catalog:catalog(null,privateBucket),db:env.DB,readSource:readRowSource,stageBucket:bucket=>({...bucket,async put(path,...args){
     const result=await bucket.put(path,...args);
     const signal=await env.ROW_PROBE.fetch('https://internal.invalid',{method:'POST',body:path});
     if(!signal.ok)throw Error('SYNTHETIC_UPLOAD_ACK_LOST');
@@ -76,7 +76,7 @@ async function current(path){
   const row=await env.DB.prepare('SELECT descriptor FROM backup_cut_entry WHERE path=? ORDER BY seq DESC LIMIT 1').bind(path).first();
   return row?.descriptor?JSON.parse(row.descriptor):null;
 }
-export const canonicalStore={async get(path){const op=await catalog(null).beginMaintenance('canonical');return op.bucket.get(path);}};
+export const canonicalStore={async get(path){return catalog(null).maintenanceObject(path);}};
 export function generationMedia(){
   const bucket=env.PRIVATE_VERSIONS;
   const probed={get:(...args)=>bucket.get(...args),put:async(key,...args)=>{
@@ -93,11 +93,7 @@ export function generationMedia(){
 // bounded upload read, content-addressing and response. Only its storage changes.
 export const equipmentStore={
   head:current,
-  async get(path){
-    const d=await current(path);if(!d)return null;
-    const body=await env.PRIVATE_VERSIONS.get('versions/'+env.CUT_PROJECT+'/'+d.sha256);
-    return {body:body.body,httpMetadata:{contentType:d.type}};
-  },
+  get:path=>catalog(null).maintenanceObject(path),
   async put(path,input,options){
     return catalog(null).photo({operation:crypto.randomUUID(),expectedSequence:await sequence(),path,raw:new Uint8Array(input),type:options.httpMetadata.contentType});
   }

@@ -5,20 +5,21 @@ import {readLedger,transition} from '../lib/piece-calibration.mjs';
 import {recoverResetCheckpoint} from '../lib/piece-calibration-checkpoint.mjs';
 import {sha} from '../lib/site-backup-format.mjs';
 
-export async function maintenanceReset(t,{isolated,ok}){
+export async function maintenanceReset(t,{isolated,ok},large=false){
   const prefix='piece-calibration/recovery/v1/';let intercept=null;
-  const site=await isolated(t,'calresetcut',{PIECE_CALIBRATION_RESET_ENABLED:'1'},null,false,true,{routeFiles:['piece-calibration'],rowProbe:async req=>{
+  const site=await isolated(t,'calresetcut',{PIECE_CALIBRATION_RESET_ENABLED:'1'},null,false,true,{routeFiles:['piece-calibration'],calibrationPhotos:large,rowProbe:async req=>{
     const accept=await intercept?.(await req.text());return new Response(null,{status:accept===false?503:204});
   }});
   await provisionCatalog(site);
   const active={id:'master',status:'approved',equipment:[{id:'a',assetCode:'A',pieceMark:'1',enabled:true,quantity:1,calibrationCycle:'monthly',calibrationMethod:'internal',calibratedAt:'2025-11-01',expiresAt:'2027-01-01'}]};
   const master={schemaVersion:1,activeVersionId:active.id,versions:[active]},today='2026-11-01';
-  const photos=[1,2].map(n=>Buffer.from([255,216,255,224,n,255,217])),ids=photos.map(sha);
+  const photos=Array.from({length:large?10:2},(_,i)=>Buffer.concat([Buffer.from([255,216,255,224,i]),Buffer.alloc(large?125_000:0,i),Buffer.from([255,217])])),ids=photos.map(sha);
   let ledger=readLedger(),serial=0;
   function apply(cmd){ledger=transition(ledger,active,cmd,{actor:{id:cmd.action==='approve'?'reviewer':'operator',name:'Synthetic',role:'staff'},now:today,today,uid:()=>String(++serial)});}
   apply({action:'newPlan',ids:['a']});const plan=ledger.docs[0].id;apply({action:'save',doc:plan,start:today,end:today});apply({action:'submit',doc:plan});apply({action:'approve',doc:plan});
   apply({action:'save',doc:ledger.docs.at(-1).id,rows:[{id:'a',date:today,outcome:'fail',photos:ids}]});
   const password=randomUUID(),values={platformUsers:JSON.stringify([{id:'frank',role:'admin',primary:true,enabled:true,authEpoch:1,password}]),pieceCalibrationLedger:JSON.stringify(ledger),routineEquipmentControl:JSON.stringify(master)};
+  if(large)values.platformUsers=JSON.stringify([...JSON.parse(values.platformUsers),{id:'employee',role:'staff',password,enabled:true,authEpoch:1,accessOverrides:{'equipment.view':true,'equipment.edit':true}}]);
   await site.db.prepare('INSERT INTO shared_state VALUES(1,1,?,?)').bind(JSON.stringify(values),today).run();
   const owner=await site.cookie('frank',password),route='/api/piece-calibration';
   const post=(url,body)=>site.send(url,{cookie:owner,method:'POST',body});
@@ -26,6 +27,75 @@ export async function maintenanceReset(t,{isolated,ok}){
   const pin=async()=>{const job=randomUUID();return {job,...await cut({action:'pin',job})};};
   const seq=async()=>(await site.db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM backup_cut_commit').first()).n;
   for(const [i,id] of ids.entries())await cut({action:'photo',operation:randomUUID(),expectedSequence:await seq(),path:'piece-calibration/photos/'+id,type:'image/jpeg',raw:[...photos[i]],metadata:{createdBy:'synthetic-uploader'}});
+  if(large){
+    values.syntheticHistory='q'.repeat(150*1024);
+    const raw=JSON.stringify(values),digest=sha(raw),key='snapshots/'+digest+'.json';
+    await site.bucket.put(key,raw);
+    const envelope=JSON.stringify({__processR2:{key,sha256:digest},platformUsers:values.platformUsers});
+    await cut({action:'inline-shared',baseRevision:1,row:{id:1,revision:2,values:envelope,updated_at:today}});
+    const before=await pin(),preview=await(await ok(await post(route,{action:'resetPreview',id:null,revision:2}))).json();
+    const command={action:'reset',id:null,revision:2,confirm:'RESET all',token:preview.token};
+    const row=()=>site.db.prepare('SELECT * FROM shared_state WHERE id=1').first();
+    const start=await post(route,command);assert.equal(start.status,202);
+    const first=await start.json();assert.equal(first.progress.prepared,1);
+    const mid=await pin();assert.equal(mid.seq,before.seq);
+    const employee=await site.cookie('employee',password),upload=Buffer.from([255,216,255,224,33,255,217]);
+    await ok(await site.send('/api/routine-equipment/photo',{method:'PUT',cookie:employee,headers:{'Content-Type':'image/jpeg'},body:upload}));
+    const employeeSeq=await seq();assert.equal(employeeSeq,before.seq+1);
+    // A replacement with identical bytes changes the recorded logical version.
+    const replaced='piece-calibration/photos/'+ids[0];
+    await cut({action:'photo',path:replaced,operation:randomUUID(),expectedSequence:employeeSeq,type:'image/jpeg',raw:[...photos[0]],metadata:{createdBy:'replacement'}});
+    const refused=await post(route,command);assert.equal(refused.status,422);assert.equal((await refused.json()).error,'PREP_STALE_OR_CLOSED');
+    assert.equal((await row()).values,envelope);
+    // A new business revision requires a fresh preview/confirmation before another plan can proceed.
+    await cut({action:'inline-shared',baseRevision:2,row:{id:1,revision:3,values:envelope,updated_at:today}});
+    const current=await row(),revision=current.revision;
+    const reset=async()=>{
+      const p=await(await ok(await post(route,{action:'resetPreview',id:null,revision}))).json();
+      return {...command,revision,token:p.token};
+    };
+    const cmd=await reset(),oldSeq=await seq();
+    let ready=false;
+    for(let i=0;i<15;i++){
+      const r=await post(route,cmd);
+      if(r.status!==202)assert.fail('expected private preparation, got '+r.status+' '+(await r.json()).error);
+      const {progress}=await r.json();assert.equal(await seq(),oldSeq);
+      if(progress.done){assert.equal(progress.prepared,progress.total);cmd.preparedJob=progress.id;ready=true;break;}
+    }
+    assert(ready);
+    await site.db.prepare("CREATE TRIGGER last_reset BEFORE UPDATE ON shared_state BEGIN SELECT RAISE(ABORT,'last reset'); END").run();
+    assert(!(await post(route,cmd)).ok);assert.equal(await seq(),oldSeq);assert.equal((await row()).revision,revision);
+    await site.db.prepare('DROP TRIGGER last_reset').run();
+    await ok(await post(route,cmd));
+    const done=await row(),v=JSON.parse(done.values),checkpoint=JSON.parse(v.pieceCalibrationLedger).audit.at(-1).checkpoint;
+    assert.equal(done.revision,revision+1);assert.equal(v.syntheticHistory,values.syntheticHistory);assert.equal(v.platformUsers,values.platformUsers);
+    await ok(await post(route,cmd));assert.equal(await seq(),oldSeq+1);
+    const after=await pin(),page=async job=>(await cut({action:'page',job})).rows;
+    assert(!(await page(mid.job)).some(r=>r.path.startsWith(prefix)));
+    assert.equal((await page(after.job)).filter(r=>r.path.startsWith(prefix)).length,ids.length+1);
+    const retired='piece-calibration/photos/'+ids[0];
+    await cut({action:'retire',operation:randomUUID(),expectedSequence:await seq(),path:retired});
+    let recovery;
+    for(let i=0;i<13;i++){
+      recovery=await cut({action:'recover-calibration',checkpoint,revision:done.revision});
+      if(!recovery.progress)break;
+    }
+    assert.equal(recovery.revision,done.revision+1);
+    const original=JSON.parse((await row()).values);assert.equal(original.syntheticHistory,values.syntheticHistory);
+    for(const k of ['plans','docs','retired'])assert.deepEqual(JSON.parse(original.pieceCalibrationLedger)[k],ledger[k]);
+    const recovered=await pin(),photo=await ok(await post('/synthetic/cut',{action:'read',job:recovered.job,path:retired}));
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()),photos[0]);
+    const url='/api/piece-calibration/photo?id='+ids[0];
+    assert.equal((await site.send(url)).status,403);
+    assert.deepEqual(Buffer.from(await(await ok(await site.send(url,{cookie:owner}))).arrayBuffer()),photos[0]);
+    for(const format of ['__processRecords','__processChunks']){
+      const marker=JSON.stringify({[format]:{version:1},platformUsers:values.platformUsers});
+      await site.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(marker).run();
+      const priorSeq=await seq();assert(!(await post(route,{...cmd,revision:recovery.revision})).ok);
+      assert.equal((await row()).values,marker);assert.equal(await seq(),priorSeq);
+    }
+    return;
+  }
   const mutation={action:'inline-shared',baseRevision:1,row:{id:1,revision:2,values:JSON.stringify(values),updated_at:today}};
   await cut(mutation);
   const before=await pin(),preview=await(await ok(await post(route,{action:'resetPreview',id:null,revision:2}))).json();
@@ -94,10 +164,10 @@ export async function maintenanceReset(t,{isolated,ok}){
   assert(!refused.ok);assert.match(await refused.text(),/CUT_RECOVERY_LINEAGE/);
   assert.equal((await current()).revision,5);assert.equal(await seq(),last);
 
-  const large=JSON.stringify({...JSON.parse(prior.values),syntheticPadding:'x'.repeat(128*1024)});
-  await site.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(large).run();
+  const oversized=JSON.stringify({...JSON.parse(prior.values),syntheticPadding:'x'.repeat(128*1024)});
+  await site.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(oversized).run();
   const oversize=await(await ok(await post(route,{action:'resetPreview',id:null,revision:5}))).json();
   assert(!(await post(route,{...command,revision:5,token:oversize.token})).ok);
-  assert.equal(await seq(),last);assert.equal((await current()).values,large);
+  assert.equal(await seq(),last);assert.equal((await current()).values,oversized);
 
 }

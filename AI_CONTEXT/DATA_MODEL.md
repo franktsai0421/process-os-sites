@@ -1,5 +1,7 @@
 ## 2026-12-04 · 可攜備份
 
+隔離候選支援較大校正與離線照片的分批私有準備、固定版本提交及安全清理。[容量、故障驗證和發布條件](../docs/sites/COORDINATED_BACKUP.md#resumable-private-maintenance-preparation)。
+
 隔離候選已驗證校正重設與多圖離線匯入的單次提交，以及受保護重設的登錄、取消與授權。詳見[範圍、故障測試及上線條件](../docs/sites/COORDINATED_BACKUP.md#calibration-reset-offline-import-and-protected-reset-authority)。
 
 隔離候選 D1 新增 FQC 可攜引用收據、不可釋放的版本保留關係，以及共享列各次提交的收據連結。未能驗證的原有引用會明確阻擋該切點封裝。[適用欄位與驗證](../docs/sites/COORDINATED_BACKUP.md#unavailable-fqc-evidence-during-iqc-create)。

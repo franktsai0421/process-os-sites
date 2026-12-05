@@ -12,7 +12,7 @@ import {imageKey} from '../lib/canonical-images.mjs';
 import {sha} from '../lib/site-backup-format.mjs';
 import {provisionCatalog} from './site-backup-generation.mjs';
 
-export async function offlineImport(t,{isolated,ok}){
+export async function offlineImport(t,{isolated,ok},large=false){
   const site=await isolated(t,'localimport',{},null,false,true,{routeFiles:['canonical-assets']});
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'cut-local-import-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
@@ -24,14 +24,19 @@ export async function offlineImport(t,{isolated,ok}){
   const outfile=path.join(root,'storage.mjs');
   await build({entryPoints:['lib/site-backup-cut.mjs'],platform:'node',format:'esm',bundle:true,outfile,logLevel:'silent'});
   const {cutCatalog}=await import(pathToFileURL(outfile));
-  let intercept=null;
-  const privateBucket={get:(...args)=>site.privateVersions.get(...args),put:async(key,...args)=>{
+  let intercept=null,readHook=null;
+  const privateBucket={delete:(...a)=>site.privateVersions.delete(...a),get:async(key,...a)=>{await readHook?.(key);return site.privateVersions.get(key,...a);},put:async(key,...args)=>{
     const result=await site.privateVersions.put(key,...args);
     await intercept?.(key);
     return result;
   }};
   const catalog=cutCatalog({db:site.db,privateBucket,project:site.project,program:site.values.PROCESS_PROGRAM_COMMIT,getAuthority:()=>{throw Error('not an owner route');}});
-  const context={db:site.db,bucket:site.bucket,catalog,proxy:{dispose:async()=>{}}};
+  let beforeCommit=null;
+  const localCatalog={...catalog,async prepareMaintenance(...args){
+    const job=await catalog.prepareMaintenance(...args);
+    return {...job,async commit(...inputs){await beforeCommit?.(job.id);return job.commit(...inputs);}};
+  }};
+  const context={db:site.db,bucket:site.bucket,catalog:localCatalog,proxy:{dispose:async()=>{}}};
   const open=async()=>context;
   const pw=randomUUID(),values={platformUsers:JSON.stringify([{id:'frank',name:'Owner',role:'admin',enabled:true,authEpoch:1,password:pw}]),bomOverrides:JSON.stringify({synthetic:[{itemCode:'testpart',itemName:'Part',unit:'pc',specification:'fixture'}]}),canonicalQuality:'{"fqc":[],"iqc":[],"ipqc":[]}'};
   await site.db.prepare('INSERT INTO shared_state VALUES(1,1,?,?)').bind(JSON.stringify(values),'synthetic').run();
@@ -42,9 +47,14 @@ export async function offlineImport(t,{isolated,ok}){
   const before=await pin(),getRow=()=>site.db.prepare('SELECT * FROM shared_state WHERE id=1').first(),initial=await getRow();
   const domains=project(root,values,{}),manifest=writePackage(root,domains);
   recordBase(root,{domains,manifest});const initialBase=await fs.readFile(baseFile(root),'utf8');
-  const images=await Promise.all(['blue','red'].map(async color=>{
-    const raw=await sharp({create:{width:2,height:2,channels:3,background:color}}).webp().toBuffer(),digest=sha(raw),id=sha(color);
-    const record={id:'asset:'+id,sha256:id,bytes:raw.length,mime:'image/webp',web:{version:digest,sha256:digest,path:'assets/web/'+digest+'.webp',mime:'image/webp',bytes:raw.length,width:2,height:2}};
+  const colors=large?Array.from({length:10},(_,i)=>'asset'+i):['blue','red'];
+  const noise=Buffer.alloc(256*256*3);let n=1;for(let i=0;i<noise.length;i++){n=(Math.imul(n,1664525)+1013904223)>>>0;noise[i]=n>>>24;}
+  const images=await Promise.all(colors.map(async(color,i)=>{
+    const source=Buffer.from(noise);source[0]=i===1?0:i;
+    const raw=large?await sharp(source,{raw:{width:256,height:256,channels:3}}).webp({lossless:true}).toBuffer():
+      await sharp({create:{width:2,height:2,channels:3,background:color}}).webp().toBuffer();
+    const digest=sha(raw),id=sha(color);
+    const record={id:'asset:'+id,sha256:id,bytes:raw.length,mime:'image/webp',web:{version:digest,sha256:digest,path:'assets/web/'+digest+'.webp',mime:'image/webp',bytes:raw.length,width:large?256:2,height:large?256:2}};
     await fs.writeFile(path.join(root,'data/canonical',record.web.path),raw);return {raw,record};
   }));
   const next=structuredClone(domains);next.assets=images.map(i=>i.record).sort((a,b)=>a.id.localeCompare(b.id,'en'));
@@ -56,6 +66,84 @@ export async function offlineImport(t,{isolated,ok}){
   const receipt=()=>site.db.prepare('SELECT * FROM backup_cut_local_import').first();
   async function unchanged(){assert.deepEqual(await getRow(),initial);assert.equal(await seq(),before.seq);assert.equal(await receipt(),null);assert.equal(await fs.readFile(baseFile(root),'utf8'),initialBase);}
   await assert.rejects(syncData(root,{open:async()=>({...context,catalog:null})}),/LOCAL_COORDINATED_BINDING_REQUIRED/);
+  if(large){
+    assert(images.reduce((n,i)=>n+i.raw.length,0)>1024*1024);assert.equal(images[0].record.web.sha256,images[1].record.web.sha256);
+    const job=()=>site.db.prepare('SELECT * FROM backup_prepare_job ORDER BY rowid DESC LIMIT 1').first();
+    const hits=[];readHook=k=>{if(k.startsWith('maintenance/')){hits.push(k);if(k.endsWith('/9'))throw Error('last member verification lost');}};
+    await assert.rejects(syncData(root,{open}),/last member/);await unchanged();const interrupted=await job();assert.equal(interrupted.cursor,9);
+    const oldCut=await pin();assert(!(await members(oldCut)).some(e=>imagePaths.includes(e.path)));
+    assert.equal((await catalog.sweepMaintenance(interrupted.id,true)).remaining,9);
+    while((await catalog.sweepMaintenance(interrupted.id)).remaining){}
+    assert.equal((await site.privateVersions.list({prefix:'maintenance/'})).objects.length,0);
+    await assert.rejects(syncData(root,{open}),/PREP_STALE_OR_CLOSED/);
+    const employee=await site.send('/api/shared-state',{method:'POST',cookie,body:{baseRevision:initial.revision,updates:{dispatchBoard:'{}'}}});await ok(employee);
+    const externalValues={...JSON.parse((await getRow()).values),syntheticHistory:JSON.stringify('z'.repeat(150*1024))};
+    const text=JSON.stringify(externalValues),digest=sha(text),key='snapshots/'+digest+'.json';await site.bucket.put(key,text);
+    const small=JSON.stringify({__processR2:{key,sha256:digest},platformUsers:values.platformUsers});
+    const revision=(await getRow()).revision+1;
+    await cut({action:'inline-shared',baseRevision:revision-1,row:{id:1,revision,values:small,updated_at:'fixture'}});
+    readHook=k=>{if(k.startsWith('maintenance/')&&k.endsWith('/9'))throw Error('last member');};
+    await assert.rejects(syncData(root,{open}),/last member/);
+    let openJob=await job();assert.notEqual(openJob.id,interrupted.id);assert.equal(openJob.cursor,9);
+    readHook=k=>{if(k.startsWith('maintenance/')&&!k.endsWith('/9'))throw Error('repeated completed member');};
+    await site.db.prepare("CREATE TRIGGER final_prepare BEFORE INSERT ON backup_cut_local_import BEGIN SELECT RAISE(ABORT,'last SQL'); END").run();
+    await assert.rejects(syncData(root,{open}),/last SQL/);assert.equal((await getRow()).values,small);assert.equal((await job()).cursor,10);
+    await site.db.prepare('DROP TRIGGER final_prepare').run();readHook=null;
+    await site.db.prepare("CREATE TRIGGER ignored_alias BEFORE INSERT ON backup_prepare_body BEGIN SELECT RAISE(IGNORE); END").run();
+    await assert.rejects(syncData(root,{open}));assert.equal((await getRow()).values,small);assert.equal((await job()).state,'open');
+    await site.db.prepare('DROP TRIGGER ignored_alias').run();
+    const prepared=await site.db.prepare('SELECT descriptor FROM backup_prepare_member WHERE job=? AND ordinal=0').bind(openJob.id).first();
+    const tampered={...JSON.parse(prepared.descriptor),metadata:{}};
+    await site.db.prepare('UPDATE backup_prepare_member SET descriptor=? WHERE job=? AND ordinal=0').bind(JSON.stringify(tampered),openJob.id).run();
+    await assert.rejects(syncData(root,{open}));assert.equal((await getRow()).values,small);
+    await site.db.prepare('UPDATE backup_prepare_member SET descriptor=? WHERE job=? AND ordinal=0').bind(prepared.descriptor,openJob.id).run();
+    const priorSeq=await seq();
+    beforeCommit=async()=>{await site.db.prepare('UPDATE backup_prepare_generation SET epoch=lower(hex(randomblob(16))) WHERE id=1').run();};
+    await assert.rejects(syncData(root,{open}));assert.equal(await seq(),priorSeq);assert.equal((await getRow()).values,small);
+    beforeCommit=null;
+    await assert.rejects(syncData(root,{open,afterWrite(){throw Error('lost commit acknowledgement');}}),/lost commit/);
+    assert((await syncData(root,{open})).replayed);
+    const oldJob=openJob;openJob=await job();assert.notEqual(oldJob.id,openJob.id);assert.equal(openJob.state,'published');
+    while((await catalog.sweepMaintenance(oldJob.id,true)).remaining){}
+
+    while((await catalog.sweepMaintenance(openJob.id)).remaining){}
+    assert.equal((await site.privateVersions.list({prefix:'maintenance/'})).objects.length,9);
+    const after=await pin(),entries=await members(after);assert.equal(entries.filter(e=>imagePaths.includes(e.path)).length,10);
+    assert.equal(JSON.parse((await getRow()).values).syntheticHistory,externalValues.syntheticHistory);
+    assert.equal(JSON.parse((await getRow()).values).dispatchBoard,externalValues.dispatchBoard);
+    for(const {raw,record} of images){
+      const url='/api/canonical-assets?id='+record.sha256+'&version='+record.web.sha256;
+      assert.equal((await site.send(url)).status,401);assert.deepEqual(Buffer.from(await(await ok(await site.send(url,{cookie}))).arrayBuffer()),raw);
+    }
+    const published=await getRow();
+    await ok(await site.send('/api/shared-state',{method:'POST',cookie,body:{baseRevision:published.revision,updates:{dispatchBoard:null}}}));
+    assert.equal((await getRow()).revision,published.revision+1);
+    assert.deepEqual(await members(after),entries);assert(!(await members(oldCut)).some(e=>imagePaths.includes(e.path)));
+
+    // A close while an R2 PUT is in flight cannot reclaim its key. Another job can never reuse that key.
+    const current=await getRow(),record=images[0].record,bytes=images[0].raw;
+    const synthetic=sha('separate logical alias'),path='canonical-images/'+synthetic+'/'+record.web.sha256+'.webp';
+    const item={path,descriptor:{size:bytes.length,type:'image/webp',metadata:{sourceSha256:synthetic,webSha256:record.web.sha256},sha256:record.web.sha256},load:()=>bytes};
+    const start=label=>catalog.prepareMaintenance({intent:sha(label),revision:current.revision,stored:current.values,items:[item]},site.db);
+    const inFlight=await start('cancel-in-flight'),entered=Promise.withResolvers(),release=Promise.withResolvers();
+    intercept=async key=>{if(key.includes(inFlight.id)){entered.resolve();await release.promise;}};
+    const running=inFlight.advance();try{
+      await Promise.race([entered.promise,running.then(()=>{throw Error('unexpected stage completion');})]);
+      assert.deepEqual(await catalog.sweepMaintenance(inFlight.id,true),{remaining:1,pending:true});
+    }finally{release.resolve();}
+    await assert.rejects(running,/PREP_STALE_OR_CLOSED/);intercept=null;
+    assert.equal((await catalog.sweepMaintenance(inFlight.id)).remaining,0);
+    const uncertain=await start('lost physical PUT acknowledgement');
+    intercept=()=>{throw Error('uncertain PUT');};await assert.rejects(uncertain.advance(),/uncertain PUT/);intercept=null;
+    assert.deepEqual(await catalog.sweepMaintenance(uncertain.id,true),{remaining:1,pending:true});
+    assert((await site.privateVersions.list({prefix:'maintenance/'+site.project+'/'+uncertain.id+'/'})).objects.length===1);
+    const occupied=await Promise.all(['a','b','c','d'].map(start));
+    await assert.rejects(start('quota'),/PREP_STALE_OR_CLOSED/);
+    await site.db.prepare('UPDATE backup_prepare_job SET expires=0 WHERE id=?').bind(occupied[0].id).run();
+    await assert.rejects(occupied[0].advance(),/PREP_STALE_OR_CLOSED/);
+    const replacement=await start('quota');await catalog.sweepMaintenance(replacement.id,true);
+    return;
+  }
   const second='versions/'+site.project+'/'+next.assets[1].web.sha256;
   intercept=k=>{if(k===second)throw Error('isolated second PUT acknowledgement lost');};
   await assert.rejects(syncData(root,{open}),/second PUT/);await unchanged();
@@ -99,8 +187,8 @@ export async function offlineImport(t,{isolated,ok}){
   await cut({action:'inline-shared',baseRevision:current.revision,row:{...current,revision:current.revision+1}});
   await assert.rejects(syncData(root,{open}),/LOCAL_IMPORT_HEAD_CHANGED/);
   assert.equal(await fs.readFile(baseFile(root),'utf8'),baseAfter);
-  const last=await seq(),large=JSON.stringify({...JSON.parse(current.values),syntheticPadding:'x'.repeat(128*1024)});
-  await site.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(large).run();
+  const last=await seq(),oversized=JSON.stringify({...JSON.parse(current.values),syntheticPadding:'x'.repeat(400*1024)});
+  await site.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(oversized).run();
   await assert.rejects(syncData(root,{open}),/LOCAL_COORDINATED_INLINE_LIMIT/);
   assert.equal(await seq(),last);
 

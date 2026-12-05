@@ -116,3 +116,30 @@ CREATE TABLE backup_cut_local_import (
   package_sha TEXT NOT NULL, previous_base TEXT NOT NULL, next_base TEXT NOT NULL,
   domain_sha TEXT NOT NULL, revision INTEGER NOT NULL
 );
+--> statement-breakpoint
+CREATE TABLE backup_prepare_generation (
+  id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL DEFAULT (lower(hex(randomblob(16))))
+);
+--> statement-breakpoint
+INSERT INTO backup_prepare_generation(id) VALUES(1);
+--> statement-breakpoint
+CREATE TABLE backup_prepare_job (
+  id TEXT PRIMARY KEY, epoch TEXT NOT NULL, project TEXT NOT NULL, program TEXT NOT NULL,
+  plan TEXT NOT NULL, base INTEGER NOT NULL, revision INTEGER NOT NULL, members INTEGER NOT NULL CHECK(members BETWEEN 0 AND 65),
+  cursor INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open'
+    CHECK(state IN ('open','published','closed')), published INTEGER REFERENCES backup_cut_commit(seq)
+);
+--> statement-breakpoint
+CREATE TABLE backup_prepare_member (
+  job TEXT NOT NULL REFERENCES backup_prepare_job(id), ordinal INTEGER NOT NULL, path TEXT NOT NULL, source TEXT,
+  descriptor TEXT NOT NULL, private_key TEXT, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(job,ordinal), UNIQUE(job,path)
+);
+--> statement-breakpoint
+CREATE TABLE backup_prepare_attempt (
+  job TEXT NOT NULL, ordinal INTEGER NOT NULL, attempt TEXT PRIMARY KEY,
+  FOREIGN KEY(job,ordinal) REFERENCES backup_prepare_member(job,ordinal)
+);
+--> statement-breakpoint
+CREATE TABLE backup_prepare_body (
+  sha TEXT PRIMARY KEY REFERENCES backup_version_hold(sha), private_key TEXT NOT NULL UNIQUE
+);

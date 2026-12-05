@@ -1,5 +1,7 @@
 ## 2026-12-05 · 資料備份匯出診斷
 
+隔離候選支援較大校正與離線照片的分批私有準備、固定版本提交及安全清理。[容量、故障驗證和發布條件](../docs/sites/COORDINATED_BACKUP.md#resumable-private-maintenance-preparation)。
+
 隔離候選已驗證校正重設與多圖離線匯入的單次提交，以及受保護重設的登錄、取消與授權。詳見[範圍、故障測試及上線條件](../docs/sites/COORDINATED_BACKUP.md#calibration-reset-offline-import-and-protected-reset-authority)。
 
 The isolated candidate now permits IQC create with unavailable, unchanged FQC evidence. [Retained reference proof, blank-site restore and remaining gates](../docs/sites/COORDINATED_BACKUP.md#unavailable-fqc-evidence-during-iqc-create).

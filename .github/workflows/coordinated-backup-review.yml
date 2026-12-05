@@ -11,6 +11,7 @@ on:
       - 'lib/calibration-reset-write.mjs'
       - 'lib/data-collaboration.mjs'
       - 'app/api/piece-calibration/route.ts'
+      - 'public/process/piece-calibration.js'
       - 'lib/web-feedback.ts'
       - 'lib/access-events.ts'
       - 'lib/access-event-update.mjs'

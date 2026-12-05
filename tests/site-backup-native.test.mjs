@@ -54,7 +54,7 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
     }
     if(peers?.rowProbe&&peers.projectWrites!==false){
       b.onResolve({filter:/^@\/lib\/calibration-reset-write\.mjs$/},()=>({path:'reset',namespace:'isolated-reset-write'}));
-      b.onLoad({filter:/.*/,namespace:'isolated-reset-write'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedCalibrationReset as calibrationResetWrite} from "./tests/site-backup-cut-worker.mjs";'}));
+      b.onLoad({filter:/.*/,namespace:'isolated-reset-write'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedCalibrationReset as calibrationResetWrite} from "./tests/site-backup-cut-worker.mjs"; export {projectedResetSource as calibrationResetSource} from "./lib/calibration-reset-write.mjs";'}));
       b.onResolve({filter:/^@\/lib\/release-replace\.mjs$/},()=>({path:'release',namespace:'isolated-release'}));
       b.onLoad({filter:/.*/,namespace:'isolated-release'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedReplacement as replaceReleaseState,coordinatedHandoff as writeLocalHandoff} from "./tests/site-backup-cut-worker.mjs";'}));
       b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/state-media\.ts|app\/api\/state-media\/route\.ts)$/.test(args.importer)?{path:'delivery',namespace:'isolated-media'}:undefined);
@@ -64,6 +64,9 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=nul
     }
     b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.endsWith('/canonical-assets/route.ts')?{path:'canonical',namespace:'isolated-canonical'}:undefined);
     b.onLoad({filter:/.*/,namespace:'isolated-canonical'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as base} from "cloudflare:workers";import {canonicalStore} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(t,k){return k==="STATE_ARCHIVE"?canonicalStore:t[k]}});'}));
+    if(peers?.calibrationPhotos){
+      b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.endsWith('/piece-calibration/photo/route.ts')?{path:'photo',namespace:'isolated-cut'}:undefined);
+    }
     b.onResolve({filter:/^synthetic:legacy-photo$/},()=>({path:'legacy-photo',namespace:'synthetic-legacy-photo'}));
     b.onLoad({filter:/.*/,namespace:'synthetic-legacy-photo'},async()=>({loader:'ts',resolveDir:process.cwd(),contents:await fs.readFile('app/api/routine-equipment/photo/route.ts','utf8')}));
     b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.split(path.sep).join('/').endsWith('/routine-equipment/photo/route.ts')?{path:'equipment-env',namespace:'isolated-cut'}:undefined);
@@ -799,4 +802,13 @@ await test('offline sync atomically publishes two canonical WebPs, the business 
 await test('enrollment and reset commit with the local authority fixture and original D1 lineage predicates',async t=>{
   const {protectedReset}=await import('./site-backup-protected-reset.mjs');
   await protectedReset(t,{isolated,ok});
+});
+
+await test('large calibration reset and inverse resume against private immutable media and an external row',async t=>{
+  const {maintenanceReset}=await import('./site-backup-maintenance-reset.mjs');
+  await maintenanceReset(t,{isolated,ok},true);
+});
+await test('large Local multi-image preparation resumes, cleans private staging and retains shared bodies',async t=>{
+  const {offlineImport}=await import('./site-backup-offline-import.mjs');
+  await offlineImport(t,{isolated,ok},true);
 });

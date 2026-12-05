@@ -6,7 +6,7 @@ import {readLedger,effective,transition,listFacts} from '@/lib/piece-calibration
 import {listMaster,listDocuments,listLedger,calibrationView,solePendingPlan,workStages} from '@/lib/piece-calibration-list.mjs';
 import {pinEquipmentReferences} from '@/lib/piece-calibration-reference.mjs';
 import {calibrationMetadata} from '@/lib/piece-calibration-metadata.mjs';
-import {calibrationResetWrite} from '@/lib/calibration-reset-write.mjs';
+import {calibrationResetSource,calibrationResetWrite} from '@/lib/calibration-reset-write.mjs';
 import {resetIntent,resetToken,applyReset,ResetConflict} from '@/lib/piece-calibration-reset.mjs';
 import {blockingEquipmentStandards,blockingStoredEquipmentStandards,ledgerKey} from '@/lib/piece-calibration-master';
 import {calibrationCode,vietnamToday} from '@/lib/routine-equipment';
@@ -43,8 +43,12 @@ async function handle(request:Request,write:boolean){
   const work=!!stage&&stage!=='items';
   const row=await readSharedStateRow();
   if(!row)throw Error('CALIBRATION_UNAVAILABLE');
-  const scoped=countOnly||list?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row,edit||decision?raw=>listMaster(raw,bundle?'form':'edit'):undefined);
-  const state=scoped?.state??await readState(countOnly||list?{
+  type Command={action:string;id?:string|null;planId?:string;doc?:string;revision?:number;confirm?:string;token?:string;preparedJob?:string};
+  let parsed:Promise<Command>|undefined;
+  const command=()=>parsed??=(request.json() as Promise<Command>);
+  const preparedState=write&&!edit&&!decision?await calibrationResetSource(row,async()=>(await command())?.action,env.STATE_ARCHIVE):null;
+  const scoped=preparedState||countOnly||list?null:await preparePieceCalibrationRecords(env.STATE_ARCHIVE,row,edit||decision?raw=>listMaster(raw,bundle?'form':'edit'):undefined);
+  const state=preparedState??scoped?.state??await readState(countOnly||list?{
    keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode',ledgerKey,...(list&&!review?[masterKey]:[])],aggregateReadAhead:true,
    projectValue:(key,raw)=>key===masterKey?listMaster(raw,work&&!query.has('document')?'labels':'list'):list&&key===ledgerKey?listLedger(raw,query.get('document'),query.get('piece'),review||work,review?'pending':stage&&stage!=='initial'?'none':'all',prepareCatalog):raw
   }:{},row),v=state.values;
@@ -87,7 +91,7 @@ async function handle(request:Request,write:boolean){
   }
   const master=effective(v[masterKey],calibrationCode);
   if(v.maintenanceMode==='1')return reply({error:'MAINTENANCE'},503);
-  const cmd=await request.json() as {action:string;id?:string|null;planId?:string;doc?:string;revision?:number;confirm?:string;token?:string};
+  const cmd=await command();
   if(!cmd||typeof cmd.action!=='string')return reply({error:'ACTION'},400);
   if(!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
   // Scope the active-version writer to document actions. Reset needs the full historical master.
@@ -149,8 +153,12 @@ async function handle(request:Request,write:boolean){
   }
   let checkpoint:Awaited<ReturnType<typeof calibrationResetWrite>>|undefined;
   if(resetPreview){
-   checkpoint=await calibrationResetWrite({bucket:env.STATE_ARCHIVE,before:ledger,after:next,master:JSON.parse(v[masterKey]),nextMaster:full,preview:resetPreview,today,
-    beforeArchiveWrite:async()=>{if(!await stateRevisionIsCurrent(state))throw Error('CALIBRATION_RESET_STALE');}},row.values);
+   checkpoint=await calibrationResetWrite({bucket:env.STATE_ARCHIVE,checkedValues:preparedState?.values,before:ledger,after:next,master:JSON.parse(v[masterKey]),nextMaster:full,preview:resetPreview,today,
+    beforeArchiveWrite:async()=>{if(!await stateRevisionIsCurrent(state))throw Error('CALIBRATION_RESET_STALE');}},row.values,cmd.preparedJob);
+   if('progress' in checkpoint){
+    if(!await phase.current()||!allowed(cmd.action))return reply({error:'FORBIDDEN'},403);
+    return reply({preparing:true,progress:checkpoint.progress},202);
+   }
    next.audit.at(-1).checkpoint=checkpoint.id;
   }
   const ledgerValue=JSON.stringify(next);
