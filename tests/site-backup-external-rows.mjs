@@ -115,10 +115,26 @@ export async function runExternalRows(t,{isolated,seed,hash,jpeg,ok}){
   const barrier=stopAt(archived),inFlight=post(repair);
   try{await Promise.race([barrier.entered,inFlight.then(()=>{throw Error('archive read missing');})]);await call({...photoOp(),expectedSequence:await sequence(),metadata:{uploadId:'newer'}});}finally{barrier.resume();}
   assert.equal((await inFlight).status,409);assert.equal((await current()).revision,row.revision);
-  await retire();const missing=await pin(),seq=await sequence();
+  await retire();
+  const other=Buffer.concat([jpeg,Buffer.from('second original')]),otherKey='routine-equipment/photos/'+hash(other);
+  await call({action:'photo',operation:randomUUID(),path:otherKey,raw:[...other],type:'image/jpeg',expectedSequence:await sequence()});
+  await call({action:'retire',operation:randomUUID(),path:otherKey,expectedSequence:await sequence()});
+  const archivedOther='piece-calibration/recovery/v1/media/'+otherKey;
+  repair.checkpointMedia.push({key:otherKey,size:other.length,mime:'image/jpeg'});
+  const missing=await pin(),seq=await sequence();
+  const objects=async()=>(await site.privateVersions.list()).objects.map(o=>o.key);
+  const oldObjects=await objects();
+  // The first repair was staged in the request's private overlay when the
+  // second archive read failed. It must leave no durable body or visible path.
+  await denied(repair);assert.deepEqual(await objects(),oldObjects);
+  assert.equal(await sequence(),seq);assert.equal((await current()).revision,row.revision);
+  await site.bucket.put(archivedOther,other,{httpMetadata:{contentType:'image/jpeg'}});
   await denied({...repair,expected:{...repair.row,updated_at:'rollback'}});assert.equal(await sequence(),seq);
   await call(repair);const healed=await pin();assert.deepEqual(await read(healed,key),jpeg);
-  assert(!(await page(missing)).some(v=>v.path===key));assert.equal((await current()).revision,row.revision+1);
+  assert.deepEqual(await read(healed,otherKey),other);
+  for(const path of [key,otherKey])assert(!(await page(missing)).some(v=>v.path===path));
+  assert.equal((await current()).revision,row.revision+1);
+  await denied(repair);assert.equal(await sequence(),seq+1);
   await close(missing);await close(healed);
 
   // Actual owner delete retains issue, notes, historical attribution and media.

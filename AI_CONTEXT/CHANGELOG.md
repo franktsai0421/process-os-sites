@@ -1,6 +1,6 @@
 ## 2026-12-05 · 資料備份匯出診斷
 
-The draft now exercises direct module transactions, the two maintenance replacements and read-generated media in isolation. The [handler results and five remaining gates](../docs/sites/COORDINATED_BACKUP.md#module-transactions-and-read-generated-media) include a scoped IQC compatibility counterexample.
+The isolated candidate now permits IQC create with unavailable, unchanged FQC evidence. [Retained reference proof, blank-site restore and remaining gates](../docs/sites/COORDINATED_BACKUP.md#unavailable-fqc-evidence-during-iqc-create).
 
 Bounded external-row and checkpoint/feedback writer coverage, in-flight rollback, and full-pack randomized employee arrivals are tracked in the [isolated draft evidence](../docs/sites/COORDINATED_BACKUP.md#external-rows-repairs-and-deletion). Production export remains guarded.
 

@@ -745,7 +745,7 @@ await test('bounded coordinated real workflow modules',async t=>{
   await moduleWorkflows(t,{isolated,ok,jpeg});
 });
 
-await test('routine commands preserve revision guards and expose the unrelated incomplete aggregate boundary',async t=>{
+await test('routine commands retain unchanged FQC evidence while IQC commits and incomplete cuts refuse packing',async t=>{
   const {routineCuts}=await import('./site-backup-routine-cuts.mjs');
   await routineCuts(t,{isolated,ok});
 });

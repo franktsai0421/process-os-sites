@@ -91,3 +91,21 @@ CREATE TABLE backup_pack_part (
 CREATE TABLE backup_version_hold (
   sha TEXT PRIMARY KEY NOT NULL, size INTEGER NOT NULL CHECK(size>0 AND size<=33554432)
 ) WITHOUT ROWID;
+--> statement-breakpoint
+-- Only verified private projections enter this table. Version holds cannot be
+-- released while any retained projection uses the body, even between two pins.
+CREATE TABLE backup_cut_reference (
+  id TEXT PRIMARY KEY CHECK(length(id)=64), proof TEXT NOT NULL CHECK(length(proof)<=65536)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE TABLE backup_cut_reference_hold (
+  id TEXT NOT NULL REFERENCES backup_cut_reference(id),
+  sha TEXT NOT NULL REFERENCES backup_version_hold(sha) ON DELETE RESTRICT,
+  PRIMARY KEY(id,sha)
+) WITHOUT ROWID;
+--> statement-breakpoint
+-- A NULL receipt is an explicit unavailable closure for this shared-row revision.
+CREATE TABLE backup_cut_row_reference (
+  seq INTEGER NOT NULL REFERENCES backup_cut_commit(seq), slot TEXT NOT NULL,
+  receipt TEXT REFERENCES backup_cut_reference(id), PRIMARY KEY(seq,slot)
+) WITHOUT ROWID;

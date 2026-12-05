@@ -14,7 +14,7 @@ const allowed = new Set(['configure', 'generate', 'request', 'create-plan', 'cre
 const action = (root, name) => root.locator(`button[data-action="${name}"]:visible`);
 const find = (rows, id) => rows.find(row => row.id === id);
 
-export async function seedRoutineCalendarFixture(fixture, secret, itemPeriods = false) {
+export async function seedRoutineCalendarFixture(fixture, secret, itemPeriods = false, fqcEvidence) {
   const bucket = await fixture.mf.getR2Bucket('STATE_ARCHIVE');
   const load = require('../scripts/ipqc-ab-import-harness.cjs')({STATE_ARCHIVE:bucket});
   const {encodeRecordValues} = load('lib/state-records.ts');
@@ -37,7 +37,7 @@ export async function seedRoutineCalendarFixture(fixture, secret, itemPeriods = 
     items.unshift(...codes.map((id,index)=>({...base,id,checkNo:'CHECK-'+id,name:'Synthetic item '+id,
       productCodes:index===0?codes:index===1?nine:[]})));
   }
-  const version = {id:'approved-synthetic', number:1, status:'approved', createdAt:'2025-01-01T00:00:00.000Z', snapshot:{errors:[],items}};
+  const version = {id:'approved-synthetic', number:1, status:'approved', createdAt:'2025-01-01T00:00:00.000Z', snapshot:{errors:[],items,...(fqcEvidence?{evidence:fqcEvidence}:{})}};
   const users = [
     ...[...writers].map(id => ({id,name:'Synthetic '+id,role:'admin',primary:id==='frank',enabled:true,authMode:'platform',authEpoch:1})),
     {id:'routine-reader',name:'Synthetic reader',role:'staff',inheritRole:false,enabled:true,authMode:'platform',authEpoch:1,accessOverrides:{'routine.view':true}},
