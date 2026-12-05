@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,generateKeyPairSync} from 'node:crypto';
 import {build} from 'esbuild';
+import './observation-r2-directory.mjs';
 import {cipherBrowser} from './observation-cipher-browser.mjs';
 
 // The Windows receiver separately pins this shared synthetic harness. Extend
@@ -70,6 +71,15 @@ async function exercise(t,standing){
     await source.config({PROCESS_IMPORT_OWNER_ID:'manager'});
     await refused(await observed('GET',owner),404,'OBS_DISABLED');
     await source.config({PROCESS_IMPORT_OWNER_ID:'frank'});
+    for(const [fault,status,code] of [['version',409,'OBS_DIR_LIST_VERSION_HEAD_HAS_VERSION'],
+      ['api',503,'OBS_DIR_LIST_API_FIRST'],['order',409,'OBS_DIR_ORDER_WITHIN_PAGE']]){
+      await source.config({OBS_TEST_DIRECTORY_FAULT:fault});
+      const r=await observed('POST',owner,headers);
+      assert.equal(r.status,status);
+      assert.deepEqual(await r.json(),{error:code,phase:'inventory'});
+      await refused(await observed('POST',staff,headers),403,'OBS_OWNER');
+    }
+    await source.config({OBS_TEST_DIRECTORY_FAULT:''});
     const cursor={...headers,'X-Observation-Continuation':first.next};
     await refused(await observed('POST',owner,{...cursor,'X-Observation-Transfer-Check':'1'}),409,'OBS_CONTINUATION');
     await refused(await observed('POST',staff,cursor),403,'OBS_OWNER');
