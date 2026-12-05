@@ -489,21 +489,36 @@ async function previewReset(id,button,planId){
  if(!context.current())return;
  resetPreview=p;resetFocus=button;get('[data-reset-dialog]').showModal();renderReset();get('[data-reset-close]').focus();
 }
+let preparingReset=false;
 async function confirmReset(button){
  const p=resetPreview;if(!p)return;
  busy=true;button.disabled=true;
  try{
   const all=p.scope==='all';
-  const result=await api({action:'reset',...(all?{id:null}:{planId:p.planId}),revision:p.revision,token:p.token,confirm:all?'RESET all':'RESET round'});
+  const command={action:'reset',...(all?{id:null}:{planId:p.planId}),revision:p.revision,token:p.token,confirm:all?'RESET all':'RESET round'};
+  let result=await api(command),last=0;
+  while(result.preparing){
+   const {prepared,total,done,id}=result.progress||{};
+   if(!Number.isInteger(total)||total>65||!Number.isInteger(prepared)||prepared<=last||prepared>total||Boolean(done)!==(prepared===total))throw Error('READBACK');
+   last=prepared;preparingReset=!done;
+   if(resetPreview!==p||!get('[data-reset-dialog]').open)return;
+   get('[data-reset-feedback]').textContent=t('正在準備還原資料','Đang chuẩn bị dữ liệu phục hồi')+' '+prepared+' / '+total;
+   if(done){
+    if(!/^[a-f0-9]{64}$/.test(id))throw Error('READBACK');
+    get('[data-reset-close]').disabled=true;
+    result=await api({...command,preparedJob:id});
+   }else result=await api(command);
+  }
   if(result.resetAppliedAtRevision!==p.revision+1)throw Error('READBACK');
   chosen=null;docFilter='';selected.clear();confirmation=null;get('[data-reset-dialog]').close();if(get('[data-piece-dialog]').open)get('[data-piece-dialog]').close();
   await sync();tell(t('校準資料已重設，設備仍保留。','Đã đặt lại dữ liệu hiệu chuẩn và giữ nguyên thiết bị.'));
  }catch(e){
   if(e.message==='REVISION')staleResetPreview=true;
+  const close=get('[data-reset-close]');if(close)close.disabled=false;
   const target=get('[data-reset-feedback]');if(target)target.textContent=resetIssue(e.message);else tell(resetIssue(e.message));
   if(e.message==='REVISION'||e.message==='CONFIRM'||e.message==='BASELINE_UNVERIFIED'||e.message==='RESET_CHECKPOINT_UNVERIFIED'){button.disabled=true;return;}
   button.disabled=false;
- }finally{busy=false;}
+ }finally{preparingReset=false;busy=false;}
 }
 async function act(button){
  let cmd;
@@ -699,7 +714,7 @@ results.onchange=e=>{if(e.target.dataset.id){
  control.checked?selected.add(control.dataset.id):selected.delete(control.dataset.id);selection();restore?.();
 }};
 get('[data-reset-dialog]').addEventListener('close',()=>{resetPreview=null;if(resetFocus?.isConnected)resetFocus.focus({preventScroll:true});resetFocus=null;});
-get('[data-reset-dialog]').addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+get('[data-reset-dialog]').addEventListener('cancel',e=>{if(busy&&!preparingReset)e.preventDefault();});
 let dirty=false,needsRead=false;
 function draftChanged(e){
  if(!get('[data-doc-detail]').contains(e.target))return;
@@ -727,8 +742,9 @@ pane.onclick=async e=>{
  if(photo&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&context.current()){
    e.preventDefault();viewPhoto(photo);return;
  }
- const b=e.target.closest('button');if(!b||busy||!context.current())return;
- if(b.hasAttribute('data-reset-close')){get('[data-reset-dialog]').close();return;}
+ const b=e.target.closest('button');if(!b||!context.current())return;
+ if(b.hasAttribute('data-reset-close')&&(!busy||preparingReset)){get('[data-reset-dialog]').close();return;}
+ if(busy)return;
  if(b.hasAttribute('data-reset-confirm')){await confirmReset(b);return;}
  if(b.hasAttribute('data-piece-record')){openRecord(b);return;}
  if(b.hasAttribute('data-close-record')){recordDialog.close();return;}

@@ -20,7 +20,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex');
 const hostedLedgerSql='CREATE TABLE "__appgarden_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)';
 const secret=()=>randomBytes(32).toString('hex');
 const program='7'.repeat(40);
-const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo'];
+const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo','access-events','web-feedback','shared-state','release-state','routine-equipment','iqc','ipqc-ab','ipqc-c','quality-equipment-replacement','state-media'];
 function pausePhotoBody(){
   // Yield only after the production reader returns bytes to an authorized
   // equipment upload. Workerd still performs the real D1 reads and R2 put.
@@ -32,39 +32,126 @@ function pausePhotoBody(){
       'export async function readPhotoUpload(...args){const bytes=await read(...args);await env.TEST_PAUSE.fetch("https://barrier.invalid");return bytes;}'}));
   }};
 }
-async function isolated(t,name,bindings={},pause,probe=false){
+async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=null){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
-  const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
-  const entry=imports+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
-    'const routes={'+routeFiles.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
+  const activeRoutes=[...routeFiles,...(peers?.routeFiles||[])];
+  const imports=activeRoutes.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
+  const cutPlugin={name:'isolated-equipment-version-store',setup(b){
+    b.onResolve({filter:/^\.\/site-backup-feedback-write\.mjs$/},args=>args.importer.endsWith('/lib/web-feedback.ts')?{path:'coordinated-feedback',namespace:'isolated-feedback'}:undefined);
+    b.onLoad({filter:/.*/,namespace:'isolated-feedback'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedFeedback as writeFeedback} from "./tests/site-backup-cut-worker.mjs";'}));
+    b.onResolve({filter:/^\.\/access-event-update\.mjs$/},args=>args.importer.endsWith('/lib/access-events.ts')?{path:'coordinated-audit',namespace:'isolated-audit'}:undefined);
+    b.onLoad({filter:/.*/,namespace:'isolated-audit'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedEventUpdate as writeAccessEventUpdate} from "./tests/site-backup-cut-worker.mjs";'}));
+    if(peers?.moldFixture){
+      // Exercise the original mold feature policy with its checked-in project
+      // fixture inside workerd. The backup handler still has its synthetic ID.
+      b.onResolve({filter:/hosting\.json$/},args=>args.importer.endsWith('/lib/mold-inspection-access.ts')?{path:'mold',namespace:'isolated-mold'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'isolated-mold'},async()=>({loader:'json',contents:await fs.readFile('.openai/hosting.json','utf8')}));
+    }
+    if(peers?.resetFixture){
+      // Use the checked-in authority configuration exactly as compiled for the application.
+      b.onResolve({filter:/hosting\.json$/},args=>args.importer.endsWith('/lib/routine-reset-authority.ts')?{path:'reset',namespace:'fixture-reset-config'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'fixture-reset-config'},async()=>({loader:'json',contents:await fs.readFile('.openai/hosting.json','utf8')}));
+    }
+    if(peers?.rowProbe&&peers.projectWrites!==false){
+      b.onResolve({filter:/^@\/lib\/calibration-reset-write\.mjs$/},()=>({path:'reset',namespace:'isolated-reset-write'}));
+      b.onLoad({filter:/.*/,namespace:'isolated-reset-write'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedCalibrationReset as calibrationResetWrite} from "./tests/site-backup-cut-worker.mjs"; export {coordinatedResetSource as calibrationResetSource} from "./tests/site-backup-cut-worker.mjs";'}));
+      b.onResolve({filter:/^@\/lib\/release-replace\.mjs$/},()=>({path:'release',namespace:'isolated-release'}));
+      b.onLoad({filter:/.*/,namespace:'isolated-release'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedReplacement as replaceReleaseState,coordinatedHandoff as writeLocalHandoff} from "./tests/site-backup-cut-worker.mjs";'}));
+      b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/state-media\.ts|app\/api\/state-media\/route\.ts)$/.test(args.importer)?{path:'delivery',namespace:'isolated-media'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'isolated-media'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as original} from "cloudflare:workers";import {generationMedia} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(original,{get(t,k){return k==="STATE_ARCHIVE"?generationMedia():t[k]}});'}));
+      b.onResolve({filter:/^cloudflare:workers$/},args=>/(?:lib\/(?:versioned-shared-workflow|process-state|routine-reset-authority)\.ts|app\/api\/(?:[a-z-]+\/workflow|shared-state|routine-equipment|iqc|ipqc-ab|ipqc-c|quality-equipment-replacement|user-access|routine-fqc|routine-iqc|routine-plan-intent|routine-start-retirement|routine-fqc\/page|piece-calibration|mold-inspection|routine-reset|routine-reset-enrollment)\/route\.ts)$/.test(args.importer)?{path:'writer-db',namespace:'isolated-writers'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'isolated-writers'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as base} from "cloudflare:workers";import {projectedDatabase} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(t,k){return k==="DB"?projectedDatabase(t.DB):t[k]}});'}));
+    }
+    b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.endsWith('/canonical-assets/route.ts')?{path:'canonical',namespace:'isolated-canonical'}:undefined);
+    b.onLoad({filter:/.*/,namespace:'isolated-canonical'},()=>({loader:'js',resolveDir:process.cwd(),contents:'import {env as base} from "cloudflare:workers";import {canonicalStore} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(t,k){return k==="STATE_ARCHIVE"?canonicalStore:t[k]}});'}));
+    if(peers?.calibrationPhotos){
+      b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.endsWith('/piece-calibration/photo/route.ts')?{path:'photo',namespace:'isolated-cut'}:undefined);
+    }
+    b.onResolve({filter:/^synthetic:legacy-photo$/},()=>({path:'legacy-photo',namespace:'synthetic-legacy-photo'}));
+    b.onLoad({filter:/.*/,namespace:'synthetic-legacy-photo'},async()=>({loader:'ts',resolveDir:process.cwd(),contents:await fs.readFile('app/api/routine-equipment/photo/route.ts','utf8')}));
+    b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.split(path.sep).join('/').endsWith('/routine-equipment/photo/route.ts')?{path:'equipment-env',namespace:'isolated-cut'}:undefined);
+    b.onLoad({filter:/.*/,namespace:'isolated-cut'},()=>({loader:'js',resolveDir:process.cwd(),contents:
+      'import {env as base} from "cloudflare:workers";import {equipmentStore} from "./tests/site-backup-cut-worker.mjs";export const env=new Proxy(base,{get(target,key){return key==="STATE_ARCHIVE"?equipmentStore:target[key]}});'}));
+  }};
+  let cutAssets='';
+  if(cut){
+    for(const [name,type] of [['site-backup.mjs','text/javascript'],['site-backup-ready.mjs','text/javascript'],['site-backup-sha256.mjs','text/javascript'],['site-backup.css','text/css']]){
+      const raw=await fs.readFile('public/process/'+name,'utf8');
+      cutAssets+='if(p==="/process/'+name+'")return new Response('+JSON.stringify(raw)+',{headers:{"Content-Type":"'+type+'"}});';
+    }
+  }
+  const reference='import {dispatchBackup} from "./lib/site-backup-handler.mjs";import {createSiteExport} from "./lib/site-backup-source.mjs";import {observe} from "./tests/site-backup-export-probe.mjs";'+
+    'const reference=(req,env,project)=>dispatchBackup(req,env,project,createSiteExport);';
+  const entry=reference+imports+(cut?'import {exercise,readyRoute,stageFixturePart} from "./tests/site-backup-cut-worker.mjs";import {PUT as legacyPhoto} from "synthetic:legacy-photo";':'')+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues,decodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues,decodeRecordValues} from "./lib/state-records.ts";'+
+    'const routes={'+activeRoutes.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
+    'if(p==="/synthetic/reference-export")return '+(probe?'observe(reference,':'reference(')+'new Request(new URL("/api/site-backup?action=export",req.url),req),env,'+JSON.stringify(project)+');'+
+    cutAssets+(cut?'if(p==="/synthetic/legacy-photo")return legacyPhoto(req);if(p==="/synthetic/cut")return exercise(req);if(p==="/synthetic/stage")return stageFixturePart(req);if(p==="/api/site-backup"&&["status","ready","download-part"].includes(new URL(req.url).searchParams.get("action")))return readyRoute(req,r0.GET);':'')+
     (probe?'if(p==="/synthetic/metrics")return Response.json(globalThis.backupProbe);':'')+
     'if(p==="/synthetic/report")return new Response((await problemZip(await req.json(),"access",new Set(),()=>{throw Error("unexpected image")})).bytes);'+
+    'if(p==="/synthetic/decode-state"){const e=await req.json();return Response.json((e.__processRecords?await decodeRecordValues(env.STATE_ARCHIVE,e):await decodeChunkedValues(env.STATE_ARCHIVE,e)).values);}'+
     'if(p==="/synthetic/chunked")return new Response(await encodeChunkedValues(env.STATE_ARCHIVE,await req.json()));'+
     'if(p==="/synthetic/encode")return new Response(await encodeRecordValues(env.STATE_ARCHIVE,await req.json()));'+
     'const refused=await proxy(req);if(refused)return refused;if(p.startsWith("/process/iqc-media/")&&req.method==="GET")return companyAsset(req);return routes[p]?.[req.method]?.(req)??new Response(null,{status:404});}}';
   const result=await build({stdin:{contents:entry,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',target:'es2022',external:['cloudflare:workers','node:*'],write:false,logLevel:'silent',
-    plugins:[{name:'synthetic-site-id',setup(b){b.onLoad({filter:/[\\/]\.openai[\\/]hosting\.json$/},()=>({loader:'json',contents:JSON.stringify({project_id:project,d1:'DB',r2:'STATE_ARCHIVE'})}));}},...(pause?[pausePhotoBody()]:[]),...(probe?[exportProbe]:[])]});
+    plugins:[{name:'synthetic-site-id',setup(b){b.onLoad({filter:/[\\/]\.openai[\\/]hosting\.json$/},()=>({loader:'json',contents:JSON.stringify({project_id:project,d1:'DB',r2:'STATE_ARCHIVE'})}));}},...(pause?[pausePhotoBody()]:[]),...(probe?[exportProbe]:[]),...(cut?[cutPlugin]:[])]});
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'site-backup-worker-'));
   const values={PROCESS_SESSION_SECRET:secret(),PROCESS_IMPORT_OWNER_ID:'frank',PROCESS_PROGRAM_COMMIT:program,
-    PROCESS_SESSION_REVOCATION_ENABLED:'1',PROCESS_RELEASE_DISABLED:'true',DEMO_LOGIN_ENABLED:'false',PIECE_CALIBRATION_ENABLED:'1',...bindings};
+    PROCESS_SESSION_REVOCATION_ENABLED:'1',PROCESS_RELEASE_DISABLED:'true',DEMO_LOGIN_ENABLED:'false',PIECE_CALIBRATION_ENABLED:'1',...(cut?{CUT_PROJECT:project}:{}),...bindings};
+  let rangeObserver=null;
+  const probes=cut?{...(peers?.rowProbe?{ROW_PROBE:peers.rowProbe}:{}),PACK_ACTIVITY:async req=>{await rangeObserver?.(await req.json());return new Response(null,{status:204});}}:{};
   const options={host:'127.0.0.1',port:0,cf:false,modules:true,script:result.outputFiles[0].text,compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],log:new Log(LogLevel.NONE),defaultPersistRoot:dir,
-    d1Databases:{DB:name},r2Buckets:{STATE_ARCHIVE:name},d1Persist:path.join(dir,'d1'),r2Persist:path.join(dir,'r2'),cachePersist:false,bindings:values,outboundService:denyLocalWorkerOutbound,
-    ...(pause?{serviceBindings:{TEST_PAUSE:pause}}:{})};
-  const mf=new Miniflare(options);t.after(async()=>{await mf.dispose();await fs.rm(dir,{recursive:true,force:true});});
-  await mf.ready;let db=await mf.getD1Database('DB'),bucket=await mf.getR2Bucket('STATE_ARCHIVE');
+    d1Databases:{DB:name},r2Buckets:{STATE_ARCHIVE:name,...(cut?{PRIVATE_VERSIONS:name+'-private'}:{})},d1Persist:path.join(dir,'d1'),r2Persist:path.join(dir,'r2'),cachePersist:false,bindings:values,outboundService:denyLocalWorkerOutbound,
+    serviceBindings:{...probes,...(pause?{TEST_PAUSE:pause}:{})}};
+  let runtimeOptions=()=>({...options,bindings:values});
+  if(peers){
+    const {host,port,cf,log,defaultPersistRoot,d1Persist,r2Persist,cachePersist,...primary}=options;
+    const base={modules:true,compatibilityDate:primary.compatibilityDate,compatibilityFlags:primary.compatibilityFlags,
+      d1Databases:primary.d1Databases,outboundService:denyLocalWorkerOutbound};
+    const scripts=await Promise.all([
+      build({stdin:{contents:'import {PUT,GET} from "./app/api/routine-equipment/photo/route.ts";export default {fetch(req){return req.method==="PUT"?PUT(req):GET(req);}}',resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',external:['cloudflare:workers','node:*'],write:false,plugins:peers.oldBarrier?[pausePhotoBody()]:[]}),
+      build({stdin:{contents:'import {exercise} from "./tests/site-backup-cut-worker.mjs";export default {async fetch(req){if(req.method!=="POST"||new URL(req.url).pathname!=="/synthetic/cut")return new Response(null,{status:404});const a=await req.clone().json();return a.action==="pack-advance"?exercise(req):new Response(null,{status:403});}}',resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',external:['cloudflare:workers','node:*'],write:false})
+    ]);
+    let generationWorkers=[];
+    if(peers.oldBarrier){
+      const compile=(contents,plugins=[])=>build({stdin:{contents,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',external:['cloudflare:workers','node:*'],write:false,plugins});
+      const [reader,generation]=await Promise.all([
+        compile('export {default} from "./tests/site-backup-legacy-reader.mjs";'),
+        compile('import {PUT,GET} from "./app/api/routine-equipment/photo/route.ts";import {exercise} from "./tests/site-backup-cut-worker.mjs";export default {fetch(req,env){const p=new URL(req.url).pathname;if(p==="/synthetic/old-write")return env.LEGACY_READER.fetch("https://reader.invalid",{method:"PUT"});if(p==="/synthetic/cut")return exercise(req);if(p==="/api/routine-equipment/photo")return req.method==="PUT"?PUT(req):GET(req);return new Response(null,{status:404});}}',[cutPlugin])
+      ]);
+      generationWorkers=[
+        {name:'reader',modules:true,script:reader.outputFiles[0].text,compatibilityDate:primary.compatibilityDate,compatibilityFlags:primary.compatibilityFlags,r2Buckets:{SOURCE:name},outboundService:denyLocalWorkerOutbound},
+        {...base,name:'next',routes:[name+'-next.synthetic.invalid/*'],bindings:values,serviceBindings:{LEGACY_READER:'reader'},
+          script:generation.outputFiles[0].text,r2Buckets:{PRIVATE_VERSIONS:name+'-private'}}
+      ];
+    }
+    runtimeOptions=()=>({host,port,cf,log,defaultPersistRoot,d1Persist,r2Persist,cachePersist,workers:[
+      {...primary,name:'interactive',bindings:values},
+      {...base,name:'old',routes:[name+'-old.synthetic.invalid/*'],bindings:values,script:scripts[0].outputFiles[0].text,r2Buckets:{STATE_ARCHIVE:name},
+        ...(peers.oldBarrier?{serviceBindings:{TEST_PAUSE:peers.oldBarrier}}:{})},
+      {...base,name:'packing',routes:[name+'-packing.synthetic.invalid/*'],bindings:values,script:scripts[1].outputFiles[0].text,r2Buckets:primary.r2Buckets},...generationWorkers
+    ]});
+  }
+  const mf=new Miniflare(runtimeOptions());t.after(async()=>{await mf.dispose();await fs.rm(dir,{recursive:true,force:true});});
+  const mainName=peers?'interactive':undefined;
+  await mf.ready;let db=await mf.getD1Database('DB',mainName),bucket=await mf.getR2Bucket('STATE_ARCHIVE',mainName),privateVersions=cut?await mf.getR2Bucket('PRIVATE_VERSIONS',mainName):null;
   for(const f of (await fs.readdir('drizzle-sites-fresh')).filter(s=>s.endsWith('.sql')).sort()){
     for(const sql of (await fs.readFile('drizzle-sites-fresh/'+f,'utf8')).split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
   }
-  async function send(route,{method='GET',cookie='',body,headers={}}={}){
-    const outgoing=new Headers({Cookie:cookie,...(method==='GET'?{}:{Origin:origin,'Content-Type':'application/json'})});
+  async function send(route,{method='GET',cookie='',body,headers={},worker,localHandoff=false,moldFixture=false,resetFixture=false}={}){
+    if(localHandoff&&route!=='/api/tooling/local-handoff')throw Error('Unexpected local fixture route');
+    if(moldFixture&&(!peers?.moldFixture||route.split('?')[0]!=='/api/mold-inspection'))throw Error('Unexpected mold fixture route');
+    if(resetFixture&&(!peers?.resetFixture||!['/api/routine-reset','/api/routine-reset-enrollment'].includes(route.split('?')[0])))throw Error('Unexpected authority fixture route');
+    const destination=resetFixture?peers.resetFixture:moldFixture?peers.moldFixture:localHandoff?'http://localhost':worker?'https://'+name+'-'+worker+'.synthetic.invalid':origin;
+    const outgoing=new Headers({Cookie:cookie,...(method==='GET'?{}:{Origin:destination,'Content-Type':'application/json'})});
     for(const [key,value] of Object.entries(headers))outgoing.set(key,value);
-    return mf.dispatchFetch(origin+route,{method,duplex:'half',redirect:'manual',headers:outgoing,...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)||body?.pipe?body:JSON.stringify(body)})});
+    const init={method,duplex:'half',redirect:'manual',headers:Object.fromEntries(outgoing),...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)||body?.pipe?body:JSON.stringify(body)})};
+    return mf.dispatchFetch(destination+route,init);
   }
   const login=(id,password)=>send('/api/platform-login',{method:'POST',body:{id,password}});
   async function cookie(id,password){const r=await login(id,password);await ok(r);return r.headers.get('Set-Cookie').split(';')[0];}
-  const config=async patch=>{Object.assign(values,patch);await mf.setOptions({...options,bindings:values});await mf.ready;db=await mf.getD1Database('DB');bucket=await mf.getR2Bucket('STATE_ARCHIVE');};
-  return {get db(){return db;},get bucket(){return bucket;},origin,project,send,login,cookie,config,values};
+  const config=async patch=>{Object.assign(values,patch);await mf.setOptions(runtimeOptions());await mf.ready;db=await mf.getD1Database('DB',mainName);bucket=await mf.getR2Bucket('STATE_ARCHIVE',mainName);if(cut)privateVersions=await mf.getR2Bucket('PRIVATE_VERSIONS',mainName);};
+  return {...(cut?{onRange:fn=>{rangeObserver=fn;},localUrl:(await mf.ready).origin}:{}),get privateVersions(){return privateVersions;},get db(){return db;},get bucket(){return bucket;},origin,project,send,login,cookie,config,values};
 }
 async function ok(r){if(r.status!==200){const e=await r.json().catch(()=>({}));assert.fail('Unexpected HTTP '+r.status+' '+(e.error||''));}return r;}
 async function refused(r,status,code){assert.equal(r.status,status);if(code)assert.equal((await r.json()).error,code);}
@@ -193,7 +280,12 @@ await test('owner desktop file round trip through independent workerd D1/R2, cur
   await refused(await src.send(api+'status',{cookie:owner}),403);await refused(await src.send(direct,{cookie:owner}),403);
   await refused(await src.send(api+'schema-check',{cookie:owner}),403);
   await src.config({PROCESS_IMPORT_OWNER_ID:'frank'});
-  const exportFile=()=>src.send(api+'export',{method:'POST',cookie:owner});
+  for(const [action,method] of [['export','POST'],['ready','POST'],['download-part','GET']]){
+    const blocked=await src.send(api+action,{method,cookie:owner});
+    assert.equal(blocked.headers.get('Content-Disposition'),null);assert.equal(blocked.headers.get('X-Backup-Manifest'),null);
+    await refused(blocked,409,'BACKUP_SOURCE_CUT_UNAVAILABLE');
+  }
+  const exportFile=()=>src.send('/synthetic/reference-export',{method:'POST',cookie:owner});
   const schemaCheck=()=>src.send(api+'schema-check',{cookie:owner});
   const before=await (await ok(await schemaCheck())).json();
   assert.equal(hash(hostedLedgerSql),'b76d297e895f78e778326766a975e278d0facfc8da14892ca0908f33244362d9');
@@ -392,7 +484,7 @@ await test('same-site preflight refuses activation and the current maintenance f
   await site.db.prepare('INSERT INTO shared_state VALUES(1,1,?,?)').bind(JSON.stringify(values),'synthetic').run();
   const frank=await site.cookie('frank',ownerPassword);
   await ok(await site.send('/api/process-bootstrap?system=process&view=data&dataTab=site-backup',{cookie:frank}));
-  const archive=Buffer.from(await (await ok(await site.send(api+'export',{method:'POST',cookie:frank}))).arrayBuffer());
+  const archive=Buffer.from(await (await ok(await site.send('/synthetic/reference-export',{method:'POST',cookie:frank}))).arrayBuffer());
   await ok(await site.send('/api/user-access',{method:'POST',cookie:frank,body:{action:'password',id:'inspector',baseRevision:1,password:newPassword,confirmation:newPassword}}));
   const inspector=await site.cookie('inspector',newPassword);
   const asset=Buffer.concat([jpeg,Buffer.from('synthetic-in-flight')]),assetKey='routine-equipment/photos/'+hash(asset);
@@ -466,7 +558,7 @@ await test('schema refusals distinguish failed queries, invalid rows, missing ro
 
 await test('owner export includes the last permitted history row and refuses row and byte overflows before sending a file',async t=>{
   const src=await isolated(t,'historylimits'),sample=await seed(src),owner=await src.cookie('frank',sample.password);
-  const exportFile=()=>src.send(api+'export',{method:'POST',cookie:owner});
+  const exportFile=()=>src.send('/synthetic/reference-export',{method:'POST',cookie:owner});
   const count=await src.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first();
   const insert="INSERT INTO state_backups SELECT 'synthetic-' || n,1,'{}','limit','employee','2026-01-01' FROM seq";
   await src.db.prepare('WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?) '+insert)
@@ -503,15 +595,28 @@ await test('portable JSON preserves safe formatting and drops bytes lost by the 
 });
 
 await test('aggregate over 128 MiB exports, previews and restores through file streams',{skip:process.env.BACKUP_STREAM_STRESS!=='1'},async t=>{
-  const src=await isolated(t,'stresssource'),sample=await seed(src),owner=await src.cookie('frank',sample.password);
+  const desktop=process.env.BACKUP_CUT_DESKTOP==='1';
+  const src=await isolated(t,'stresssource',{},null,false,desktop,desktop?{}:null),sample=await seed(src),owner=await src.cookie('frank',sample.password);
   const expected=await addLargeHistory(src,sample,124);
-  const out=await ok(await src.send(api+'export',{method:'POST',cookie:owner}));
+  if(desktop){
+    for(let i=0;i<1005;i++){
+      const raw=JSON.stringify({fixture:i});
+      await src.bucket.put('state-records/v1/'+hash(raw)+'.json',raw,{httpMetadata:{contentType:'application/json'}});
+    }
+  }
+  const referenceStarted=performance.now();
+  const out=await ok(await src.send('/synthetic/reference-export',{method:'POST',cookie:owner}));
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'site-backup-stream-'));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
-  const file=path.join(dir,'synthetic.backup');
+  let file=path.join(dir,'synthetic.backup');
   await pipeline(out.body,createWriteStream(file,{mode:0o600}));
   const length=(await fs.stat(file)).size;assert(length>128*1024**2);
-  const digest=out.headers.get('X-Backup-Manifest'),name='stresstarget';
+  let digest=out.headers.get('X-Backup-Manifest');
+  if(desktop){
+    const {verifyDesktopDelivery}=await import('./site-backup-cut-desktop.mjs');
+    ({digest,file}=await verifyDesktopDelivery(t,{site:src,owner,employee:await src.cookie('employee',sample.password),file,dir,initialDigest:digest,referenceMs:Math.round(performance.now()-referenceStarted)}));
+  }
+  const name='stresstarget';
   const id='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid',init=secret(),pw=secret(),fingerprint=secret();
   const dst=await isolated(t,name,{PROCESS_BACKUP_FRESH_PROJECT_ID:id,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:origin,PROCESS_IMPORT_MANIFEST_SHA256:digest,PROCESS_IMPORT_TARGET_FINGERPRINT:fingerprint,
     PROCESS_OWNER_BOOTSTRAP_ENABLED:'1',PROCESS_OWNER_BOOTSTRAP_SECRET:init,PROCESS_OWNER_BOOTSTRAP_EXPIRES_AT:new Date(Date.now()+300000).toISOString(),
@@ -536,7 +641,7 @@ await test('aggregate over 128 MiB exports, previews and restores through file s
 
 await test('export phase diagnostics are bounded, private, correlated and distinguish faults across headers',async t=>{
   const src=await isolated(t,'diagnostics',{},null,true),sample=await seed(src),owner=await src.cookie('frank',sample.password);
-  const start=()=>src.send(api+'export',{method:'POST',cookie:owner}),metrics=async()=>(await src.send('/synthetic/metrics')).json();
+  const start=()=>src.send('/synthetic/reference-export',{method:'POST',cookie:owner}),metrics=async()=>(await src.send('/synthetic/metrics')).json();
   const manager=await src.cookie('manager',sample.password);
   const no=await src.send(api+'export',{method:'POST',cookie:manager});await refused(no,403);
   assert.equal((await metrics()).events.length,0);
@@ -605,7 +710,7 @@ await test('measure isolated export phases',{skip:process.env.BACKUP_EXPORT_BENC
   }
   for(let i=0;i<730;i++)await src.bucket.put('delivery/v1/'+hash('projection'+i)+'.json','{}',{httpMetadata:{contentType:'application/json'}});
   for(let i=0;i<3;i++){
-    const start=performance.now(),r=await ok(await src.send(api+'export',{method:'POST',cookie:owner})),headers=performance.now();
+    const start=performance.now(),r=await ok(await src.send('/synthetic/reference-export',{method:'POST',cookie:owner})),headers=performance.now();
     const archive=Buffer.from(await r.arrayBuffer()),elapsed=Math.round(performance.now()-start);
     assert(archive.subarray(-30).toString().endsWith('PROCESS-OS-BACKUP-COMPLETE/2\n'));
     const {pre,stream,peakGets,events}=await (await src.send('/synthetic/metrics')).json();
@@ -623,3 +728,99 @@ await test('export trace caps progress messages, emits cancellation once and dro
   assert.equal(events.at(-1).status,'cancelled');assert.equal(events.length,10);
   assert.equal(trace.fail(Error('BACKUP_UNTRUSTED_PRIVATE_TEXT')).message,'BACKUP_EXPORT_INVENTORY_FAILED');
 });
+
+await test('private coordinated version catalog slices use real native storage and authenticated employee uploads',async t=>{
+  const {runCutCases}=await import('./site-backup-cut-cases.mjs');
+  await runCutCases(t,{isolated,seed,jpeg,hash,ok});
+});
+
+await test('distinct media generations isolate old uploads but require an authoritative final migration boundary',{timeout:60000},async t=>{
+  const {generationCase}=await import('./site-backup-generation.mjs');
+  await generationCase(t,{isolated,seed,jpeg,hash,ok});
+});
+
+await test('inline state, history and real audit handling publish redacted after-images with the business CAS',async t=>{
+  const {projectedRowsCase}=await import('./site-backup-generation.mjs');
+  await projectedRowsCase(t,{isolated,seed,ok});
+});
+
+await test('external state and historical writers, calibration rehydration and owner feedback deletion retain one atomic view',async t=>{
+  const {runExternalRows}=await import('./site-backup-external-rows.mjs');
+  await runExternalRows(t,{isolated,seed,hash,jpeg,ok});
+});
+
+await test('module writes, read-generated media and transactional release replacement retain a restorable cut',async t=>{
+  const {moduleWrites}=await import('./site-backup-module-writes.mjs');
+  await moduleWrites(t,{isolated,ok,jpeg,assembleForTest});
+});
+
+await test('bounded coordinated real workflow modules',async t=>{
+  const {moduleWorkflows}=await import('./site-backup-module-workflows.mjs');
+  await moduleWorkflows(t,{isolated,ok,jpeg});
+});
+
+await test('routine commands retain unchanged FQC evidence while IQC commits and incomplete cuts refuse packing',async t=>{
+  const {routineCuts}=await import('./site-backup-routine-cuts.mjs');
+  await routineCuts(t,{isolated,ok});
+});
+
+await test('equipment replacement and piece calibration preserve the owned scope and row CAS',async t=>{
+  const {equipmentWriters}=await import('./site-backup-equipment-writers.mjs');
+  await equipmentWriters(t,{isolated,ok});
+});
+
+await test('local-only tooling handoff binds the historical source and replacement to one cut',async t=>{
+  const {toolingHandoff}=await import('./site-backup-equipment-writers.mjs');
+  await t.test('default Local storage',st=>toolingHandoff(st,{isolated,ok},false));
+  await t.test('candidate catalog',st=>toolingHandoff(st,{isolated,ok}));
+});
+
+await test('mold inspection keeps its compiled origin policy and exact stored-row guard',async t=>{
+  const {moldWriter}=await import('./site-backup-equipment-writers.mjs');
+  await moldWriter(t,{isolated,ok});
+});
+
+await test('whole-page routine save preserves old receipts and its idempotent retry',async t=>{
+  const {routinePage}=await import('./site-backup-routine-cuts.mjs');
+  await routinePage(t,{isolated,ok});
+});
+
+await test('offline canonical repair has a partial-write window and native reset authority stays closed',async t=>{
+  const {maintenanceBoundaries}=await import('./site-backup-maintenance-boundaries.mjs');
+  await maintenanceBoundaries(t,{isolated,ok});
+});
+
+await test('calibration reset atomically publishes its inverse, both archived photos and original business CAS',async t=>{
+  const {maintenanceReset}=await import('./site-backup-maintenance-reset.mjs');
+  await maintenanceReset(t,{isolated,ok});
+});
+
+await test('offline sync atomically publishes two canonical WebPs, the business row and a recoverable base receipt',async t=>{
+  const {offlineImport}=await import('./site-backup-offline-import.mjs');
+  await offlineImport(t,{isolated,ok});
+});
+
+await test('enrollment and reset commit with the local authority fixture and original D1 lineage predicates',async t=>{
+  const {protectedReset}=await import('./site-backup-protected-reset.mjs');
+  await protectedReset(t,{isolated,ok});
+});
+
+await test('large calibration reset and inverse resume against private immutable media and an external row',async t=>{
+  const {maintenanceReset}=await import('./site-backup-maintenance-reset.mjs');
+  await maintenanceReset(t,{isolated,ok},true);
+});
+await test('large Local multi-image preparation resumes, cleans private staging and retains shared bodies',async t=>{
+  const {offlineImport}=await import('./site-backup-offline-import.mjs');
+  await offlineImport(t,{isolated,ok},true);
+});
+
+for(const codec of ['encode','chunked']){
+  await test('encoded calibration '+codec+' retains native history through reset and inverse',async t=>{
+    const {maintenanceReset}=await import('./site-backup-maintenance-reset.mjs');
+    await maintenanceReset(t,{isolated,ok},false,codec);
+  });
+  await test('encoded maintenance '+codec+' verifies history, independent cancellation and blank-site restore',async t=>{
+    const {offlineImport}=await import('./site-backup-offline-import.mjs');
+    await offlineImport(t,{isolated,ok},false,codec);
+  });
+}

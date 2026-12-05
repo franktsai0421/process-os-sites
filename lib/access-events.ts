@@ -1,3 +1,4 @@
+import {writeAccessEventUpdate} from './access-event-update.mjs';
 import {handleAccessEventExports} from './access-event-export';
 import {accessEventSchemaReady} from './access-event-schema-ready';
 import {sha256,utf8} from './web-feedback-zip';
@@ -102,7 +103,8 @@ export async function handleAccessEvents(request:Request) {
    if(body.note.trim()&&notes.length>=100)return reply({error:'EVENT_HISTORY_CAPACITY'},413);
    if(body.note.trim())notes.push({authorId:actor.id,at,text:body.note});history.push({authorId:actor.id,at,status:String(body.status)});
    await assertFresh(request,state,actor);
-   const result=await env.DB.prepare('UPDATE access_events SET status=?,notes=?,history=?,update_receipts=?,version=version+1,updated_at=? WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM shared_state WHERE id=1 AND revision=?)').bind(body.status,JSON.stringify(notes),JSON.stringify(history),JSON.stringify([...receipts,{actorId:actor.id,operationId:body.operationId,digest}].slice(-32)),at,row.id,body.version,state.revision).run();
+   const next={...row,status:String(body.status),notes:JSON.stringify(notes),history:JSON.stringify(history),update_receipts:JSON.stringify([...receipts,{actorId:actor.id,operationId:body.operationId,digest}].slice(-32)),version:row.version+1,updated_at:at};
+   const result=await writeAccessEventUpdate(env.DB,next,body.version,state.revision);
    if(result.meta.changes!==1)return reply({error:'EVENT_CHANGED_RELOAD'},409);
    await assertFresh(request,state,actor);const updated=await env.DB.prepare('SELECT * FROM access_events WHERE id=?').bind(row.id).first<Row>();if(!updated)throw Error('EVENT_READBACK_FAILED');return reply(project(updated,true,names));
   }

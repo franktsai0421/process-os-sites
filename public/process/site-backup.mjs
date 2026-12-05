@@ -98,15 +98,27 @@ export async function mountBackup(host){
     let exportRun='',receiving=false;
     try{
       if(action==='export'){
-        const response=await request('export',{method:'POST',signal});
+        const readyJob=safeRun(state.readyJob);
+        const response=await request(readyJob?'ready&job='+readyJob:'export',{method:'POST',signal});
         exportRun=safeRun(response.headers.get('X-Backup-Run'));receiving=true;
         if(current())status.textContent=t('正在接收備份檔案…','Đang nhận tệp sao lưu…');
-        const blob=await response.blob();
+        let blob,manifest=response.headers.get('X-Backup-Manifest'),cutAt='';
+        if(response.headers.get('Content-Type')?.split(';')[0]==='application/json'){
+          const info=await response.json();
+          if(readyJob&&info.job!==readyJob)throw Error('BACKUP_READY_RECEIPT');
+          const {receiveReady}=await import('./site-backup-ready.mjs');
+          blob=await receiveReady(info,(job,i,partSignal)=>request('download-part&job='+job+'&part='+i,{signal:AbortSignal.any([signal,partSignal])}),(n,rate)=>{
+            if(current())status.textContent=t('資料備份時間','Thời điểm sao lưu dữ liệu')+' '+info.cutAt+' · '+(n/1e6).toFixed(1)+' / '+(info.bytes/1e6).toFixed(1)+' MB · '+rate.toFixed(2)+' MB/s';
+          });
+          state.readyJob=info.job;manifest=info.manifestSha;cutAt=info.cutAt;
+        }else{
+          blob=await response.blob();
+          if(String(blob.size)!==response.headers.get('X-Backup-Bytes')||await blob.slice(-tail.length).text()!==tail)throw Error('BACKUP_TRUNCATED');
+        }
         if(!current())return;
-        if(String(blob.size)!==response.headers.get('X-Backup-Bytes')||await blob.slice(-tail.length).text()!==tail)throw Error('BACKUP_TRUNCATED');
         const link=element('a'),href=URL.createObjectURL(blob);link.href=href;link.download='ProcessOS-'+new URL(state.site).hostname+'-'+new Date().toISOString().slice(0,10)+'.backup';link.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
         const now=new Date().toISOString();receipt.textContent=now;try{localStorage.setItem(statusKey,now);}catch{}
-        status.textContent=t('完整檔案已交給瀏覽器下載。','Đã chuyển tệp đầy đủ cho trình duyệt tải xuống.')+' '+t('清單 SHA-256','SHA-256 danh mục')+' '+response.headers.get('X-Backup-Manifest');
+        status.textContent=(cutAt?t('資料備份時間','Thời điểm sao lưu dữ liệu')+' '+cutAt+' · '+t('傳輸驗證完成','Đã xác minh truyền tệp')+' '+now+' · ':'')+t('完整檔案已交給瀏覽器下載。','Đã chuyển tệp đầy đủ cho trình duyệt tải xuống.')+' '+t('清單 SHA-256','SHA-256 danh mục')+' '+manifest;
       }else{
         const headers={'Content-Type':'application/octet-stream','X-Backup-Mode':choose()};
         if(action==='restore'){headers['X-Backup-Confirmation']=preview.confirmation;headers['X-Backup-Confirm-Site']=state.site;submitted=true;}
@@ -126,6 +138,7 @@ export async function mountBackup(host){
         exportRun=exportRun||safeRun(error.run);
         if(exportRun)code+=' · '+t('追蹤碼','Mã tra cứu')+' '+exportRun;
       }
+      if(current()&&code.startsWith('BACKUP_SOURCE_CUT_UNAVAILABLE')){status.textContent=t('目前無法固定全站資料與附件的同一備份時間。未產生備份檔。','Chưa thể cố định dữ liệu và tệp đính kèm toàn trang tại cùng một thời điểm. Chưa tạo tệp sao lưu.');return;}
       if(current())status.textContent=(submitted?t('還原結果尚待確認；請重新開啟站點核對，勿重送。','Chưa xác minh kết quả. Mở lại trang để kiểm tra trước khi thử lại.'):t('無法完成。','Không thể hoàn tất.'))+' '+code;
       if(action!=='export')preview=null;
     }finally{busy=false;if(current())controls();}

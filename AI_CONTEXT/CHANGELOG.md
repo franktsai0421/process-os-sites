@@ -1,5 +1,19 @@
 ## 2026-12-05 · 資料備份匯出診斷
 
+隔離校正與離線匯入保留 records-v1／分塊來源格式和歷史引用，兩種可攜檔均通過空站還原。[驗證範圍與啟用條件](../docs/sites/COORDINATED_BACKUP.md#encoded-maintenance-sources)。
+
+隔離候選支援較大校正與離線照片的分批私有準備、固定版本提交及安全清理。[容量、故障驗證和發布條件](../docs/sites/COORDINATED_BACKUP.md#resumable-private-maintenance-preparation)。
+
+隔離候選已驗證校正重設與多圖離線匯入的單次提交，以及受保護重設的登錄、取消與授權。詳見[範圍、故障測試及上線條件](../docs/sites/COORDINATED_BACKUP.md#calibration-reset-offline-import-and-protected-reset-authority)。
+
+The isolated candidate now permits IQC create with unavailable, unchanged FQC evidence. [Retained reference proof, blank-site restore and remaining gates](../docs/sites/COORDINATED_BACKUP.md#unavailable-fqc-evidence-during-iqc-create).
+
+Bounded external-row and checkpoint/feedback writer coverage, in-flight rollback, and full-pack randomized employee arrivals are tracked in the [isolated draft evidence](../docs/sites/COORDINATED_BACKUP.md#external-rows-repairs-and-deletion). Production export remains guarded.
+
+The isolated two-generation handover, inline shared/history/audit row capture, and matched pack scheduling tests are documented in [coordinated backup](../docs/sites/COORDINATED_BACKUP.md#distinct-media-generations-and-handover-evidence). A final platform source-generation barrier remains required.
+
+#241 blocks an uncertified public download; native D1 enrollment, private bounded V2 packing and owner-bound cleanup are exercised only on isolated sources. [Proof and remaining gates](../docs/sites/COORDINATED_BACKUP.md).
+
 owner 匯出依階段記錄耗時及讀取計數。D1 維持容量與修訂檢查，減少重複統計；媒體預檢可在固定大小與件數內並行讀取。瀏覽器核對預期長度與完整尾標後才提供檔案。[診斷、資料範圍與限制](../docs/sites/DESKTOP_BACKUP.md)。
 
 ## 2026-12-04 · 資料備份與還原

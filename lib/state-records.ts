@@ -77,7 +77,7 @@ async function readIdentityAggregate(bucket:Bucket,key:string,ref:Ref,token?:obj
  return raw;
 }
 const allocationKeys=new Set(['qualityMasterControl','ipqcABMasterControl','ipqcCMasterControl','routineEquipmentControl']);
-function checkedAllocation(value:unknown):AllocationIndex{
+export function checkedAllocation(value:unknown):AllocationIndex{
  if(!object(value)||value.version!==1||!['errors','items','equipment','categories'].every(k=>Array.isArray(value[k])&&(value[k] as unknown[]).every(row=>object(row)&&Object.values(row).every(v=>typeof v==='string'))))throw Error('Invalid allocation index');
  return value as AllocationIndex;
 }

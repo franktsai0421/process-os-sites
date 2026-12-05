@@ -222,7 +222,39 @@ for(const [language,width] of [['zh',1280],['vi',390]])test('native calibration 
   const resetButton=history.locator('[data-reset-plan]');await resetButton.click();
   const box=page.locator('[data-reset-dialog]');await box.locator('[data-reset-confirm]').waitFor();
   assert.equal(await box.locator('h4 + ul li').count(),2);
-  await act('[data-reset-confirm]','reset');
+  if(language==='zh'){
+   // Browser protocol only: the candidate workerd suite separately supplies real
+   // 202s and immutable files. Final publication still uses this authenticated API.
+   const id='d'.repeat(64),url=origin+endpoint;
+   const release=Promise.withResolvers();let requests=0;
+   await page.route(url,async route=>{
+    if(route.request().method()!=='POST'||route.request().postDataJSON().action!=='reset')return route.continue();
+    requests++;
+    if(requests===2)await release.promise;
+    return route.fulfill({status:202,json:{preparing:true,progress:{prepared:requests,total:3,done:false}}});
+   });
+   const before=JSON.stringify(await f.state());
+   const reply=page.waitForResponse(r=>r.request().method()==='POST'&&r.url()===url&&requests===2&&r.status()===202);
+   await box.locator('[data-reset-confirm]').click();
+   try{
+    await box.locator('[data-reset-feedback]').filter({hasText:'1 / 3'}).waitFor();
+    await box.locator('[data-reset-close]').click();assert(!await box.isVisible());
+   }finally{release.resolve();}
+   await reply;await page.unroute(url);
+   await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   assert.equal(JSON.stringify(await f.state()),before);assert.equal(requests,2);
+   await resetButton.click();await box.locator('[data-reset-confirm]').waitFor();
+   let sent=0;
+   await page.route(url,async route=>{
+    if(route.request().method()!=='POST'||route.request().postDataJSON().action!=='reset')return route.continue();
+    const cmd=route.request().postDataJSON();sent++;
+    if(sent<=2){assert.equal(cmd.preparedJob,undefined);return route.fulfill({status:202,json:{preparing:true,progress:{prepared:sent,total:2,done:sent===2,...(sent===2?{id}:{})}}});}
+    assert.equal(cmd.preparedJob,id);return route.continue();
+   });
+   const confirmed=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===endpoint&&r.request().postDataJSON()?.preparedJob===id);
+   await box.locator('[data-reset-confirm]').click();assert.equal((await confirmed).status(),200);
+   await box.waitFor({state:'hidden'});await page.unroute(url);assert.equal(sent,3);
+  }else await act('[data-reset-confirm]','reset');
   assert.equal((await f.state()).docs.length,0);
   await staleLink.click();
   const unavailable=stale.locator('[data-photo-dialog][open] [role=status]');
