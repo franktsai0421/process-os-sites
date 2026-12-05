@@ -1,5 +1,7 @@
 ## 2026-12-04 · Desktop backup candidate
 
+The isolated two-generation handover, inline shared/history/audit row capture, and matched pack scheduling tests are documented in [coordinated backup](docs/sites/COORDINATED_BACKUP.md#distinct-media-generations-and-handover-evidence). A final platform source-generation barrier remains required.
+
 #241 blocks an uncertified public download; native D1 enrollment, private bounded V2 packing and owner-bound cleanup are exercised only on isolated sources. [Proof and remaining gates](docs/sites/COORDINATED_BACKUP.md).
 
 Owner-only backup, isolated target activation and the disabled same-Site mode are documented in [desktop backup](docs/sites/DESKTOP_BACKUP.md). Shared TEST acceptance requires a separate publication and read-only verification.

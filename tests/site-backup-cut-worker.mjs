@@ -1,5 +1,8 @@
 // Bundled exclusively into the disposable workerd fixture. No production route.
 import {env} from 'cloudflare:workers';
+import {legacyPhotoReader} from './site-backup-legacy-reader.mjs';
+import {accessEventUpdate} from '../lib/access-event-update.mjs';
+import {enrollEquipmentPhoto} from '../lib/site-backup-enroll-photo.mjs';
 import {cutCatalog} from '../lib/site-backup-cut.mjs';
 import {readState,identity} from '../lib/process-state';
 import {problemZip} from '../lib/problem-export';
@@ -11,6 +14,17 @@ function catalog(req){
     const state=await readState({aggregateReadAhead:true,keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','maintenanceMode']});
     return {actor:await identity(req,state),accounts:state.values.platformUsers,boundOwner:env.PROCESS_IMPORT_OWNER_ID};
   }});
+}
+export async function coordinatedEventUpdate(db,next,expectedVersion,revision){
+  if(expectedVersion+1!==next.version)return {meta:{changes:0}};
+  try{
+    await catalog(null).writeProjectedRow({table:'access_events',row:next,statement:accessEventUpdate(db,next,expectedVersion,revision)});
+    return {meta:{changes:1}};
+  }catch(error){
+    const fresh=await db.prepare('SELECT version FROM access_events WHERE id=? AND EXISTS(SELECT 1 FROM shared_state WHERE id=1 AND revision=?)').bind(next.id,revision).first();
+    if(fresh?.version!==expectedVersion)return {meta:{changes:0}};
+    throw error;
+  }
 }
 async function current(path){
   const row=await env.DB.prepare('SELECT descriptor FROM backup_cut_entry WHERE path=? ORDER BY seq DESC LIMIT 1').bind(path).first();
@@ -47,6 +61,21 @@ export async function exercise(req){
       case 'part':return await c.part(args.job,args.index);
       case 'page':result=await c.page(args.job,args.after);break;
       case 'read':return new Response(await c.read(args.job,args.path));
+      case 'inline-shared':{
+        const row=args.row;
+        const statement=env.DB.prepare('UPDATE shared_state SET revision=?, "values"=?,updated_at=? WHERE id=1 AND revision=?')
+          .bind(row.revision,row.values,row.updated_at,args.baseRevision);
+        result=await c.writeProjectedRow({table:'shared_state',row:args.expected??row,statement});break;
+      }
+      case 'inline-history':{
+        const r=args.row;
+        const statement=env.DB.prepare('INSERT INTO state_backups(id,revision,"values",reason,actor,created_at) SELECT ?,revision,"values",?,?,? FROM shared_state WHERE id=1 AND revision=?')
+          .bind(r.id,r.reason,r.actor,r.created_at,r.revision);
+        result=await c.writeProjectedRow({table:'state_backups',row:r,statement});break;
+      }
+      case 'enroll-equipment':
+        result=await enrollEquipmentPhoto({catalog:c,readLegacy:legacyPhotoReader(env.LEGACY_READER),
+          operation:args.operation,id:args.id,version:args.version,etag:args.etag});break;
       case 'photo':result=await c.photo({...args,raw:new Uint8Array(args.raw)});break;
       case 'report':{
         const raw=new Uint8Array(args.raw);result=await c.report({...args,raw});break;

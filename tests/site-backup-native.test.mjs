@@ -20,7 +20,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex');
 const hostedLedgerSql='CREATE TABLE "__appgarden_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)';
 const secret=()=>randomBytes(32).toString('hex');
 const program='7'.repeat(40);
-const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo'];
+const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo','access-events'];
 function pausePhotoBody(){
   // Yield only after the production reader returns bytes to an authorized
   // equipment upload. Workerd still performs the real D1 reads and R2 put.
@@ -32,10 +32,12 @@ function pausePhotoBody(){
       'export async function readPhotoUpload(...args){const bytes=await read(...args);await env.TEST_PAUSE.fetch("https://barrier.invalid");return bytes;}'}));
   }};
 }
-async function isolated(t,name,bindings={},pause,probe=false,cut=false){
+async function isolated(t,name,bindings={},pause,probe=false,cut=false,peers=null){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
   const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
   const cutPlugin={name:'isolated-equipment-version-store',setup(b){
+    b.onResolve({filter:/^\.\/access-event-update\.mjs$/},args=>args.importer.endsWith('/lib/access-events.ts')?{path:'coordinated-audit',namespace:'isolated-audit'}:undefined);
+    b.onLoad({filter:/.*/,namespace:'isolated-audit'},()=>({loader:'js',resolveDir:process.cwd(),contents:'export {coordinatedEventUpdate as writeAccessEventUpdate} from "./tests/site-backup-cut-worker.mjs";'}));
     b.onResolve({filter:/^synthetic:legacy-photo$/},()=>({path:'legacy-photo',namespace:'synthetic-legacy-photo'}));
     b.onLoad({filter:/.*/,namespace:'synthetic-legacy-photo'},async()=>({loader:'ts',resolveDir:process.cwd(),contents:await fs.readFile('app/api/routine-equipment/photo/route.ts','utf8')}));
     b.onResolve({filter:/^cloudflare:workers$/},args=>args.importer.split(path.sep).join('/').endsWith('/routine-equipment/photo/route.ts')?{path:'equipment-env',namespace:'isolated-cut'}:undefined);
@@ -69,19 +71,51 @@ async function isolated(t,name,bindings={},pause,probe=false,cut=false){
   const options={host:'127.0.0.1',port:0,cf:false,modules:true,script:result.outputFiles[0].text,compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],log:new Log(LogLevel.NONE),defaultPersistRoot:dir,
     d1Databases:{DB:name},r2Buckets:{STATE_ARCHIVE:name,...(cut?{PRIVATE_VERSIONS:name+'-private'}:{})},d1Persist:path.join(dir,'d1'),r2Persist:path.join(dir,'r2'),cachePersist:false,bindings:values,outboundService:denyLocalWorkerOutbound,
     ...(pause?{serviceBindings:{TEST_PAUSE:pause}}:{})};
-  const mf=new Miniflare(options);t.after(async()=>{await mf.dispose();await fs.rm(dir,{recursive:true,force:true});});
-  await mf.ready;let db=await mf.getD1Database('DB'),bucket=await mf.getR2Bucket('STATE_ARCHIVE'),privateVersions=cut?await mf.getR2Bucket('PRIVATE_VERSIONS'):null;
+  let runtimeOptions=()=>({...options,bindings:values});
+  if(peers){
+    const {host,port,cf,log,defaultPersistRoot,d1Persist,r2Persist,cachePersist,...primary}=options;
+    const base={modules:true,compatibilityDate:primary.compatibilityDate,compatibilityFlags:primary.compatibilityFlags,
+      d1Databases:primary.d1Databases,outboundService:denyLocalWorkerOutbound};
+    const scripts=await Promise.all([
+      build({stdin:{contents:'import {PUT,GET} from "./app/api/routine-equipment/photo/route.ts";export default {fetch(req){return req.method==="PUT"?PUT(req):GET(req);}}',resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',external:['cloudflare:workers','node:*'],write:false,plugins:peers.oldBarrier?[pausePhotoBody()]:[]}),
+      build({stdin:{contents:'import {exercise} from "./tests/site-backup-cut-worker.mjs";export default {async fetch(req){if(req.method!=="POST"||new URL(req.url).pathname!=="/synthetic/cut")return new Response(null,{status:404});const a=await req.clone().json();return a.action==="pack-advance"?exercise(req):new Response(null,{status:403});}}',resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',external:['cloudflare:workers','node:*'],write:false})
+    ]);
+    let generationWorkers=[];
+    if(peers.oldBarrier){
+      const compile=(contents,plugins=[])=>build({stdin:{contents,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',external:['cloudflare:workers','node:*'],write:false,plugins});
+      const [reader,generation]=await Promise.all([
+        compile('export {default} from "./tests/site-backup-legacy-reader.mjs";'),
+        compile('import {PUT,GET} from "./app/api/routine-equipment/photo/route.ts";import {exercise} from "./tests/site-backup-cut-worker.mjs";export default {fetch(req,env){const p=new URL(req.url).pathname;if(p==="/synthetic/old-write")return env.LEGACY_READER.fetch("https://reader.invalid",{method:"PUT"});if(p==="/synthetic/cut")return exercise(req);if(p==="/api/routine-equipment/photo")return req.method==="PUT"?PUT(req):GET(req);return new Response(null,{status:404});}}',[cutPlugin])
+      ]);
+      generationWorkers=[
+        {name:'reader',modules:true,script:reader.outputFiles[0].text,compatibilityDate:primary.compatibilityDate,compatibilityFlags:primary.compatibilityFlags,r2Buckets:{SOURCE:name},outboundService:denyLocalWorkerOutbound},
+        {...base,name:'next',routes:[name+'-next.synthetic.invalid/*'],bindings:values,serviceBindings:{LEGACY_READER:'reader'},
+          script:generation.outputFiles[0].text,r2Buckets:{PRIVATE_VERSIONS:name+'-private'}}
+      ];
+    }
+    runtimeOptions=()=>({host,port,cf,log,defaultPersistRoot,d1Persist,r2Persist,cachePersist,workers:[
+      {...primary,name:'interactive',bindings:values},
+      {...base,name:'old',routes:[name+'-old.synthetic.invalid/*'],bindings:values,script:scripts[0].outputFiles[0].text,r2Buckets:{STATE_ARCHIVE:name},
+        ...(peers.oldBarrier?{serviceBindings:{TEST_PAUSE:peers.oldBarrier}}:{})},
+      {...base,name:'packing',routes:[name+'-packing.synthetic.invalid/*'],bindings:values,script:scripts[1].outputFiles[0].text,r2Buckets:primary.r2Buckets},...generationWorkers
+    ]});
+  }
+  const mf=new Miniflare(runtimeOptions());t.after(async()=>{await mf.dispose();await fs.rm(dir,{recursive:true,force:true});});
+  const mainName=peers?'interactive':undefined;
+  await mf.ready;let db=await mf.getD1Database('DB',mainName),bucket=await mf.getR2Bucket('STATE_ARCHIVE',mainName),privateVersions=cut?await mf.getR2Bucket('PRIVATE_VERSIONS',mainName):null;
   for(const f of (await fs.readdir('drizzle-sites-fresh')).filter(s=>s.endsWith('.sql')).sort()){
     for(const sql of (await fs.readFile('drizzle-sites-fresh/'+f,'utf8')).split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
   }
-  async function send(route,{method='GET',cookie='',body,headers={}}={}){
-    const outgoing=new Headers({Cookie:cookie,...(method==='GET'?{}:{Origin:origin,'Content-Type':'application/json'})});
+  async function send(route,{method='GET',cookie='',body,headers={},worker}={}){
+    const destination=worker?'https://'+name+'-'+worker+'.synthetic.invalid':origin;
+    const outgoing=new Headers({Cookie:cookie,...(method==='GET'?{}:{Origin:destination,'Content-Type':'application/json'})});
     for(const [key,value] of Object.entries(headers))outgoing.set(key,value);
-    return mf.dispatchFetch(origin+route,{method,duplex:'half',redirect:'manual',headers:outgoing,...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)||body?.pipe?body:JSON.stringify(body)})});
+    const init={method,duplex:'half',redirect:'manual',headers:Object.fromEntries(outgoing),...(body===undefined?{}:{body:typeof body==='string'||Buffer.isBuffer(body)||body?.pipe?body:JSON.stringify(body)})};
+    return mf.dispatchFetch(destination+route,init);
   }
   const login=(id,password)=>send('/api/platform-login',{method:'POST',body:{id,password}});
   async function cookie(id,password){const r=await login(id,password);await ok(r);return r.headers.get('Set-Cookie').split(';')[0];}
-  const config=async patch=>{Object.assign(values,patch);await mf.setOptions({...options,bindings:values});await mf.ready;db=await mf.getD1Database('DB');bucket=await mf.getR2Bucket('STATE_ARCHIVE');if(cut)privateVersions=await mf.getR2Bucket('PRIVATE_VERSIONS');};
+  const config=async patch=>{Object.assign(values,patch);await mf.setOptions(runtimeOptions());await mf.ready;db=await mf.getD1Database('DB',mainName);bucket=await mf.getR2Bucket('STATE_ARCHIVE',mainName);if(cut)privateVersions=await mf.getR2Bucket('PRIVATE_VERSIONS',mainName);};
   return {...(cut?{localUrl:(await mf.ready).origin}:{}),get privateVersions(){return privateVersions;},get db(){return db;},get bucket(){return bucket;},origin,project,send,login,cookie,config,values};
 }
 async function ok(r){if(r.status!==200){const e=await r.json().catch(()=>({}));assert.fail('Unexpected HTTP '+r.status+' '+(e.error||''));}return r;}
@@ -527,7 +561,7 @@ await test('portable JSON preserves safe formatting and drops bytes lost by the 
 
 await test('aggregate over 128 MiB exports, previews and restores through file streams',{skip:process.env.BACKUP_STREAM_STRESS!=='1'},async t=>{
   const desktop=process.env.BACKUP_CUT_DESKTOP==='1';
-  const src=await isolated(t,'stresssource',{},null,false,desktop),sample=await seed(src),owner=await src.cookie('frank',sample.password);
+  const src=await isolated(t,'stresssource',{},null,false,desktop,desktop?{}:null),sample=await seed(src),owner=await src.cookie('frank',sample.password);
   const expected=await addLargeHistory(src,sample,124);
   if(desktop){
     for(let i=0;i<1005;i++){
@@ -663,4 +697,14 @@ await test('export trace caps progress messages, emits cancellation once and dro
 await test('private coordinated version catalog slices use real native storage and authenticated employee uploads',async t=>{
   const {runCutCases}=await import('./site-backup-cut-cases.mjs');
   await runCutCases(t,{isolated,seed,jpeg,hash,ok});
+});
+
+await test('distinct media generations isolate old uploads but require an authoritative final migration boundary',{timeout:60000},async t=>{
+  const {generationCase}=await import('./site-backup-generation.mjs');
+  await generationCase(t,{isolated,seed,jpeg,hash,ok});
+});
+
+await test('inline state, history and real audit handling publish redacted after-images with the business CAS',async t=>{
+  const {projectedRowsCase}=await import('./site-backup-generation.mjs');
+  await projectedRowsCase(t,{isolated,seed,ok});
 });

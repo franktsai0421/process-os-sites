@@ -4,6 +4,8 @@ on:
     branches: ['review/v68-reset-base-20261123']
     paths:
       - 'lib/site-backup-*'
+      - 'lib/access-events.ts'
+      - 'lib/access-event-update.mjs'
       - 'tests/site-backup-*'
       - 'scripts/test-integrated-workflow-cycles.cjs'
       - 'public/process/site-backup*.mjs'
@@ -31,6 +33,8 @@ jobs:
           BACKUP_BROWSER_RESTORE: '1'
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: node --test tests/site-backup-native.test.mjs tests/site-backup-ready.test.mjs tests/site-backup-enrollment.test.mjs tests/site-backup-hash.test.mjs
+      - name: Original audit permissions, client version CAS and report selection
+        run: node --test tests/access-events-api.test.cjs tests/access-event-export-consistency.test.cjs
       - name: Built application menu and strict source refusal
         env:
           PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}

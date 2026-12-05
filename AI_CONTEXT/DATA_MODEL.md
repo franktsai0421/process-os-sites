@@ -1,5 +1,7 @@
 ## 2026-12-04 · 可攜備份
 
+The isolated two-generation handover, inline shared/history/audit row capture, and matched pack scheduling tests are documented in [coordinated backup](../docs/sites/COORDINATED_BACKUP.md#distinct-media-generations-and-handover-evidence). A final platform source-generation barrier remains required.
+
 #241 blocks an uncertified public download; native D1 enrollment, private bounded V2 packing and owner-bound cleanup are exercised only on isolated sources. [Proof and remaining gates](../docs/sites/COORDINATED_BACKUP.md).
 
 V2 以五個業務資料表及可驗證的 R2 物件建立單檔，依引用次序串流歷史文件並支援讀取 V1。目標擁有者的憑證獨立初始化；沒有資料表異動。[資料與帳號關係](../docs/sites/DESKTOP_BACKUP.md)。
