@@ -1,0 +1,60 @@
+name: Windows offline receiver
+on:
+  push:
+    branches: ['isolated/windows-private-receiver-20261205']
+permissions:
+  contents: read
+jobs:
+  tools:
+    name: Build isolated receiver software before capture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: bash tests/windows-observation/build-receiver-root.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-receiver-software
+          path: ${{ runner.temp }}/receiver-software.tar
+          retention-days: 1
+  windows:
+    needs: tools
+    name: Native Windows ${{ matrix.channel }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [chrome, msedge]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Create and inspect disposable NTFS ACL
+        run: .\tests\windows-observation\private-probe.ps1
+      - name: Build unchanged receiver and inspect Windows primitives
+        run: |
+          & .\node_modules\.bin\esbuild.cmd scripts/site-backup-observation-receiver.mjs --bundle --platform=node --format=esm "--outfile=$env:SMOKE_ROOT\receiver.mjs"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tests/windows-observation/receiver-probe.mjs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-receiver-software
+          path: ${{ runner.temp }}/receiver-tools
+      - name: Start the private POSIX receiver in this Windows VM
+        run: .\tests\windows-observation\wsl-fixture.ps1
+      - name: User-gesture OS picker, cancel, interrupted response, resume and disk SHA
+        env:
+          SMOKE_CHANNEL: ${{ matrix.channel }}
+        run: node tests/windows-observation/browser.mjs
+      - name: Run unchanged Windows receiver against the physically landed capture
+        run: node tests/windows-observation/receiver-probe.mjs
