@@ -12,6 +12,7 @@ import {build} from 'esbuild';
 import {Miniflare,Log,LogLevel} from 'miniflare';
 import {columns,inspectBackupSchema,limits,openArchive} from '../lib/site-backup-format.mjs';
 import {createExportTrace} from '../lib/site-backup-trace.mjs';
+import {observationReadProbe} from './observation-read-probe.mjs';
 import {exportProbe} from './site-backup-export-probe.mjs';
 import {portableJson} from '../lib/site-backup-graph.mjs';
 import {denyLocalWorkerOutbound} from '../lib/local-worker-outbound.mjs';
@@ -20,7 +21,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex');
 const hostedLedgerSql='CREATE TABLE "__appgarden_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)';
 const secret=()=>randomBytes(32).toString('hex');
 const program='7'.repeat(40);
-const routeFiles=['site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo'];
+const routeFiles=['site-backup-observation','site-backup','process-bootstrap','snapshots','user-access','platform-login','setup/owner','routine-equipment/photo','piece-calibration/photo','mold-inspection/photo','tooling/photo'];
 function pausePhotoBody(){
   // Yield only after the production reader returns bytes to an authorized
   // equipment upload. Workerd still performs the real D1 reads and R2 put.
@@ -32,19 +33,20 @@ function pausePhotoBody(){
       'export async function readPhotoUpload(...args){const bytes=await read(...args);await env.TEST_PAUSE.fetch("https://barrier.invalid");return bytes;}'}));
   }};
 }
-async function isolated(t,name,bindings={},pause,probe=false){
+async function isolated(t,name,bindings={},pause,probe=false,observation=false){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
   const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
   const entry=imports+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
     'const routes={'+routeFiles.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
+    (observation?'if(p==="/synthetic/obs-stats")return Response.json(globalThis.lastObs);if(p==="/api/site-backup-observation"||p==="/synthetic/obs-control"){globalThis.observationStats={sql:0,get:0,list:0,writes:0,dbWrites:0,objectWrites:0,cacheWrites:0};try{if(p==="/synthetic/obs-control"){await globalThis.observationControl();return Response.json(globalThis.observationStats);}const gate=await proxy(req);return gate||await routes[p][req.method](req);}finally{globalThis.lastObs=globalThis.observationStats;globalThis.observationStats=null;}}':'')+
     (probe?'if(p==="/synthetic/metrics")return Response.json(globalThis.backupProbe);':'')+
     'if(p==="/synthetic/report")return new Response((await problemZip(await req.json(),"access",new Set(),()=>{throw Error("unexpected image")})).bytes);'+
     'if(p==="/synthetic/chunked")return new Response(await encodeChunkedValues(env.STATE_ARCHIVE,await req.json()));'+
     'if(p==="/synthetic/encode")return new Response(await encodeRecordValues(env.STATE_ARCHIVE,await req.json()));'+
     'const refused=await proxy(req);if(refused)return refused;if(p.startsWith("/process/iqc-media/")&&req.method==="GET")return companyAsset(req);return routes[p]?.[req.method]?.(req)??new Response(null,{status:404});}}';
   const result=await build({stdin:{contents:entry,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',target:'es2022',external:['cloudflare:workers','node:*'],write:false,logLevel:'silent',
-    plugins:[{name:'synthetic-site-id',setup(b){b.onLoad({filter:/[\\/]\.openai[\\/]hosting\.json$/},()=>({loader:'json',contents:JSON.stringify({project_id:project,d1:'DB',r2:'STATE_ARCHIVE'})}));}},...(pause?[pausePhotoBody()]:[]),...(probe?[exportProbe]:[])]});
+    plugins:[{name:'synthetic-site-id',setup(b){b.onLoad({filter:/[\\/]\.openai[\\/]hosting\.json$/},()=>({loader:'json',contents:JSON.stringify({project_id:project,d1:'DB',r2:'STATE_ARCHIVE'})}));}},...(pause?[pausePhotoBody()]:[]),...(probe?[exportProbe]:[]),...(observation?[observationReadProbe]:[])]});
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'site-backup-worker-'));
   const values={PROCESS_SESSION_SECRET:secret(),PROCESS_IMPORT_OWNER_ID:'frank',PROCESS_PROGRAM_COMMIT:program,
     PROCESS_SESSION_REVOCATION_ENABLED:'1',PROCESS_RELEASE_DISABLED:'true',DEMO_LOGIN_ENABLED:'false',PIECE_CALIBRATION_ENABLED:'1',...bindings};
@@ -622,4 +624,198 @@ await test('export trace caps progress messages, emits cancellation once and dro
   trace.cancel();trace.begin('completion');trace.cancel();trace.finish();trace.progress();
   assert.equal(events.at(-1).status,'cancelled');assert.equal(events.length,10);
   assert.equal(trace.fail(Error('BACKUP_UNTRUSTED_PRIVATE_TEXT')).message,'BACKUP_EXPORT_INVENTORY_FAILED');
+});
+
+await test('read-only fallback route binds owner, pages, destination and verified disk file',async t=>{
+  const folder=await fs.mkdtemp(path.join(os.tmpdir(),'v150-observation-case-'));
+  t.after(()=>fs.rm(folder,{recursive:true,force:true}));
+  const receiverModule=path.join(folder,'receiver.mjs');
+  await build({entryPoints:['scripts/site-backup-observation-receiver.mjs'],bundle:true,format:'esm',platform:'node',outfile:receiverModule,logLevel:'silent'});
+  const {receiveObservation,receiveObservationFile}=await import(receiverModule);
+  const source=await isolated(t,'observation',{},undefined,false,true);
+  const sample=await seed(source);
+  const attachmentId='ATT-isolated-demo-photo',attachmentPath='web-feedback/v1/'+attachmentId;
+  const feedback={issues:[{id:'issue-1',attachments:[attachmentId],audit:{signingKey:'synthetic-signing-sentinel',sessionState:'synthetic-session-sentinel'}}],
+    attachments:[{id:attachmentId,type:'image/jpeg',size:jpeg.length,sha256:hash(jpeg)}],batches:[],handoffs:[]};
+  await source.db.prepare('INSERT INTO web_feedback_store VALUES(1,1,?)').bind(JSON.stringify(feedback)).run();
+  await source.bucket.put(attachmentPath,jpeg,{httpMetadata:{contentType:'image/jpeg'}});
+  const scope='v150-portable-business-v2',destination='private-offline-frank-demo',endpoint='/api/site-backup-observation';
+  const policy={project:source.project,origin:source.origin,owner:'frank',scope,destination,expires:Date.now()+3600000};
+  const owner=await source.cookie('frank',sample.password),staff=await source.cookie('employee',sample.password),otherAdmin=await source.cookie('manager',sample.password);
+  const headers={'X-Observation-Scope':scope,'X-Observation-Destination':destination};
+  const counts={requests:0,maxSql:0,maxGets:0,maxLists:0,dbWrites:0,objectWrites:0,cacheWrites:0};
+  const control=await(await source.send('/synthetic/obs-control')).json();
+  assert.deepEqual([control.dbWrites,control.objectWrites,control.cacheWrites],[1,1,1]);
+  async function observed(method,route,options={}){
+    const res=await source.send(route,{method,...options});
+    const m=await(await source.send('/synthetic/obs-stats')).json();
+    assert.deepEqual([m.writes,m.dbWrites,m.objectWrites,m.cacheWrites],[0,0,0,0]);
+    counts.requests++;counts.maxSql=Math.max(counts.maxSql,m.sql);counts.maxGets=Math.max(counts.maxGets,m.get);counts.maxLists=Math.max(counts.maxLists,m.list);
+    return res;
+  }
+  const post=(cursor=null,cookie=owner,extra={},route=endpoint)=>observed('POST',route,{cookie,headers:{...headers,...(cursor?{'X-Observation-Continuation':cursor}:{}),...extra}});
+  async function failure(response,status,code){const body=await response.json();assert.equal(body.error,code,JSON.stringify(body));assert.equal(response.status,status);}
+  await failure(await post(),404,'OBS_DISABLED');
+  await source.config({OBS_TEST_APPROVAL:JSON.stringify(policy)});
+  await failure(await post(null,''),401,'OBS_LOGIN');
+  for(const cookie of [otherAdmin,staff])await failure(await post(null,cookie),403,'OBS_OWNER');
+  await failure(await post(null,owner,{Origin:'https://unrelated.invalid'}),403,'OBS_ORIGIN');
+  await failure(await post(null,owner,{'Sec-Fetch-Site':'cross-site'}),403,'OBS_ORIGIN');
+  await failure(await post(null,owner,{'X-Observation-Destination':'private-offline-other'}),403,'OBS_APPROVAL');
+  await failure(await post(null,owner,{},endpoint+'?key=state-records'),403,'OBS_ORIGIN');
+  await failure(await observed('GET',endpoint,{cookie:staff}),403,'OBS_OWNER');
+  const sentinels=[sample.password,'synthetic-excluded','passwordHash','oldPassword','serviceAccountKey','synthetic-signing-sentinel','synthetic-session-sentinel'];
+  async function next(cursor){
+    const res=await post(cursor);
+    const reply=await res.json();
+    if(!res.ok)throw Error(reply.error+'@'+reply.phase);
+    assert.equal(res.headers.get('Cache-Control'),'no-store');
+    for(const sentinel of sentinels)assert(!JSON.stringify(reply).includes(sentinel));
+    return reply;
+  }
+  // Exercise native pagination without loading these regenerable cache bodies.
+  const caches=Array.from({length:129},(_,i)=>'delivery/v1/'+hash('synthetic-cache-'+i)+'.json');
+  for(let i=0;i<caches.length;i+=8)await Promise.all(caches.slice(i,i+8).map(k=>source.bucket.put(k,'{}',{httpMetadata:{contentType:'application/json'}})));
+  const paginated=await next(null);
+  assert(counts.maxLists>=2);
+  await source.bucket.delete(caches);
+  await failure(await post(paginated.next),409,'OBS_SOURCE_CHANGED');
+  const start=await next(null);
+  assert.equal(start.page,null);assert(start.id);
+  await failure(await post(start.next+'x'),409,'OBS_CONTINUATION');
+  await failure(await post(start.next,staff),403,'OBS_OWNER');
+  const newerSession=await source.cookie('frank',sample.password);
+  await failure(await post(start.next,newerSession),409,'OBS_CONTINUATION');
+  const revokedStart=await (await ok(await post(null,newerSession))).json();
+  await source.db.prepare('INSERT INTO process_revoked_sessions VALUES(?,?,?)').bind(hash(newerSession.slice(newerSession.indexOf('=')+1)),Date.now()+3600000,Date.now()).run();
+  await failure(await post(revokedStart.next,newerSession),401,'OBS_LOGIN');
+  await source.config({OBS_TEST_APPROVAL:JSON.stringify({...policy,expires:Date.now()-1})});
+  await failure(await post(start.next),404,'OBS_DISABLED');
+  await source.config({OBS_TEST_APPROVAL:JSON.stringify({...policy,project:'appgprj_other'})});
+  await failure(await post(),404,'OBS_DISABLED');
+  await source.config({OBS_TEST_APPROVAL:JSON.stringify({...policy,destination:'private-offline-other'})});
+  await failure(await post(start.next,owner,{'X-Observation-Destination':'private-offline-other'}),409,'OBS_CONTINUATION');
+  await source.config({OBS_TEST_APPROVAL:JSON.stringify(policy)});
+  const retry1=await next(start.next),retry2=await next(start.next);
+  assert.deepEqual([retry1.id,retry1.page],[retry2.id,retry2.page]);
+  const privateDir=path.join(folder,'owner-files');await fs.mkdir(privateDir,{mode:0o700});
+  const receive=requestPage=>receiveObservation({requestPage,project:source.project,origin:source.origin,program,destination,privateDirectory:privateDir});
+  const independent=Buffer.concat([jpeg,Buffer.from('detached image')]),photoId=hash(independent);
+  await source.bucket.put('routine-equipment/photos/'+photoId,independent,{httpMetadata:{contentType:'image/jpeg'}});
+  await failure(await post(start.next),409,'OBS_SOURCE_CHANGED');
+  const initial=await next(null),current=await next(initial.next);
+  // Change a D1 row after it has been read; R2 is identical at every page.
+  await source.db.prepare('UPDATE shared_state SET revision=revision+1 WHERE id=1').run();
+  await failure(await post(initial.next),409,'OBS_SOURCE_CHANGED');
+  let first=true;
+  await assert.rejects(receive(cursor=>{if(first){first=false;return current;}return next(cursor);}),/OBS_SOURCE_CHANGED@verify/);
+  assert.deepEqual(await fs.readdir(privateDir),[]);
+  const missing='mold-inspection/photos/'+sample.oldId;
+  await source.bucket.delete(missing);
+  await assert.rejects(receive(next),/BACKUP_REFERENCE_MISSING@rows/);
+  assert.deepEqual(await fs.readdir(privateDir),[]);
+  await source.bucket.put(missing,sample.oldImage,{httpMetadata:{contentType:'image/jpeg'}});
+  await source.config({OBS_TEST_FAULT:attachmentPath});
+  await assert.rejects(receive(next),/OBS_READ_FAILED@members/);
+  assert.deepEqual(await fs.readdir(privateDir),[]);
+  await source.config({OBS_TEST_FAULT:''});
+  await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind('out-of-scope',9,'{"unknownModule":"private sentinel"}','synthetic','employee','2026-01-01').run();
+  await assert.rejects(receive(next),/OBS_MODULE_SCOPE@rows/);
+  assert.deepEqual(await fs.readdir(privateDir),[]);
+  await source.db.prepare('DELETE FROM state_backups WHERE id=?').bind('out-of-scope').run();
+  await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind('large-row',9,JSON.stringify({publishedProcess:'x'.repeat(1024**2)}),'synthetic','employee','2026-01-01').run();
+  await assert.rejects(receive(next),/OBS_ROW_LIMIT@rows/);
+  assert.deepEqual(await fs.readdir(privateDir),[]);
+  await source.db.prepare('DELETE FROM state_backups WHERE id=?').bind('large-row').run();
+
+  // Drive the real standalone page. Chromium writes to its local, origin-
+  // private test directory. No picker, cookie or storage is connected to TEST.
+  const {chromium}=await import('playwright');
+  const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--disable-background-networking']});
+  const capturePath=path.join(folder,'observed.capture');
+  let browserCalls=0;
+  try{
+    const context=await browser.newContext({serviceWorkers:'block'});
+    const split=owner.indexOf('=');
+    await context.addCookies([{name:owner.slice(0,split),value:owner.slice(split+1),url:source.origin,secure:true,httpOnly:true}]);
+    const seen=[];
+    await context.route('**/*',async route=>{
+      const req=route.request(),url=new URL(req.url());seen.push([req.method(),url.pathname]);
+      if(url.origin!==source.origin||url.pathname!==endpoint)return route.abort();
+      const incoming=await req.allHeaders();
+      const result=await observed(req.method(),url.pathname,{cookie:incoming.cookie||'',headers:incoming});
+      await route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:Buffer.from(await result.arrayBuffer())});
+    });
+    await context.addInitScript(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory();});
+    const page=await context.newPage();
+    await page.goto(source.origin+endpoint);await page.getByRole('button').waitFor();
+    assert.deepEqual(seen,[['GET',endpoint]]);
+    await page.getByRole('button').click();
+    await page.waitForFunction(()=>document.querySelector('[role=status]').textContent.includes('待離線驗證'));
+    const bytes=await page.evaluate(async()=>{
+      const directory=await navigator.storage.getDirectory(),names=[];
+      for await(const key of directory.keys())names.push(key);
+      if(names.length!==1)throw Error('capture count');
+      return Array.from(new Uint8Array(await(await(await directory.getFileHandle(names[0])).getFile()).arrayBuffer()));
+    });
+    await fs.writeFile(capturePath,Buffer.from(bytes),{mode:0o600,flag:'wx'});
+    assert(seen.slice(1).every(([m,p])=>m==='POST'&&p===endpoint));browserCalls=seen.length;
+  }finally{await browser.close();}
+  const optionsFile={project:source.project,origin:source.origin,program,destination,privateDirectory:privateDir};
+  const text=await fs.readFile(capturePath,'utf8');
+  assert(!text.includes('X-Observation-Continuation')&&!text.includes(owner));
+  for(const sentinel of sentinels)assert(!text.includes(sentinel));
+  const lines=text.trimEnd().split('\n');
+  const broken=path.join(folder,'damaged.capture');
+  await fs.writeFile(broken,lines.slice(0,-1).join('\n')+'\n');
+  await assert.rejects(receiveObservationFile(broken,optionsFile),/OBS_INCOMPLETE/);
+  await fs.writeFile(broken,lines.slice(1).join('\n')+'\n');
+  await assert.rejects(receiveObservationFile(broken,optionsFile),/OBS_RECEIPT/);
+  assert.deepEqual(await fs.readdir(privateDir),[]);
+  const output=await receiveObservationFile(capturePath,optionsFile);
+  const stored=path.join(output.directory,'observed.backup'),receipt=JSON.parse(await fs.readFile(path.join(output.directory,'receipt.json')));
+  const data=await fs.readFile(stored),{manifest}=unpackForTest(data);
+  assert.equal(receipt.fileSha256,hash(data));assert.equal(receipt.cutCertified,false);
+  for(const text of sentinels)assert(!data.includes(text));
+  assert(manifest.media.some(item=>item.key==='routine-equipment/photos/'+photoId));
+  assert.equal(manifest.tables.state_backups.length,4);
+  const targetName='observationtarget',origin='https://'+targetName+'.synthetic.invalid',project='appgprj_synthetic_'+targetName;
+  const fingerprint=secret(),bootstrap=secret(),password=secret();
+  const target=await isolated(t,targetName,{PROCESS_BACKUP_FRESH_PROJECT_ID:project,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:origin,
+    PROCESS_IMPORT_MANIFEST_SHA256:receipt.manifestSha256,PROCESS_IMPORT_TARGET_FINGERPRINT:fingerprint,PROCESS_OWNER_BOOTSTRAP_ENABLED:'1',
+    PROCESS_OWNER_BOOTSTRAP_SECRET:bootstrap,PROCESS_OWNER_BOOTSTRAP_EXPIRES_AT:new Date(Date.now()+300000).toISOString(),
+    PROCESS_IMPORT_CAPACITY_JSON:JSON.stringify({projectId:project,targetFingerprint:fingerprint,checkedAt:new Date().toISOString(),reference:'isolated',d1AvailableBytes:1e8,r2AvailableBytes:3e9})});
+  await ok(await target.send('/api/setup/owner',{method:'POST',body:{bootstrapKey:bootstrap,password,confirmation:password}}));
+  await target.config({PROCESS_OWNER_BOOTSTRAP_ENABLED:'0',PROCESS_OWNER_BOOTSTRAP_SECRET:''});
+  const cookie=await target.cookie('frank',password);
+  const options={'Content-Type':'application/octet-stream','X-Backup-Mode':'fresh','X-Backup-Confirm-Site':origin};
+  const transfer=async action=>target.send(api+action,{method:'POST',cookie,body:await fs.readFile(stored),headers:options});
+  const preview=await (await ok(await transfer('preview'))).json();
+  assert.equal(preview.digest,receipt.manifestSha256);options['X-Backup-Confirmation']=preview.confirmation;
+  assert((await (await ok(await transfer('restore'))).json()).restored);
+  for(const item of [...manifest.media,...manifest.frames]){
+    assert.equal(hash(Buffer.from(await(await target.bucket.get(item.key)).arrayBuffer())),item.sha256??item.key.split('/').pop().slice(0,-5));
+  }
+  for(const [key,text] of Object.entries(manifest.documents))assert.equal(await(await target.bucket.get(key)).text(),text);
+  const histories=(await target.db.prepare('SELECT * FROM state_backups ORDER BY id').all()).results;
+  assert.deepEqual(histories,manifest.tables.state_backups);
+  for(const table of ['web_feedback_store','access_events','access_event_exports']){
+    assert.deepEqual((await target.db.prepare('SELECT * FROM '+table+' ORDER BY id').all()).results,manifest.tables[table]);
+  }
+  const currentRow=await target.db.prepare('SELECT "values" FROM shared_state WHERE id=1').first(),values=JSON.parse(currentRow.values);
+  const accounts=JSON.parse(values.platformUsers);
+  assert.equal(accounts.find(u=>u.id==='inactive').enabled,false);
+  assert.equal(accounts.find(u=>u.id==='employee').accessOverrides['equipment.edit'],true);
+  const flow=JSON.parse(await(await target.bucket.get(values.__processRecords.values.publishedProcess.key)).text());
+  assert.equal(flow.workflow.saved.id,'saved');assert.equal(flow.workflow.cases[0].status,'pending');
+  assert.equal(flow.history[0].actor.id,'inactive');
+  assert.equal(JSON.parse(await(await target.bucket.get(flow.workflow.working.__immutableBody.key)).text()).id,'work');
+  await failure(await target.send(endpoint,{cookie}),404,'OBS_DISABLED');
+  await refused(await target.login('employee',sample.password),401);
+  const row=await target.db.prepare('SELECT * FROM shared_state').first(),newPassword=secret();
+  await ok(await target.send('/api/user-access',{cookie,method:'POST',body:{action:'password',id:'employee',baseRevision:row.revision,password:newPassword,confirmation:newPassword}}));
+  const employee=await target.cookie('employee',newPassword);
+  assert.deepEqual(Buffer.from(await(await ok(await target.send('/api/routine-equipment/photo?id='+photoId,{cookie:employee}))).arrayBuffer()),independent);
+  await refused(await target.send(api+'status',{cookie:employee}),403);
+  t.diagnostic(JSON.stringify({sourceRoute:counts,browserRequests:browserCalls,offlineSteps:receipt.receiverSteps,coveragePages:receipt.pages,history:histories.length,bytes:data.length,media:manifest.media.length,frames:manifest.frames.length}));
 });

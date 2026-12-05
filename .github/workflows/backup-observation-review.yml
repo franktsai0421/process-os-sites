@@ -1,0 +1,31 @@
+name: Read-only backup observation
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'app/api/site-backup-observation/**'
+      - 'lib/site-backup-*.mjs'
+      - 'scripts/site-backup-observation-receiver.mjs'
+      - 'tests/site-backup-native.test.mjs'
+      - 'tests/observation-read-probe.mjs'
+      - '.github/workflows/backup-observation-review.yml'
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npx --no-install tsc --noEmit --incremental false
+      - run: node --test tests/site-backup-native.test.mjs
+      - run: npm run test:sites-security

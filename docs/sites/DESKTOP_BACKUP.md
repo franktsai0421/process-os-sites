@@ -69,3 +69,21 @@ V148 的 `BACKUP_DOCUMENT_CAPACITY` 只有一個觸發條件：去重、剔除�
 - 原生整合測試 `node --test tests/site-backup-native.test.mjs` 使用兩組暫時的 workerd、D1 與 R2。設 `BACKUP_BROWSER_RESTORE=1`、裝好 Playwright Chromium（或提供 `CHROMIUM_PATH`）可由瀏覽器完成隔離目標的預覽、輸入與確認。涵蓋中斷、同檔重試及權限驗證。設 `BACKUP_STREAM_STRESS=1` 可重跑超過 128 MiB 的單檔串流匯出、預覽、空站還原與歷史摘要逐筆比對。
 - 編譯後以相同 `PROCESS_PROGRAM_COMMIT` 執行 `node tests/site-backup-browser.mjs`，測試資料後台實際導覽、下載、兩語版面與目前站點預檢。
 - 共享 TEST 只部署已審核程式。保留既有綁定、資料及登入設定；勿啟用隔離目標設定。用允許的唯讀檢查確認 owner／非 owner 及匯出。回退是重新發佈前一個已知良好程式版本及既有設定。此功能不含 schema migration，也不以資料還原作為程式回退。
+
+## V150 唯讀備用擷取（預設關閉）
+
+直接輸入同站 `/api/site-backup-observation`。本版的程式碼審批函式固定回傳空值，直接 GET 或 POST 都回 404。沒有環境開關、SQL 遷移、新資源或一般員工導覽變更。日後啟用需要另一個經 Frank 核准的 PR，填入該 TEST 的 project、精確 HTTPS origin、穩定 owner ID、`v150-portable-business-v2` 範圍、私人離線目的地代號及最長七天的截止時間。目的地代號是批准紀錄，瀏覽器無法認證磁碟所有權。需先確認實際私人目錄、可讀者及保留期限。
+
+- 已有有效 owner 工作階段，可直接開獨立頁。它不載入 SPA、事件回報器或延遲媒體。有效批准下，頁面 GET 驗證帳號和撤銷狀態；按鈕經使用者選擇私人目錄後才送同源 POST。沒有工作階段會直接拒絕。既有登入流程可能更新限流紀錄，不屬於零寫入擷取。勿從會補建媒體的功能頁或會傳送事件的資料後台進入。
+- 固定五張業務表與明確欄位，沿用原來的結構化私密欄位規則。狀態根允許既有 shared-state 可寫模組、有界的製程編輯線別、processAccessControl 和已辨識照片模組。遇未涵蓋模組直接拒絕整包。R2 範圍包括已辨識且獨立存放的業務照片、檢驗歷史、復原媒體、回報附件與稽核報告。來源名稱空間、模組、大小與依賴需與可攜規格相容。使用者自行輸入的文字和圖片仍可能含敏感資料。
+- 不接受來自用戶端的 SQL、路徑或資料列 ID。每頁使用期限內、綁定站點、程式、批准、owner 和原 session 的加密接續憑證。資料列先鎖定內容摘要，再讀取及去除敏感欄位才回傳。R2 GET 使用該次目錄的 ETag、版本與長度。歷史引用驗證來源摘要。結束時覆查五表和物件目錄。收據的 observation 區間無法證明 D1、R2 有共同切點或排除未完成的舊版上傳，始終標記 `cutCertified:false`。
+- 每次最多 4 頁 × 128 個 R2 項目。每次都重查有界目錄，掃描成本隨請求數增加。每個 D1 投影列最多 1 MiB，單成員 4 MiB，每個圖最多 48 次 GET、總讀取 6 MiB，每個回應資料頁最多 8 MiB。整輪最多 1,200 列、列出可攜物件共 128 MiB、資料頁序列化共 192 MiB，接續憑證最長一小時。目前 owner 驗證只接受有界 inline 或 records-v1 現況，歷史可含舊 chunked 與單檔快照。超限會回應階段及原因。共享 TEST 實際容量與成功率尚未驗證。
+- 支援目錄選擇的桌面瀏覽器會將去敏資料頁存入指定私人目錄的 `.capture`。它仍是敏感的明文中間檔。中斷時可從頭重做；相同接續憑證可安全重送。封包不含 cookie、接續憑證或原有密碼。只有完成下列離線驗證才發布一個 V2 備份及一份收據。兩者在同一個新的私人子目錄出現，收據包含資料頁摘要鏈、各表列數、成員數、manifest 與實際磁碟 SHA-256。收據是私有檔案比對證據，沒有獨立平台簽章。
+- 離線工具需要本提交及已安裝的相容 Node 相依套件。以該提交的 esbuild 執行一次，從已核准的範圍填入參數。PRIVATE_DIRECTORY 應是擁有者專用的現有目錄（0700）。收據中的 SOURCE_PROGRAM 是來源執行程式 SHA。不透過網路傳送資料。
+
+```sh
+node_modules/.bin/esbuild scripts/site-backup-observation-receiver.mjs --bundle --platform=node --format=esm --outfile=/tmp/process-observation-receiver.mjs
+node /tmp/process-observation-receiver.mjs CAPTURE PRIVATE_DIRECTORY SOURCE_PROJECT SOURCE_ORIGIN SOURCE_PROGRAM APPROVED_DESTINATION_ID
+```
+
+離線工具檢查資料頁序列、來源、目的地和摘要，重建 V2 後以原版 reader 驗證去敏資料、必要引用、成員內容與結束標記。目標還原仍須使用獨立空站與原有 preview/restore 確認。舊站不執行還原。此流程只代表指定範圍的觀察值。沒有跨儲存切點時，仍不能把這份備用檔宣告為可證實時間點的整站備份。
