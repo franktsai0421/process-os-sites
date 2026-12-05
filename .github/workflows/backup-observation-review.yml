@@ -1,11 +1,14 @@
 name: Read-only backup observation
 on:
   pull_request:
-    branches: ['review/v68-reset-base-20261123']
+    branches: ['review/v68-reset-base-20261123', 'isolated/v150-owner-observation']
     paths:
       - 'app/api/site-backup-observation/**'
       - 'lib/site-backup-*.mjs'
       - 'scripts/site-backup-observation-receiver.mjs'
+      - 'scripts/site-backup-observation-unseal.mjs'
+      - 'tests/observation-cipher-browser.mjs'
+      - 'tests/site-backup-encrypted-observation.test.mjs'
       - 'tests/site-backup-native.test.mjs'
       - 'tests/observation-read-probe.mjs'
       - 'tests/observation-native-picker.py'
@@ -41,3 +44,8 @@ jobs:
           LC_ALL: C.UTF-8
         run: |
           dbus-run-session -- xvfb-run -a sh -c 'openbox >/dev/null 2>&1 & gsettings set org.gnome.desktop.interface toolkit-accessibility true && exec node --test --test-name-pattern="read-only fallback" tests/site-backup-native.test.mjs'
+      - run: node --test tests/site-backup-encrypted-observation.test.mjs
+      - name: Ciphertext-only landing, interruption and independent empty restore
+        env:
+          OBSERVATION_CIPHER_SCALE: '1'
+        run: node --test tests/site-backup-encrypted-observation.test.mjs

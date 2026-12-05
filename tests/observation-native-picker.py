@@ -71,7 +71,9 @@ def screen_lines(target=None):
     pixels = subprocess.check_output(['import','-window',target or 'root','-resize','200%','png:-'],timeout=5)
     tsv = subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],input=pixels,capture_output=True,timeout=8,check=True).stdout.decode()
     lines = {}
-    for word in csv.DictReader(io.StringIO(tsv), delimiter='\t'):
+    # Tesseract emits literal OCR quotes, including lone quote characters.
+    # CSV quote handling can absorb all later TSV rows into one word.
+    for word in csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE):
         if word['level']=='5' and word['text'].strip():
             group = tuple(word[k] for k in ('block_num','par_num','line_num'))
             lines.setdefault(group,[]).append(word)
