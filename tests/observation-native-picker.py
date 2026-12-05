@@ -1,4 +1,6 @@
 """Drive only Chromium's native chooser on the CI test's own temporary Xvfb display."""
+import csv
+import io
 import os
 import re
 import subprocess
@@ -52,18 +54,52 @@ for _ in range(12):
 # Some Chromium versions also require an explicit "Edit files" consent.
 # Accept only that local file-access dialog on this synthetic display.
 import pyatspi
-until = time.monotonic() + 5
+until = time.monotonic() + 10
+labels = set()
+allowed = {'edit files', 'allow', 'view files', 'allow this time', 'allow on every visit', 'allow this time only', 'save changes'}
+
 def consent(node, depth=0):
-    if depth > 16:
+    if depth > 28:
         return False
     try:
-        if node.getRoleName() in ('push button','button') and re.fullmatch(r'(Edit files|Allow|View files|Allow this time|Allow on every visit|Allow this time only|Save changes)', node.name or '', re.I) and node.getState().contains(pyatspi.STATE_SHOWING):
-            return node.queryAction().doAction(0)
+        role = node.getRoleName()
+        if role in ('push button', 'button', 'dialog', 'alert') and node.getState().contains(pyatspi.STATE_SHOWING):
+            name = (node.name or '').strip()
+            labels.add((role, name[:96]))
+            if role in ('button', 'push button') and name.lower() in allowed:
+                return node.queryAction().doAction(0)
         return any(consent(child, depth+1) for child in node if child is not None)
     except (LookupError, RuntimeError, TypeError, NotImplementedError):
         return False
+
+def visible_consent():
+    # Some Chrome builds expose the permission bubble only in the browser
+    # chrome. Read the isolated display and click an exactly labeled button.
+    # No image or capture file leaves this test runner.
+    pixels = subprocess.check_output(['import','-window','root','png:-'],timeout=5)
+    tsv = subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],input=pixels,capture_output=True,timeout=8,check=True).stdout.decode()
+    lines = {}
+    for word in csv.DictReader(io.StringIO(tsv), delimiter='\t'):
+        if word['level']=='5' and word['text'].strip():
+            group = tuple(word[k] for k in ('block_num','par_num','line_num'))
+            lines.setdefault(group,[]).append(word)
+    text = [' '.join(w['text'] for w in words).strip() for words in lines.values()]
+    if not re.search(r'file|folder|director', ' '.join(text), re.I):
+        return False
+    for words, line in zip(lines.values(),text):
+        if line.strip('|[]<> ').lower() in allowed:
+            first=words[0]
+            x=int(first['left'])+int(first['width'])//2
+            y=int(first['top'])+int(first['height'])//2
+            xdo('mousemove',str(x),str(y),'click','1')
+            print('Native consent selected:',line,flush=True)
+            return True
+    # These images contain only synthetic Chromium and the test page.
+    print('Synthetic chooser labels:', ' / '.join(text)[:1100],flush=True)
+    return False
+
 while time.monotonic() < until:
-    if consent(pyatspi.Registry.getDesktop(0)):
+    if consent(pyatspi.Registry.getDesktop(0)) or visible_consent():
         break
-    time.sleep(.15)
-print('Native folder selection finished',flush=True)
+    time.sleep(.6)
+print('Synthetic native roles:', sorted(labels)[:32],flush=True)

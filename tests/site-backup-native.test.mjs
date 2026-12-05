@@ -745,10 +745,15 @@ await test('read-only fallback route binds owner, pages, destination and verifie
     for(let i=0;i<1005;i+=16)await Promise.all(Array.from({length:Math.min(16,1005-i)},async(_,j)=>{
       const text=JSON.stringify({fixture:i+j});await source.bucket.put('state-records/v1/'+hash(text)+'.json',text,{httpMetadata:{contentType:'application/json'}});
     }));
-    for(let i=0;i<520;i+=16)await Promise.all(Array.from({length:Math.min(16,520-i)},async(_,j)=>{
-      const bytes=Buffer.concat([jpeg,Buffer.from('independent-'+(i+j))]);
-      await source.bucket.put('routine-equipment/photos/'+hash(bytes),bytes,{httpMetadata:{contentType:'image/jpeg'}});
-    }));
+    const assets=[];
+    for(let i=0;i<520;i+=16)assets.push(...await Promise.all(Array.from({length:Math.min(16,520-i)},async(_,j)=>{
+      const bytes=Buffer.concat([jpeg,Buffer.from('indexed-business-photo-'+(i+j))]),sha256=hash(bytes),key='company-assets/objects/'+sha256;
+      await source.bucket.put(key,bytes,{httpMetadata:{contentType:'image/jpeg'},customMetadata:{sha256}});
+      return {key,sha256,bytes:bytes.length,contentType:'image/jpeg',path:'/process/iqc-media/fixture-'+(i+j)+'.jpeg',permissions:['equipment.view']};
+    })));
+    await source.bucket.put('company-assets/index.json',JSON.stringify({format:'PROCESS_OS_COMPANY_ASSETS_V1',assets}),{httpMetadata:{contentType:'application/json'}});
+    const history={publishedProcess:JSON.stringify({savedEvidence:assets.map(a=>a.key)})};
+    await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind('retained-index-links',8,JSON.stringify(history),'synthetic','employee','2026-01-01').run();
   }
   await source.bucket.put(bigKey,bigPhoto,{httpMetadata:{contentType:'image/jpeg'}});
   if(!scale){
@@ -804,7 +809,9 @@ await test('read-only fallback route binds owner, pages, destination and verifie
     async function choose(mode='choose'){
       if(!nativePicker){await page.locator('#start').click();return;}
       const action=promisify(execFile)('/usr/bin/python3',['tests/observation-native-picker.py',mode,picked],{timeout:40000});
-      await Promise.all([action,page.locator('#start').click()]);
+      const [driver]=await Promise.all([action,page.locator('#start').click()]);
+      if(driver.stdout)console.log(driver.stdout.slice(-2400));
+      if(mode==='choose')await page.waitForFunction(()=>!document.querySelector('#status').textContent.startsWith('請選擇'),null,{timeout:25000});
     }
     await page.goto(source.origin+endpoint);await page.getByRole('button').waitFor();
     assert.deepEqual(seen,[['GET',endpoint]]);
@@ -880,8 +887,8 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   if(!scale){const data=await fs.readFile(stored);for(const text of sentinels)assert(!data.includes(text));}
   assert(manifest.media.some(item=>item.key==='routine-equipment/photos/'+photoId));
   assert(manifest.media.some(item=>item.key===bigKey&&item.sha256===hash(bigPhoto)));
-  assert.equal(manifest.tables.state_backups.length,4+expectedLeaves.size);
-  if(scale){assert(receipt.sourceObjects>=1277&&manifest.media.length>512&&receipt.fileBytes>=141000000);}
+  assert.equal(manifest.tables.state_backups.length,4+expectedLeaves.size+Number(scale));
+  if(scale){assert.equal(receipt.assetIndexEntries,520);assert(receipt.sourceObjects>=1277&&manifest.media.length>512&&receipt.fileBytes>=141000000);}
   const targetName='observationtarget',origin='https://'+targetName+'.synthetic.invalid',project='appgprj_synthetic_'+targetName;
   const fingerprint=secret(),bootstrap=secret(),password=secret();
   const target=await isolated(t,targetName,{PROCESS_BACKUP_FRESH_PROJECT_ID:project,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:origin,
@@ -900,6 +907,7 @@ await test('read-only fallback route binds owner, pages, destination and verifie
     assert.equal(hash(Buffer.from(await(await target.bucket.get(item.key)).arrayBuffer())),item.sha256??item.key.split('/').pop().slice(0,-5));
   }
   for(const [key,text] of Object.entries(manifest.documents))assert.equal(await(await target.bucket.get(key)).text(),text);
+  if(scale)assert.equal(JSON.parse(await(await target.bucket.get('company-assets/index.json')).text()).assets.length,520);
   const histories=(await target.db.prepare('SELECT * FROM state_backups ORDER BY id').all()).results;
   assert.deepEqual(histories,manifest.tables.state_backups);
   for(const row of histories.filter(r=>expectedLeaves.has(r.id))){
@@ -925,5 +933,5 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   const employee=await target.cookie('employee',newPassword);
   assert.deepEqual(Buffer.from(await(await ok(await target.send('/api/routine-equipment/photo?id='+photoId,{cookie:employee}))).arrayBuffer()),independent);
   await refused(await target.send(api+'status',{cookie:employee}),403);
-  t.diagnostic(JSON.stringify({sourceRoute:counts,browserRequests:browserCalls,offlineSteps:receipt.receiverSteps,coveragePages:receipt.pages,history:histories.length,nativePicker,diskFault,sourceObjects:receipt.sourceObjects,captureFile:receipt.captureFile,fileSha256:receipt.fileSha256,manifestSha256:receipt.manifestSha256,bytes:receipt.fileBytes,media:manifest.media.length,frames:manifest.frames.length,captureMs,lastSavedSteps,discarded,rangePages,rangeBytesSeen}));
+  t.diagnostic(JSON.stringify({sourceRoute:counts,browserRequests:browserCalls,offlineSteps:receipt.receiverSteps,coveragePages:receipt.pages,history:histories.length,nativePicker,diskFault,sourceObjects:receipt.sourceObjects,assetIndexEntries:receipt.assetIndexEntries,captureFile:receipt.captureFile,fileSha256:receipt.fileSha256,manifestSha256:receipt.manifestSha256,bytes:receipt.fileBytes,media:manifest.media.length,frames:manifest.frames.length,captureMs,lastSavedSteps,discarded,rangePages,rangeBytesSeen}));
 });
