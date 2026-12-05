@@ -34,10 +34,13 @@ function instrument(b){
           if(real.OBS_TEST_DIRECTORY_FAULT==='api')throw Error('sensitive provider detail');
           return target.list(...args).then(page=>{
             const [first,...rest]=page.objects;
-            const objects=real.OBS_TEST_DIRECTORY_FAULT==='order'?[first,first,...rest]:
+            const objects=real.OBS_TEST_DIRECTORY_FAULT==='duplicate'?[first,first,...rest]:
               [{key:first.key,etag:first.etag,size:first.size,version:''},...rest];
-            return {objects,truncated:page.truncated};
+            return {...page,objects};
           });
+        }
+        if(prop==='list'&&real.OBS_TEST_DIRECTORY_SHUFFLE&&!args[0].prefix){
+          return target.list({...args[0],limit:11}).then(page=>({...page,objects:page.objects.slice().reverse()}));
         }
         if(prop==='get'&&real.OBS_TEST_FAULT&&args[0]===real.OBS_TEST_FAULT)throw Error('synthetic private storage detail');
         return target[prop](...args);

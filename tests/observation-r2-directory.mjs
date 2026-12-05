@@ -1,5 +1,4 @@
-// Synthetic worker bindings only. Compare the production resume option with
-// the documented opaque cursor. Nothing here can address a hosted bucket.
+// Synthetic worker bindings only. Nothing here can address a hosted bucket.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -17,7 +16,7 @@ async function harness(t){
 }
 const key=n=>'delivery/v1/'+n.toString(16).padStart(64,'0')+'.json';
 await test('R2 metadata and partial-page boundary diagnostics refuse without emitting data',async t=>{
-  const {listAfter,describeListed,newScan,advanceScan,pageGraph}=await harness(t);
+  const {readDirectoryPage,describeListed,newScan,pageGraph}=await harness(t);
   const pin={key:key(0),etag:'opaque-etag',version:'opaque-version',size:0};
   let heads=0;
   const bucket={head:async()=>{heads++;return pin;}};
@@ -42,26 +41,98 @@ await test('R2 metadata and partial-page boundary diagnostics refuse without emi
   await refuses(()=>pageGraph({head:async()=>missing}).lookup(pin.key),'OBS_DIR_HEAD_VERSION');
   for(const [page,code] of [[null,'SHAPE'],[{objects:[],truncated:1},'TRUNCATED_FLAG'],
     [{objects:Array(129),truncated:true},'LIMIT'],[{objects:[],truncated:true},'NO_PROGRESS']]){
-    await refuses(()=>listAfter({list:async()=>page},''),'OBS_DIR_PAGE_'+code);
+    await refuses(()=>readDirectoryPage({list:async()=>page},newScan()),'OBS_DIR_PAGE_'+code);
   }
-  for(const [after,code] of [['','FIRST'],[key(4),'RESUME']]){
-    await refuses(()=>listAfter({list:async()=>{throw Error('private provider details');}},after),'OBS_DIR_LIST_API_'+code);
+  for(const [cursor,code] of [[null,'FIRST'],['opaque','RESUME']]){
+    await refuses(()=>readDirectoryPage({list:async()=>{throw Error('private provider details');}},{...newScan(),cursor}),'OBS_DIR_LIST_API_'+code);
   }
-  const shortPage={objects:[pin],truncated:true,cursor:'fixture'};
-  assert.equal(await listAfter({list:async()=>shortPage},''),shortPage);
-  const scan=newScan();advanceScan(scan,await describeListed(bucket,pin),true);
-  assert.throws(()=>advanceScan(scan,pin,false),{message:'OBS_DIR_ORDER_WITHIN_PAGE'});
-  assert.throws(()=>advanceScan(scan,pin,true),{message:'OBS_DIR_ORDER_BOUNDARY'});
 });
 
-await test('synthetic native R2 page sizes, startAfter and opaque cursor agree on every key and pin',async t=>{
-  const {listAfter,describeListed,advanceScan,newScan,photoRange}=await harness(t);
+const object=n=>({key:key(n),version:'v1',etag:'fixture',size:n});
+function scripted(pages){
+  let calls=0;
+  return {list:async options=>{
+    assert.deepEqual(Object.keys(options).sort(),options.cursor?['cursor','include','limit']:['include','limit']);
+    assert.equal(options.limit,128);assert.deepEqual(options.include,['httpMetadata','customMetadata']);
+    const i=options.cursor===undefined?0:pages.findIndex((_,n)=>options.cursor==='opaque:'+n);
+    assert(i>=0);const pins=pages[i].slice();
+    if(++calls%2)pins.reverse();
+    return {objects:pins,truncated:i+1<pages.length,...(i+1<pages.length?{cursor:'opaque:'+(i+1)}:{})};
+  },get calls(){return calls;}};
+}
+async function walk(api,bucket,batch){
+  let scan=api.newScan();const keys=[];
+  for(let step=0;!scan.done;step++){
+    assert(step<10000);const calls=bucket.calls;
+    const page=await api.readDirectoryPage(bucket,scan);
+    if(calls!==undefined)assert(bucket.calls-calls<=2);
+    if(page){
+      const slice=page.pins.slice(scan.offset,scan.offset+batch);
+      keys.push(...slice.map(pin=>pin.key));api.consumeDirectoryPage(scan,page,slice.length);
+    }
+    scan=JSON.parse(JSON.stringify(scan));
+  }
+  return {keys,count:scan.count,digest:scan.digest};
+}
+await test('opaque short pages, partial replay, interleaved boundaries, duplicates, drift and unusable cursors',async t=>{
+  const api=await harness(t);
+  // Force several short, interleaved pages. An overlap requires exact replay,
+  // including duplicates more than one page apart. Raw order varies per LIST.
+  const numbers=[[5,0,2],[7],[1,3,6],[8,4]];
+  const pages=numbers.map(group=>group.map(object));
+  const all=await walk(api,scripted(pages),128);
+  assert.deepEqual(all,await walk(api,scripted(pages),1));
+  assert.deepEqual([...all.keys].sort(),Array.from({length:9},(_,i)=>key(i)));
+  const ordered=numbers.flat().sort((a,b)=>a-b).map(object);
+  assert.deepEqual(await walk(api,scripted([ordered.slice(0,2),ordered.slice(2)]),3),
+    await walk(api,scripted([ordered.slice(0,5),ordered.slice(5)]),1));
+  await assert.rejects(()=>walk(api,scripted([[object(0)],[]]),1),{message:'OBS_DIR_PAGE_NO_PROGRESS'});
+  const copy=()=>structuredClone(pages);
+  for(const [i,n] of [[0,2],[1,2],[3,0]]){
+    const dupe=copy();dupe[i].push({...object(n),version:'different'});
+    await assert.rejects(()=>walk(api,scripted(dupe),1),{message:'OBS_DIR_DUPLICATE'});
+  }
+  for(const edit of [p=>p[0].shift(),p=>p[0].push(object(9)),p=>p[0][1].version='v2',p=>p[0][0].etag='changed']){
+    const changing=copy(),bucket=scripted(changing),scan=api.newScan();
+    const first=await api.readDirectoryPage(bucket,scan);api.consumeDirectoryPage(scan,first,1);
+    edit(changing);
+    await assert.rejects(()=>api.readDirectoryPage(bucket,scan),{message:'OBS_SOURCE_CHANGED'});
+    assert.notEqual((await walk(api,scripted(changing),2)).digest,all.digest);
+  }
+  const auditSource=copy(),audited=scripted(auditSource),scan=api.newScan();
+  for(let i=0;i<2;i++){const page=await api.readDirectoryPage(audited,scan);api.consumeDirectoryPage(scan,page,page.pins.length);}
+  auditSource[0][0].version='replaced';
+  assert.equal(await api.readDirectoryPage(audited,scan),null);
+  await assert.rejects(()=>api.readDirectoryPage(audited,scan),{message:'OBS_SOURCE_CHANGED'});
+  const stable={objects:[object(0)],truncated:true,cursor:'resume'};
+  for(const cursor of ['',null,{},'resume']){
+    await assert.rejects(()=>api.readDirectoryPage({list:async()=>({...stable,cursor})},{...api.newScan(),cursor:'resume'}),{message:'OBS_DIR_CURSOR'});
+  }
+  const pending=api.newScan(),first=await api.readDirectoryPage({list:async()=>stable},pending);
+  api.consumeDirectoryPage(pending,first,0);
+  await assert.rejects(()=>api.readDirectoryPage({list:async()=>({...stable,cursor:'moved'})},pending),{message:'OBS_SOURCE_CHANGED'});
+  const cycle={list:async({cursor})=>({objects:[object(cursor==='B'?2:1)],truncated:true,cursor:cursor==='B'?'A':'B'})};
+  await assert.rejects(()=>walk(api,cycle,1),{message:'OBS_DIR_DUPLICATE'});
+});
+
+await test('native R2 opaque cursor with partial consumption visits every key and pin',async t=>{
+  const api=await harness(t),{describeListed,photoRange}=api;
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-native-r2-'));
-  const mf=new Miniflare({cf:false,modules:true,script:'export default {fetch(){return new Response(null,{status:404})}}',
+  const mf=new Miniflare({cf:false,modules:true,script:`export default {async fetch(request,env){
+      const page=await env.SYNTHETIC.list(await request.json());
+      return Response.json({truncated:page.truncated,cursor:page.cursor,delimitedPrefixes:page.delimitedPrefixes,
+        objects:page.objects.map(({key,version,etag,size,httpMetadata,customMetadata})=>({key,version,etag,size,httpMetadata,customMetadata}))});
+    }}`,
     compatibilityDate:'2026-05-15',defaultPersistRoot:root,cachePersist:false,host:'127.0.0.1',port:0,log:new Log(LogLevel.NONE),
     r2Buckets:['SYNTHETIC'],outboundService:()=>new Response(null,{status:403})});
   t.after(async()=>{await mf.dispose();await fs.rm(root,{recursive:true,force:true});});
   const bucket=await mf.getR2Bucket('SYNTHETIC');
+  // Serialize the native LIST inside workerd. Passing its object proxies to
+  // Node would make each metadata property access a separate emulator RPC.
+  const nativeList={list:async options=>{
+    const response=await mf.dispatchFetch('http://synthetic.invalid/',{method:'POST',body:JSON.stringify(options)});
+    assert.equal(response.status,200);return response.json();
+  }};
   let count=0;
   for(const size of [0,1,127,128,129,257]){
     while(count<size){
@@ -71,20 +142,12 @@ await test('synthetic native R2 page sizes, startAfter and opaque cursor agree o
       count=end;
     }
     const want=Array.from({length:size},(_,i)=>key(i));
-    for(const mode of ['cursor','startAfter','partial']){
-      const scan=newScan(),keys=[];let cursor;
-      do{
-        const page=mode==='cursor'?await bucket.list({limit:128,cursor,include:['httpMetadata','customMetadata']}):await listAfter(bucket,scan.after);
-        const slice=mode==='partial'?page.objects.slice(0,7):page.objects;
-        for(const [index,obj] of slice.entries()){
-          const pin=await describeListed(bucket,obj);advanceScan(scan,pin,index===0);keys.push(pin.key);
-          assert.equal(pin.type,'application/json');assert.equal(pin.customMetadata.createdBy,'fixture');
-          if(index===0){const head=await bucket.head(pin.key);assert.equal(pin.version,head.version);assert.equal(pin.etag,head.etag);}
-        }
-        if(slice.length===page.objects.length&&!page.truncated)break;
-        if(mode==='cursor'){assert(page.cursor);cursor=page.cursor;}
-      }while(keys.length<=size);
-      assert.deepEqual(keys,want);
+    const whole=await walk(api,nativeList,128),partial=await walk(api,nativeList,7);
+    assert.deepEqual(partial,whole);assert.deepEqual(whole.keys,want);
+    if(size){
+      const first=await api.readDirectoryPage(nativeList,api.newScan()),pin=first.pins[0],head=await bucket.head(pin.key);
+      assert.equal(pin.type,'application/json');assert.equal(pin.customMetadata.createdBy,'fixture');
+      assert.equal(pin.version,head.version);assert.equal(pin.etag,head.etag);
     }
   }
   const previous=await describeListed(bucket,await bucket.head(key(0)));
