@@ -25,6 +25,17 @@ public static class SyntheticWindows {
     [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent,IntPtr child);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dlg,int id);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct Pt { public int X,Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt p);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flag,uint dx,uint dy,uint data,UIntPtr extra);
+    public static bool ClickBrowser(int x,int y,int browser){
+        IntPtr h=WindowFromPoint(new Pt {X=x,Y=y});uint pid;
+        GetWindowThreadProcessId(h,out pid);
+        if(pid!=browser || !SetCursorPos(x,y))return false;
+        mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
+        return true;
+    }
     public static string Class(IntPtr h){var s=new StringBuilder(100);GetClassName(h,s,100);return s.ToString();}
     public static IntPtr[] Owned(int browser) {
         var outp=new List<IntPtr>();
@@ -122,17 +133,31 @@ if($idok -ne [IntPtr]::Zero -and [SyntheticWindows]::Class($idok) -eq 'Button' -
   Press $button
 }
 'Native Windows folder selected'
-# A new browser profile can also show a browser-chrome permission prompt.
-$deadline=[DateTime]::UtcNow.AddSeconds(5)
+# An owned visible permission prompt must receive a genuine mouse click.
+# UIA Invoke can return success while Chromium retains the native prompt.
+$deadline=[DateTime]::UtcNow.AddSeconds(8)
+$clicked=@();$seen=@()
 do{
-  foreach($win in $A::RootElement.FindAll($tree::Children,$proc)){
-    if($win.Current.ClassName -ne 'Chrome_WidgetWin_1'){continue}
-    foreach($label in @('Allow','Edit files','Allow this time','Allow on every visit')){
-      $button=Find-Control $win $A::NameProperty $label
-      if($button -and $button.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $button.Current.IsEnabled -and !$button.Current.IsOffscreen){
-        Press $button; 'Synthetic browser file consent accepted'; return
+  foreach($h in [SyntheticWindows]::Owned($BrowserPid)){
+    $win=$A::FromHandle($h)
+    if([SyntheticWindows]::Class($h) -ne 'Chrome_WidgetWin_1'){continue}
+    $controls=$win.FindAll($tree::Descendants,[Windows.Automation.Condition]::TrueCondition)
+    foreach($control in $controls){
+      if($control.Current.IsOffscreen -or !$control.Current.IsEnabled){continue}
+      $role=$control.Current.ControlType.ProgrammaticName
+      $name=$control.Current.Name
+      if($role -notmatch 'Button|MenuItem|Alert|Text'){continue}
+      if($name -match 'allow|file|capture|folder|directory|permission|confirm|access'){ $label=($role+':'+$name) -replace '[\r\n]+',' '; $seen+=$label.Substring(0,[Math]::Min(90,$label.Length)) }
+      if($name -notmatch '^(Allow|Edit files|Allow this time|Allow once|Allow on every visit|Allow while visiting the site|Allow while visiting)$' -or $role -notmatch 'Button|MenuItem'){continue}
+      $rect=$control.Current.BoundingRectangle
+      if($rect.IsEmpty -or $rect.Width -lt 3 -or $rect.Height -lt 3){continue}
+      $x=[int]($rect.Left+$rect.Width/2);$y=[int]($rect.Top+$rect.Height/2)
+      $signature=$role+':'+$name+'@'+$x+','+$y
+      if($clicked -notcontains $signature -and [SyntheticWindows]::ClickBrowser($x,$y,$BrowserPid)){
+        $clicked+=$signature;Write-Output ('Clicked native browser control: '+$role+' '+$name);Start-Sleep -Milliseconds 350;break
       }
     }
   }
-  Start-Sleep -Milliseconds 200
+  Start-Sleep -Milliseconds 180
 }until([DateTime]::UtcNow -gt $deadline)
+Write-Output ('Synthetic permission labels: '+((@($seen | Select-Object -Unique -Last 14)) -join '|'))
