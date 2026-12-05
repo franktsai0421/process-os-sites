@@ -36,6 +36,7 @@ public static class SyntheticWindows {
         mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
         return true;
     }
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     public static string Class(IntPtr h){var s=new StringBuilder(100);GetClassName(h,s,100);return s.ToString();}
     public static IntPtr[] Owned(int browser) {
         var outp=new List<IntPtr>();
@@ -53,6 +54,7 @@ public static class SyntheticWindows {
     }
 }
 '@
+$null=[SyntheticWindows]::SetProcessDPIAware()
 $deadline=[DateTime]::UtcNow.AddSeconds(15)
 $diagnostics=@()
 do {
@@ -136,7 +138,7 @@ if($idok -ne [IntPtr]::Zero -and [SyntheticWindows]::Class($idok) -eq 'Button' -
 # An owned visible permission prompt must receive a genuine mouse click.
 # UIA Invoke can return success while Chromium retains the native prompt.
 $deadline=[DateTime]::UtcNow.AddSeconds(8)
-$clicked=@();$seen=@()
+$attempts=0;$seen=@();$firstSeen=$null
 do{
   foreach($h in [SyntheticWindows]::Owned($BrowserPid)){
     $win=$A::FromHandle($h)
@@ -152,10 +154,22 @@ do{
       $rect=$control.Current.BoundingRectangle
       if($rect.IsEmpty -or $rect.Width -lt 3 -or $rect.Height -lt 3){continue}
       $x=[int]($rect.Left+$rect.Width/2);$y=[int]($rect.Top+$rect.Height/2)
-      $signature=$role+':'+$name+'@'+$x+','+$y
-      if($clicked -notcontains $signature -and [SyntheticWindows]::ClickBrowser($x,$y,$BrowserPid)){
-        $clicked+=$signature;Write-Output ('Clicked native browser control: '+$role+' '+$name);Start-Sleep -Milliseconds 350;break
+      if($null -eq $firstSeen){$firstSeen=[DateTime]::UtcNow;continue}
+      # Chromium intentionally ignores input very soon after a sensitive
+      # prompt appears. Wait for a stable visible prompt before acting.
+      if(([DateTime]::UtcNow-$firstSeen).TotalMilliseconds -lt 1300){continue}
+      if($attempts -ge 3){continue}
+      $attempts++
+      if($attempts -eq 1){
+        if([SyntheticWindows]::ClickBrowser($x,$y,$BrowserPid)){Write-Output ('Clicked settled native prompt: '+$name)}
+      }else{
+        $control.SetFocus();Start-Sleep -Milliseconds 150
+        $focus=$A::FocusedElement
+        if($focus.Current.Name -eq $name -and $focus.Current.ControlType -eq $control.Current.ControlType -and [SyntheticWindows]::GetForegroundWindow() -in [SyntheticWindows]::Owned($BrowserPid)){
+          [System.Windows.Forms.SendKeys]::SendWait(' ');Write-Output ('Activated focused native prompt: '+$name)
+        }
       }
+      Start-Sleep -Milliseconds 850;break
     }
   }
   Start-Sleep -Milliseconds 180
