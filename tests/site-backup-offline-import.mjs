@@ -85,6 +85,21 @@ export async function offlineImport(t,{isolated,ok},large=false,codec=null){
     // Two independent intents can share the exact source and media. Canceling
     // one after a private PUT must not reclaim the other job's versions.
     if(records){
+      // Two histories have the same decoded content but distinct verified
+      // physical bytes. Reordering stable IDs while editing their parent
+      // must preserve each member's own reference.
+      const putRecord=async raw=>{
+        const sha256=sha(raw),key='state-records/v1/'+sha256+'.json';
+        await site.bucket.put(key,raw);return {key,sha256};
+      };
+      const refs=await Promise.all(['{ "approved" : true }','{ "approved": true }'].map(putRecord));
+      const e=structuredClone(original);
+      e.__processRecords.values.syntheticHistory=await putRecord(JSON.stringify({versions:refs.map((ref,i)=>({id:String(i),snapshot:{__immutableBody:ref}}))}));
+      const state=await catalog.maintenanceState(JSON.stringify(e),site.bucket),h=JSON.parse(state.values.syntheticHistory);
+      h.versions.reverse();h.note='edit in same aggregate';
+      const written=JSON.parse(await state.encode({...state.values,syntheticHistory:JSON.stringify(h)}));
+      const currentAggregate=await getJson(written.__processRecords.values.syntheticHistory.key);
+      assert.deepEqual(currentAggregate.versions.map(v=>v.snapshot.__immutableBody),refs.toReversed());
       const m=structuredClone(original);m.__processRecords.legacySources.syntheticHistory={key:historyPath,sha256:'0'.repeat(64)};
       await assert.rejects(catalog.maintenanceState(JSON.stringify(m),site.bucket),/PREP_SOURCE_REF/);
       const tooMany=structuredClone(original);
