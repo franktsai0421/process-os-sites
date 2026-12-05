@@ -1,6 +1,7 @@
 const api='/api/site-backup?action=',tail='\nPROCESS-OS-BACKUP-COMPLETE/2\n';
 const t=(zh,vi)=>document.documentElement.lang.startsWith('vi')?vi:zh;
 let instance;
+const safeRun=id=>typeof id==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)?id:'';
 function element(tag,text,cls){
   const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;
 }
@@ -9,7 +10,10 @@ function button(text,click,secondary=false){
 }
 async function request(action,options={}){
   const response=await fetch(api+action,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
-  if(!response.ok){const info=await response.json().catch(()=>({}));throw Error(info.error||String(response.status));}
+  if(!response.ok){
+    const info=await response.json().catch(()=>({})),error=Error(info.error||(action==='export'?'BACKUP_EXPORT_HTTP_'+response.status:String(response.status)));
+    error.run=safeRun(response.headers.get('X-Backup-Run'));throw error;
+  }
   return response;
 }
 export async function mountBackup(host){
@@ -91,11 +95,15 @@ export async function mountBackup(host){
     if(busy||!current())return;busy=true;controls();
     status.textContent=action==='restore'?t('正在驗證與還原，請保留此頁。','Đang kiểm tra và khôi phục, hãy giữ trang mở.'):t('正在檢查資料與附件…','Đang kiểm tra dữ liệu và tệp…');
     const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(10*60*1000)]);
+    let exportRun='',receiving=false;
     try{
       if(action==='export'){
-        const response=await request('export',{method:'POST',signal}),blob=await response.blob();
+        const response=await request('export',{method:'POST',signal});
+        exportRun=safeRun(response.headers.get('X-Backup-Run'));receiving=true;
+        if(current())status.textContent=t('正在接收備份檔案…','Đang nhận tệp sao lưu…');
+        const blob=await response.blob();
         if(!current())return;
-        if(await blob.slice(-tail.length).text()!==tail)throw Error('BACKUP_TRUNCATED');
+        if(String(blob.size)!==response.headers.get('X-Backup-Bytes')||await blob.slice(-tail.length).text()!==tail)throw Error('BACKUP_TRUNCATED');
         const link=element('a'),href=URL.createObjectURL(blob);link.href=href;link.download='ProcessOS-'+new URL(state.site).hostname+'-'+new Date().toISOString().slice(0,10)+'.backup';link.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
         const now=new Date().toISOString();receipt.textContent=now;try{localStorage.setItem(statusKey,now);}catch{}
         status.textContent=t('完整檔案已交給瀏覽器下載。','Đã chuyển tệp đầy đủ cho trình duyệt tải xuống.')+' '+t('清單 SHA-256','SHA-256 danh mục')+' '+response.headers.get('X-Backup-Manifest');
@@ -111,7 +119,14 @@ export async function mountBackup(host){
         }else{preview=null;submitted=false;state.freshConfigured=false;status.textContent=t('隔離站點已完成還原。','Đã khôi phục trang cô lập.');}
       }
     }catch(error){
-      if(current())status.textContent=(submitted?t('還原結果尚待確認；請重新開啟站點核對，勿重送。','Chưa xác minh kết quả. Mở lại trang để kiểm tra trước khi thử lại.'):t('無法完成。','Không thể hoàn tất.'))+' '+(/^[A-Z0-9_]+$/.test(error.message)?error.message:'');
+      let code=/^[A-Z0-9_]+$/.test(error.message)?error.message:'';
+      if(action==='export'){
+        if(signal.reason?.name==='TimeoutError')code='BACKUP_EXPORT_TIMEOUT';
+        else if(!code)code=receiving?'BACKUP_EXPORT_STREAM_INTERRUPTED':'BACKUP_EXPORT_REQUEST_INTERRUPTED';
+        exportRun=exportRun||safeRun(error.run);
+        if(exportRun)code+=' · '+t('追蹤碼','Mã tra cứu')+' '+exportRun;
+      }
+      if(current())status.textContent=(submitted?t('還原結果尚待確認；請重新開啟站點核對，勿重送。','Chưa xác minh kết quả. Mở lại trang để kiểm tra trước khi thử lại.'):t('無法完成。','Không thể hoàn tất.'))+' '+code;
       if(action!=='export')preview=null;
     }finally{busy=false;if(current())controls();}
   }

@@ -11,6 +11,8 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {build} from 'esbuild';
 import {Miniflare,Log,LogLevel} from 'miniflare';
 import {columns,inspectBackupSchema,limits,openArchive} from '../lib/site-backup-format.mjs';
+import {createExportTrace} from '../lib/site-backup-trace.mjs';
+import {exportProbe} from './site-backup-export-probe.mjs';
 import {portableJson} from '../lib/site-backup-graph.mjs';
 import {denyLocalWorkerOutbound} from '../lib/local-worker-outbound.mjs';
 
@@ -30,18 +32,19 @@ function pausePhotoBody(){
       'export async function readPhotoUpload(...args){const bytes=await read(...args);await env.TEST_PAUSE.fetch("https://barrier.invalid");return bytes;}'}));
   }};
 }
-async function isolated(t,name,bindings={},pause){
+async function isolated(t,name,bindings={},pause,probe=false){
   const project='appgprj_synthetic_'+name,origin='https://'+name+'.synthetic.invalid';
   const imports=routeFiles.map((r,i)=>'import * as r'+i+' from "./app/api/'+r+'/route.ts";').join('\n');
   const entry=imports+'\nimport {GET as companyAsset} from "./app/process/iqc-media/[...asset]/route.ts";\nimport {proxy} from "./proxy.ts";\nimport {problemZip} from "./lib/problem-export.ts";\nimport {encodeChunkedValues} from "./lib/state-chunks.ts";import {encodeRecordValues} from "./lib/state-records.ts";'+
     'const routes={'+routeFiles.map((r,i)=>JSON.stringify('/api/'+r)+':r'+i).join(',')+'};'+
     'export default {async fetch(req,env){const p=new URL(req.url).pathname;'+
+    (probe?'if(p==="/synthetic/metrics")return Response.json(globalThis.backupProbe);':'')+
     'if(p==="/synthetic/report")return new Response((await problemZip(await req.json(),"access",new Set(),()=>{throw Error("unexpected image")})).bytes);'+
     'if(p==="/synthetic/chunked")return new Response(await encodeChunkedValues(env.STATE_ARCHIVE,await req.json()));'+
     'if(p==="/synthetic/encode")return new Response(await encodeRecordValues(env.STATE_ARCHIVE,await req.json()));'+
     'const refused=await proxy(req);if(refused)return refused;if(p.startsWith("/process/iqc-media/")&&req.method==="GET")return companyAsset(req);return routes[p]?.[req.method]?.(req)??new Response(null,{status:404});}}';
   const result=await build({stdin:{contents:entry,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',target:'es2022',external:['cloudflare:workers','node:*'],write:false,logLevel:'silent',
-    plugins:[{name:'synthetic-site-id',setup(b){b.onLoad({filter:/[\\/]\.openai[\\/]hosting\.json$/},()=>({loader:'json',contents:JSON.stringify({project_id:project,d1:'DB',r2:'STATE_ARCHIVE'})}));}},...(pause?[pausePhotoBody()]:[])]});
+    plugins:[{name:'synthetic-site-id',setup(b){b.onLoad({filter:/[\\/]\.openai[\\/]hosting\.json$/},()=>({loader:'json',contents:JSON.stringify({project_id:project,d1:'DB',r2:'STATE_ARCHIVE'})}));}},...(pause?[pausePhotoBody()]:[]),...(probe?[exportProbe]:[])]});
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'site-backup-worker-'));
   const values={PROCESS_SESSION_SECRET:secret(),PROCESS_IMPORT_OWNER_ID:'frank',PROCESS_PROGRAM_COMMIT:program,
     PROCESS_SESSION_REVOCATION_ENABLED:'1',PROCESS_RELEASE_DISABLED:'true',DEMO_LOGIN_ENABLED:'false',PIECE_CALIBRATION_ENABLED:'1',...bindings};
@@ -529,4 +532,94 @@ await test('aggregate over 128 MiB exports, previews and restores through file s
    assert.equal(hash(await (await dst.bucket.get(ref.key)).text()),expected.get(row.id));
   }
   t.diagnostic(JSON.stringify({archiveBytes:length,historicalFrameChainsVerified:rows.length}));
+});
+
+await test('export phase diagnostics are bounded, private, correlated and distinguish faults across headers',async t=>{
+  const src=await isolated(t,'diagnostics',{},null,true),sample=await seed(src),owner=await src.cookie('frank',sample.password);
+  const start=()=>src.send(api+'export',{method:'POST',cookie:owner}),metrics=async()=>(await src.send('/synthetic/metrics')).json();
+  const manager=await src.cookie('manager',sample.password);
+  const no=await src.send(api+'export',{method:'POST',cookie:manager});await refused(no,403);
+  assert.equal((await metrics()).events.length,0);
+  const response=await ok(await start()),run=response.headers.get('X-Backup-Run'),blob=Buffer.from(await response.arrayBuffer());
+  const {events,pre,stream,peakGets}=await metrics();
+  const stages=['database','inventory','graph','media','manifest','stream','completion'];
+  assert.deepEqual(events.filter(e=>e.status==='started').map(e=>e.phase),stages);
+  assert.deepEqual(events.filter(e=>e.status==='finished').map(e=>e.phase),stages);
+  const fields=['event','run','phase','status','phaseMs','elapsedMs','d1Calls','d1Statements','r2Lists','listed','r2Gets','readBytes','documents','media','archiveBytes'];
+  for(const e of events){
+    assert.deepEqual(Object.keys(e).sort(),[...fields].sort());assert.equal(e.run,run);
+    for(const name of fields.slice(4))assert(Number.isSafeInteger(e[name])&&e[name]>=0);
+  }
+  const finish=events.filter(e=>e.status==='finished'),sum=(name)=>finish.reduce((n,e)=>n+e[name],0);
+  assert.equal(sum('archiveBytes'),blob.length);assert.equal(sum('r2Gets'),pre.gets+stream.gets);
+  assert.equal(sum('d1Statements'),pre.statements+stream.statements);assert(peakGets>=2&&peakGets<=4);
+  // Two 1.1 MiB assets cannot overlap; a single 2.1 MiB asset must run alone.
+  for(const [i,size] of [1100000,1100000,2200000].entries()){
+    const raw=JSON.stringify({id:i,description:'x'.repeat(size)});
+    await src.bucket.put('company-assets/objects/'+hash(raw),raw,{httpMetadata:{contentType:'application/json'}});
+  }
+  await src.config({PROBE_BYTES:'1'});
+  await (await ok(await start())).arrayBuffer();
+  const sizes=await metrics();assert(sizes.peakOverlappingBytes>0&&sizes.peakOverlappingBytes<=2*1024**2);
+  assert.equal(sizes.largeReads,2);
+  await src.config({PROBE_BYTES:''});
+  for(const [fault,code] of [['query','BACKUP_DATABASE_QUERY'],['shape','BACKUP_DATABASE_RESULT']]){
+    await src.config({PROBE_FAULT:fault});await refused(await start(),503,code);
+    const last=(await metrics()).events.at(-1);assert.equal(last.phase,'database');assert.equal(last.error,code);
+  }
+  for(const phase of ['inventory','graph','media']){
+    await src.config({PROBE_FAULT:phase});const failed=await start();assert.equal(failed.status,503);
+    const failure=await failed.json();assert.equal(failure.error,'BACKUP_EXPORT_'+phase.toUpperCase()+'_FAILED');
+    const last=(await metrics()).events.at(-1);assert.equal(last.run,failed.headers.get('X-Backup-Run'));assert.equal(last.phase,phase);
+    assert.equal(last.status,'failed');assert.equal(last.error,failure.error);
+  }
+  for(const phase of ['stream','completion']){
+    await src.config({PROBE_FAULT:phase});const broken=await ok(await start());
+    const short=await broken.arrayBuffer().catch(()=>null);
+    if(short)assert(short.byteLength<Number(broken.headers.get('X-Backup-Bytes')));
+    const last=(await metrics()).events.at(-1);assert.equal(last.phase,phase);
+    assert.equal(last.error,'BACKUP_EXPORT_'+phase.toUpperCase()+'_FAILED');
+    assert(!JSON.stringify(last).includes('private provider'));
+  }
+  await src.config({PROBE_FAULT:'',PROBE_RACE:'empty'});await refused(await start(),409,'BACKUP_SOURCE_CHANGED');
+  await src.db.prepare('DELETE FROM web_feedback_store').run();
+  await src.config({PROBE_RACE:'bytes'});await refused(await start(),409,'BACKUP_SOURCE_CHANGED');
+});
+
+await test('measure isolated export phases',{skip:process.env.BACKUP_EXPORT_BENCH!=='1'},async t=>{
+  const delay=Number(process.env.BACKUP_BENCH_DELAY_MS||0);
+  assert(Number.isSafeInteger(delay)&&delay>=0&&delay<=50);
+  const src=await isolated(t,'bench',{PROBE_DELAY:delay},null,true),sample=await seed(src),owner=await src.cookie('frank',sample.password);
+  await addLargeHistory(src,sample);
+  const sharp=(await import('sharp')).default;
+  for(let i=0;i<220;i++){
+    const png=await sharp({create:{width:32,height:32,channels:3,background:{r:i,g:32,b:128}}}).png().toBuffer();
+    await src.bucket.put('routine-iqc/photos/'+hash(png),png,{httpMetadata:{contentType:'image/png'}});
+  }
+  for(let i=0;i<18;i++){
+    let state=i+1;const pixels=Buffer.alloc(768*768*3);
+    for(let n=0;n<pixels.length;n++){state^=state<<13;state^=state>>>17;state^=state<<5;pixels[n]=state&255;}
+    const data=await sharp(pixels,{raw:{width:768,height:768,channels:3}}).jpeg({quality:84}).toBuffer();
+    await src.bucket.put('iqc/photos/'+hash(data),data,{httpMetadata:{contentType:'image/jpeg'}});
+    if(i<6)await src.bucket.put('tooling/photos/'+hash(data),data,{httpMetadata:{contentType:'image/jpeg'}});
+  }
+  for(let i=0;i<730;i++)await src.bucket.put('delivery/v1/'+hash('projection'+i)+'.json','{}',{httpMetadata:{contentType:'application/json'}});
+  for(let i=0;i<3;i++){
+    const start=performance.now(),r=await ok(await src.send(api+'export',{method:'POST',cookie:owner})),headers=performance.now();
+    const archive=Buffer.from(await r.arrayBuffer()),elapsed=Math.round(performance.now()-start);
+    assert(archive.subarray(-30).toString().endsWith('PROCESS-OS-BACKUP-COMPLETE/2\n'));
+    const {pre,stream,peakGets,events}=await (await src.send('/synthetic/metrics')).json();
+    t.diagnostic(JSON.stringify({delay,bytes:archive.length,headersMs:Math.round(headers-start),elapsedMs:elapsed,pre,stream,peakGets,
+      phases:Object.fromEntries(events.filter(e=>e.status==='finished').map(e=>[e.phase,e.phaseMs]))}));
+  }
+});
+
+await test('export trace caps progress messages, emits cancellation once and drops arbitrary provider text',()=>{
+  let clock=0;const events=[],trace=createExportTrace({now:()=>clock,write:e=>events.push(e)});
+  trace.begin('inventory');
+  for(let i=0;i<50;i++){clock+=15001;trace.progress();}
+  assert.equal(events.filter(e=>e.status==='progress').length,8);
+  trace.cancel();trace.begin('completion');trace.cancel();trace.finish();trace.progress();
+  assert.equal(events.at(-1).status,'cancelled');assert.equal(events.length,10);
+  assert.equal(trace.fail(Error('BACKUP_UNTRUSTED_PRIVATE_TEXT')).message,'BACKUP_EXPORT_INVENTORY_FAILED');
 });

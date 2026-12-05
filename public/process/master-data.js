@@ -362,7 +362,7 @@
       content.replaceChildren();
       dataError=null;
       const generation=deliveryGeneration;
-      dataReady=import('./site-backup.mjs?v=20261204-stream-v2').then(page=>{
+      dataReady=import('./site-backup.mjs?v=20261205-backup-trace').then(page=>{
         if(ownsDelivery(generation)&&content.isConnected&&content.dataset.activeTab===tab&&window.ProcessSync?.features?.siteBackup===true)return page.mountBackup(content);
       }).catch(error=>{if(ownsDelivery(generation)){dataError=error;content.textContent=document.documentElement.lang==='vi'?'Không tải được trang sao lưu.':'無法載入備份頁面。';}});
       bindTabButtons();return;
