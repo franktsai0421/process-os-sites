@@ -48,6 +48,10 @@ async function observe(handle,req,env,project){
     prepare(sql){phase.statements++;return env.DB.prepare(sql);},
     async batch(statements){
       phase.batches++;
+      if(phase===stats.pre&&phase.batches===2){
+        if(env.PROBE_FAULT==='query')return statements.map(()=>({success:false,results:[]}));
+        if(env.PROBE_FAULT==='shape')return statements.map(()=>({success:true,results:[{n:'private detail',bytes:0}]}));
+      }
       // Change the table between admission counts and its guarded fetch.
       if(phase===stats.pre&&phase.batches===3&&env.PROBE_RACE){
         if(env.PROBE_RACE==='empty')await env.DB.prepare("INSERT INTO web_feedback_store VALUES (1,1,'{}')").run();

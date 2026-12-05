@@ -563,6 +563,10 @@ await test('export phase diagnostics are bounded, private, correlated and distin
   const sizes=await metrics();assert(sizes.peakOverlappingBytes>0&&sizes.peakOverlappingBytes<=2*1024**2);
   assert.equal(sizes.largeReads,2);
   await src.config({PROBE_BYTES:''});
+  for(const [fault,code] of [['query','BACKUP_DATABASE_QUERY'],['shape','BACKUP_DATABASE_RESULT']]){
+    await src.config({PROBE_FAULT:fault});await refused(await start(),503,code);
+    const last=(await metrics()).events.at(-1);assert.equal(last.phase,'database');assert.equal(last.error,code);
+  }
   for(const phase of ['inventory','graph','media']){
     await src.config({PROBE_FAULT:phase});const failed=await start();assert.equal(failed.status,503);
     const failure=await failed.json();assert.equal(failure.error,'BACKUP_EXPORT_'+phase.toUpperCase()+'_FAILED');

@@ -28,7 +28,7 @@ V149 在共享 TEST 曾回 HTTP 503，該次平台顯示經過 223.262 秒、CPU
 
 日誌只記錄每階段的開始、完成、失敗或取消，以及經過毫秒數、D1 呼叫／語句數、R2 LIST／GET、列舉筆數、成功讀取 bytes、已處理文件／媒體數及交給串流的檔案 bytes。計數每階段歸零，授權查詢另行進行。每階段最多八筆進度事件，間隔至少 15 秒，在讀取返回時更新。這些是經過時間；Worker CPU 另看平台紀錄。伺服器完成不能取代瀏覽器的長度與尾標核對。
 
-完整性或權限拒絕保留原錯誤碼。可捕捉、未分類的內部例外映射為 `BACKUP_EXPORT_<階段>_FAILED`。標頭送出後，瀏覽器可能看到 `BACKUP_TRUNCATED` 或 `BACKUP_EXPORT_STREAM_INTERRUPTED`。平台硬性中止可能沒有最後一則事件，或無法提供應用日誌；此時只能說明已看到哪個階段。授權檢視 Sites Worker 日誌時需包含 info 等級，依 `run` 和時間核對。程式不將追蹤資料寫入 D1 或 R2。
+完整性或權限拒絕保留原錯誤碼。D1 批次拒絕或回應結構無法辨識，分別回傳 503 與 `BACKUP_DATABASE_QUERY` 或 `BACKUP_DATABASE_RESULT`。可捕捉、未分類的內部例外映射為 `BACKUP_EXPORT_<階段>_FAILED`。標頭送出後，瀏覽器可能看到 `BACKUP_TRUNCATED` 或 `BACKUP_EXPORT_STREAM_INTERRUPTED`。平台硬性中止可能沒有最後一則事件，或無法提供應用日誌；此時只能說明已看到哪個階段。授權檢視 Sites Worker 日誌時需包含 info 等級，依 `run` 和時間核對。程式不將追蹤資料寫入 D1 或 R2。
 
 ### 唯讀資料表檢查
 
