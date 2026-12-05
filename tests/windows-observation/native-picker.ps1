@@ -18,6 +18,8 @@ public static class SyntheticWindows {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint how);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr w,string value);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
     public static string Class(IntPtr h){var s=new StringBuilder(100);GetClassName(h,s,100);return s.ToString();}
     public static IntPtr[] Owned(int browser) {
         var outp=new List<IntPtr>();
@@ -52,7 +54,17 @@ if(!$dlg){
   throw ('No owned native dialog; session='+[Diagnostics.Process]::GetCurrentProcess().SessionId+'; interactive='+[Environment]::UserInteractive+'; ownedVisibleKinds='+(($diagnostics | Select-Object -Unique) -join ','))
 }
 function Find-Control($Parent,$Property,$Value){return $Parent.FindFirst($tree::Descendants,[Windows.Automation.PropertyCondition]::new($Property,$Value))}
-function Press($Element){$Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
+function Press($Element){
+  $h=[IntPtr]$Element.Current.NativeWindowHandle
+  if($h -ne [IntPtr]::Zero -and [SyntheticWindows]::Class($h) -eq 'Button'){
+    if(![SyntheticWindows]::PostMessage($h,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Native button did not accept click'}
+    return
+  }
+  $pattern=$null
+  if($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){$pattern.Invoke();return}
+  if($Element.TryGetCurrentPattern([Windows.Automation.LegacyIAccessiblePattern]::Pattern,[ref]$pattern)){$pattern.DoDefaultAction();return}
+  throw ('No accessible action for owned button '+$Element.Current.Name+' / '+$Element.Current.ClassName)
+}
 if($Mode -eq 'cancel'){
   $button=Find-Control $dlg $A::AutomationIdProperty '2'
   if(!$button -or $button.Current.Name -notmatch 'Cancel'){throw 'No native Cancel button'}
@@ -63,7 +75,14 @@ if(!(Test-Path -LiteralPath $directory -PathType Container)){throw 'Private synt
 $edits=$dlg.FindAll($tree::Descendants,[Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty,[Windows.Automation.ControlType]::Edit))
 $edit=@($edits | Where-Object {$_.Current.Name -match '^(Folder|File name)(:|$)' -or $_.Current.AutomationId -eq '1148'}) | Select-Object -First 1
 if(!$edit){throw ('Folder field missing; synthetic edit labels: '+[string]::Join('|',@($edits | ForEach-Object {$_.Current.Name+'#'+$_.Current.AutomationId})))}
-$edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($directory)
+$value=$null
+if($edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)){
+  $value.SetValue($directory)
+}else{
+  $h=[IntPtr]$edit.Current.NativeWindowHandle
+  if($h -eq [IntPtr]::Zero -or [SyntheticWindows]::Class($h) -ne 'Edit'){throw 'Expected a native folder path edit'}
+  $null=[SyntheticWindows]::SendMessage($h,0x000C,[IntPtr]::Zero,$directory)
+}
 $button=Find-Control $dlg $A::AutomationIdProperty '1'
 if(!$button -or $button.Current.Name -notmatch 'Open|Select Folder|Choose Folder'){throw 'Native folder confirmation missing'}
 Press $button
