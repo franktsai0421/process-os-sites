@@ -794,10 +794,6 @@ await test('read-only fallback route binds owner, pages, destination and verifie
         const reply=JSON.parse(raw);jobId??=reply.id;assert.equal(reply.id,jobId);
         if(reply.page?.kind==='media-range'){
           assert.equal(reply.page.digest,hash(Buffer.from(reply.page.body,'base64')));
-          if(nativePicker&&!diskFault&&reply.page.offset===2*1024**2){
-            const name=(await fs.readdir(picked)).find(k=>k.startsWith('.process-observation-'));
-            writableDir=path.join(picked,name);await fs.chmod(writableDir,0o500);diskFault=true;
-          }
           if(reply.page.offset===512*1024&&discarded<3){discarded++;return route.abort('failed');}
           rangePages++;rangeBytesSeen+=Buffer.from(reply.page.body,'base64').length;
         }
@@ -834,10 +830,22 @@ await test('read-only fallback route binds owner, pages, destination and verifie
     assert.equal(saved.id,jobId);assert(saved.steps>=8&&saved.segments>0);lastSavedSteps=saved.steps;
     const beforeReload=seen.length;await page.reload();await page.locator('#start').waitFor();
     assert.deepEqual(seen.slice(beforeReload),[['GET',endpoint]]);
+    if(nativePicker){
+      const name=(await fs.readdir(picked)).find(k=>k.startsWith('.process-observation-'));
+      writableDir=path.join(picked,name);
+      // Block writes to this already verified private workspace, while
+      // leaving its existing checkpoint and immutable segments readable.
+      await fs.chmod(writableDir,0o500);
+      await assert.rejects(fs.writeFile(path.join(writableDir,'test-write-probe'),'x',{flag:'wx'}),{code:'EACCES'});
+    }
+    const beforeDiskRetry=seen.length;
     await choose();
     if(nativePicker){
       await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未完成'),null,{timeout:240000});
-      assert(diskFault);assert(!(await fs.readdir(picked)).some(k=>k.endsWith('.capture')));
+      const status=await page.locator('#status').textContent();
+      const attempted=seen.slice(beforeDiskRetry).filter(([m])=>m==='POST').length;
+      assert(attempted>0&&/LOCAL_WRITE_DENIED|LOCAL_OR_NETWORK_FAILURE/.test(status),JSON.stringify({status,attempted,steps:saved.steps,entries:(await fs.readdir(picked)).length}));
+      diskFault=true;assert(!(await fs.readdir(picked)).some(k=>k.endsWith('.capture')));
       await fs.chmod(writableDir,0o700);
       const cp=JSON.parse(await fs.readFile(path.join(writableDir,'checkpoint'),'utf8'));assert.equal(cp.id,jobId);
       await page.reload();await choose();

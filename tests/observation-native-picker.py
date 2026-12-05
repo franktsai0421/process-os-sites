@@ -41,6 +41,7 @@ if mode != 'choose':
     raise RuntimeError('unknown picker action')
 xdo('key', '--clearmodifiers', 'ctrl+l')
 time.sleep(.2)
+xdo('key', '--clearmodifiers', 'ctrl+a')
 xdo('type', '--clearmodifiers', '--delay', '2', str(path))
 xdo('key', '--clearmodifiers', 'Return')
 # Some Chromium versions also require an explicit "Edit files" consent.
