@@ -1,5 +1,7 @@
 ## 2026-12-04 · Desktop backup candidate
 
+The [coordinated-cut implementation and remaining enrollment gates](docs/sites/COORDINATED_BACKUP.md) are isolated; the candidate cannot publish a whole-Site backup.
+
 Owner-only backup, isolated target activation and the disabled same-Site mode are documented in [desktop backup](docs/sites/DESKTOP_BACKUP.md). Shared TEST acceptance requires a separate publication and read-only verification.
 
 ## 2026-11-23 — Reset diagnostic-only candidate

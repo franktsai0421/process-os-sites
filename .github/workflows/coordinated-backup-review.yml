@@ -1,0 +1,36 @@
+name: Coordinated backup isolated review
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'lib/site-backup-cut*'
+      - 'tests/site-backup-cut*'
+      - 'tests/site-backup-ready.test.mjs'
+      - 'tests/site-backup-native.test.mjs'
+      - 'public/process/site-backup*.mjs'
+      - '.github/workflows/coordinated-backup-review.yml'
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Native catalog, retained V1/V2, interrupted desktop transfer and blank-site restore
+        env:
+          BACKUP_CUT_DESKTOP: '1'
+          BACKUP_STREAM_STRESS: '1'
+          BACKUP_BROWSER_RESTORE: '1'
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: node --test tests/site-backup-native.test.mjs tests/site-backup-ready.test.mjs
+      - name: Ten isolated employee workflow cycles
+        run: node scripts/test-integrated-workflow-cycles.cjs

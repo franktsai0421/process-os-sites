@@ -1,5 +1,7 @@
 ## 2026-12-04 · 可攜備份
 
+The [isolated coordinated-cut catalog](../docs/sites/COORDINATED_BACKUP.md) is a candidate schema outside deployed migrations. It versions a bounded set of logical paths and report rows.
+
 V2 以五個業務資料表及可驗證的 R2 物件建立單檔，依引用次序串流歷史文件並支援讀取 V1。目標擁有者的憑證獨立初始化；沒有資料表異動。[資料與帳號關係](../docs/sites/DESKTOP_BACKUP.md)。
 
 ## 2026-12-03 · 工段可用狀態

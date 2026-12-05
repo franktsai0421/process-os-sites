@@ -1,5 +1,7 @@
 # 資料備份與還原
 
+Isolated coordinated-cut implementation, scope and release gates are in [Coordinated backup cuts](COORDINATED_BACKUP.md).
+
 Frank 以平台帳號登入後，在資料後台上方、網頁問題回報正下方開啟此頁。伺服器以既有平台工作階段、有效且唯一的主要管理員帳號和獨立的 `PROCESS_IMPORT_OWNER_ID` 比對穩定 ID。一般 ADMIN、同名使用者及缺少綁定時均拒絕。直接進入目的頁及所有操作都會重新驗證。
 
 ## 匯出與涵蓋範圍

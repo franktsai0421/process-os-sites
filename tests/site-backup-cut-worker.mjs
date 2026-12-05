@@ -1,0 +1,78 @@
+// Bundled exclusively into the disposable workerd fixture. No production route.
+import {env} from 'cloudflare:workers';
+import {cutCatalog} from '../lib/site-backup-cut.mjs';
+import {readState,identity} from '../lib/process-state';
+import {problemZip} from '../lib/problem-export';
+import {sha} from '../lib/site-backup-format.mjs';
+
+const sequence=async()=>(await env.DB.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM backup_cut_commit').first()).seq;
+function catalog(req){
+  return cutCatalog({db:env.DB,privateBucket:env.PRIVATE_VERSIONS,project:env.CUT_PROJECT,program:env.PROCESS_PROGRAM_COMMIT,getAuthority:async()=>{
+    const state=await readState({aggregateReadAhead:true,keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','maintenanceMode']});
+    return {actor:await identity(req,state),accounts:state.values.platformUsers,boundOwner:env.PROCESS_IMPORT_OWNER_ID};
+  }});
+}
+async function current(path){
+  const row=await env.DB.prepare('SELECT descriptor FROM backup_cut_entry WHERE path=? ORDER BY seq DESC LIMIT 1').bind(path).first();
+  return row?.descriptor?JSON.parse(row.descriptor):null;
+}
+// The real equipment route still performs its authentication, permissions,
+// bounded upload read, content-addressing and response. Only its storage changes.
+export const equipmentStore={
+  head:current,
+  async get(path){
+    const d=await current(path);if(!d)return null;
+    const body=await env.PRIVATE_VERSIONS.get('versions/'+env.CUT_PROJECT+'/'+d.sha256);
+    return {body:body.body,httpMetadata:{contentType:d.type}};
+  },
+  async put(path,input,options){
+    return catalog(null).photo({operation:crypto.randomUUID(),expectedSequence:await sequence(),path,raw:new Uint8Array(input),type:options.httpMetadata.contentType});
+  }
+};
+export async function exercise(req){
+  const args=await req.json(),c=catalog(req);
+  try{
+    let result;
+    switch(args.action){
+      case 'pin':result=await c.pin(args.job);break;
+      case 'progress':result=await c.progress(args.job);break;
+      case 'advance':result=await c.advance(args.job,args.page);break;
+      case 'cancel':await c.cancel(args.job);result=true;break;
+      case 'ready':result=await c.ready(args.job);break;
+      case 'part':return await c.part(args.job,args.index);
+      case 'page':result=await c.page(args.job,args.after);break;
+      case 'read':return new Response(await c.read(args.job,args.path));
+      case 'photo':result=await c.photo({...args,raw:new Uint8Array(args.raw)});break;
+      case 'report':{
+        const raw=new Uint8Array(args.raw);result=await c.report({...args,raw});break;
+      }
+      case 'report-bytes':{
+        const item={id:args.event,version:1,images:[],data:{id:args.event}};
+        const z=await problemZip([item],'access',new Set(),()=>{throw Error('unexpected image')});
+        result={raw:Array.from(z.bytes),sha256:sha(z.bytes),generatedAt:z.generatedAt};break;
+      }
+      case 'image-index':result=await c.imageIndex({...args,images:args.images.map(v=>new Uint8Array(v))});break;
+      case 'retire':result=await c.retire(args);break;
+      default:throw Error('TEST_ACTION');
+    }
+    return Response.json(result);
+  }catch(e){return Response.json({error:/^CUT_[A-Z_]+$/.test(e.message)?e.message:'TEST_REFUSED'},{status:409});}
+}
+
+export async function readyRoute(req,normalStatus){
+  const url=new URL(req.url),action=url.searchParams.get('action'),c=catalog(req);
+  if(action==='status'){
+    const response=await normalStatus(req);if(!response.ok)return response;
+    const status=await response.json();
+    const job=await env.DB.prepare('SELECT r.job FROM backup_cut_ready r JOIN backup_cut_pin p USING(job) WHERE canceled=0 LIMIT 1').first();
+    if(job){await c.ready(job.job);status.readyJob=job.job;}
+    return Response.json(status);
+  }
+  const job=url.searchParams.get('job');
+  if(action==='ready'&&req.method==='POST'&&req.headers.get('origin')===url.origin)return Response.json(await c.ready(job));
+  if(action==='download-part'&&req.method==='GET'){
+    const started=performance.now(),response=await c.part(job,Number(url.searchParams.get('part')));
+    response.headers.set('Server-Timing','part;dur='+(performance.now()-started).toFixed(1));return response;
+  }
+  return new Response(null,{status:405});
+}
