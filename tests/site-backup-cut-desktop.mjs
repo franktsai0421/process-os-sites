@@ -163,5 +163,7 @@ export async function verifyDesktopDelivery(t,{site,owner,employee,file,dir,init
   assert.equal((await site.privateVersions.list({prefix:'deliveries/'+site.project+'/'+job+'/'})).objects.length,0);
   const {measurePackScheduling}=await import('./site-backup-pack-scheduling.mjs');
   await measurePackScheduling(t,{site,owner,employee,manifest});
+  const {compareArrivals}=await import('./site-backup-arrivals.mjs');
+  await compareArrivals(t,{site,owner,employee,manifest,landed});
   return {digest,file:landed};
 }

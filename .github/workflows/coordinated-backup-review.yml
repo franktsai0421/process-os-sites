@@ -4,6 +4,8 @@ on:
     branches: ['review/v68-reset-base-20261123']
     paths:
       - 'lib/site-backup-*'
+      - 'lib/piece-calibration-checkpoint.mjs'
+      - 'lib/web-feedback.ts'
       - 'lib/access-events.ts'
       - 'lib/access-event-update.mjs'
       - 'tests/site-backup-*'
@@ -32,7 +34,7 @@ jobs:
           BACKUP_STREAM_STRESS: '1'
           BACKUP_BROWSER_RESTORE: '1'
           CHROMIUM_PATH: /usr/bin/google-chrome
-        run: node --test tests/site-backup-native.test.mjs tests/site-backup-ready.test.mjs tests/site-backup-enrollment.test.mjs tests/site-backup-hash.test.mjs
+        run: node --test tests/site-backup-native.test.mjs tests/site-backup-ready.test.mjs tests/site-backup-enrollment.test.mjs tests/site-backup-hash.test.mjs tests/site-backup-pack-scheduler.test.mjs
       - name: Original audit permissions, client version CAS and report selection
         run: node --test tests/access-events-api.test.cjs tests/access-event-export-consistency.test.cjs
       - name: Built application menu and strict source refusal
@@ -40,6 +42,10 @@ jobs:
           PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: npm run build && node tests/site-backup-browser.mjs
+      - name: Calibration checkpoint, feedback permissions and recovery regressions
+        env:
+          PROCESS_PROGRAM_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: node --test tests/piece-calibration-checkpoint-preflight.test.mjs tests/piece-calibration-reset-recovery.test.mjs tests/web-feedback-access.test.mjs
       - name: Matched employee workload
         run: node tests/site-backup-employee-costs.mjs
       - name: Ten isolated employee workflow cycles

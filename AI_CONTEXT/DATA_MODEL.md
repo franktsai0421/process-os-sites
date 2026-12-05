@@ -1,5 +1,7 @@
 ## 2026-12-04 · 可攜備份
 
+Bounded external-row and checkpoint/feedback writer coverage, in-flight rollback, and full-pack randomized employee arrivals are tracked in the [isolated draft evidence](../docs/sites/COORDINATED_BACKUP.md#external-rows-repairs-and-deletion). Production export remains guarded.
+
 The isolated two-generation handover, inline shared/history/audit row capture, and matched pack scheduling tests are documented in [coordinated backup](../docs/sites/COORDINATED_BACKUP.md#distinct-media-generations-and-handover-evidence). A final platform source-generation barrier remains required.
 
 #241 blocks an uncertified public download; native D1 enrollment, private bounded V2 packing and owner-bound cleanup are exercised only on isolated sources. [Proof and remaining gates](../docs/sites/COORDINATED_BACKUP.md).

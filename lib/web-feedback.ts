@@ -1,3 +1,4 @@
+import {writeFeedback} from './site-backup-feedback-write.mjs';
 import {approvedFeedbackItems,approvedFeedbackPlan} from './feedback-approved-export';
 import {problemZip,validateExportBatch,ProblemExportError} from './problem-export';
 import {moduleForURL} from '../public/process/access-policy.mjs';
@@ -100,7 +101,7 @@ async function read() {
 async function write(revision: number, data: Store, authRevision?:number) {
   // Keep a bounded margin below D1's row limit; never grow an unbounded legacy blob.
   const payload=JSON.stringify(data); if (utf8(payload).length>1_500_000) fail('FEEDBACK_CAPACITY_LIMIT',413);
-  const sql='UPDATE web_feedback_store SET payload=?, revision=revision+1 WHERE id=1 AND revision=?'+(authRevision===undefined?'':' AND EXISTS(SELECT 1 FROM shared_state WHERE id=1 AND revision=?)');const statement=env.DB.prepare(sql);const result=await (authRevision===undefined?statement.bind(payload,revision):statement.bind(payload,revision,authRevision)).run();
+  const result=await writeFeedback(env.DB,revision,payload,authRevision);
   if (result.meta.changes!==1) fail('CONFLICT_RETRY_SAME_OPERATION',409);
 }
 export async function handleFeedback(request: Request) {

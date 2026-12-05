@@ -1,6 +1,7 @@
 // Bundled exclusively into the disposable workerd fixture. No production route.
 import {env} from 'cloudflare:workers';
 import {legacyPhotoReader} from './site-backup-legacy-reader.mjs';
+import {feedbackStatement} from '../lib/site-backup-feedback-write.mjs';
 import {accessEventUpdate} from '../lib/access-event-update.mjs';
 import {enrollEquipmentPhoto} from '../lib/site-backup-enroll-photo.mjs';
 import {cutCatalog} from '../lib/site-backup-cut.mjs';
@@ -9,11 +10,51 @@ import {problemZip} from '../lib/problem-export';
 import {sha} from '../lib/site-backup-format.mjs';
 
 const sequence=async()=>(await env.DB.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM backup_cut_commit').first()).seq;
-function catalog(req){
-  return cutCatalog({db:env.DB,privateBucket:env.PRIVATE_VERSIONS,project:env.CUT_PROJECT,program:env.PROCESS_PROGRAM_COMMIT,getAuthority:async()=>{
+function catalog(req,privateBucket=env.PRIVATE_VERSIONS){
+  return cutCatalog({db:env.DB,privateBucket,project:env.CUT_PROJECT,program:env.PROCESS_PROGRAM_COMMIT,getAuthority:async()=>{
     const state=await readState({aggregateReadAhead:true,keys:['platformUsers','processCustomRoles','processRoleTemplateOverrides','maintenanceMode']});
     return {actor:await identity(req,state),accounts:state.values.platformUsers,boundOwner:env.PROCESS_IMPORT_OWNER_ID};
   }});
+}
+async function readRowSource(key,options){
+  const result=await env.STATE_ARCHIVE.get(key,options);
+  if(env.ROW_PROBE)await env.ROW_PROBE.fetch('https://internal.invalid',{method:'POST',body:key});
+  return result;
+}
+// The compiled real handlers still build, bind and issue their statements.
+export function projectedDatabase(db){
+  const shared='UPDATE shared_state SET revision=?,"values"=?,updated_at=? WHERE id=1 AND revision=?';
+  const history='INSERT OR IGNORE INTO state_backups(id,revision,"values",reason,actor,created_at) VALUES(?,?,?,?,?,?)';
+  return new Proxy(db,{get(target,key){
+    if(key!=='prepare'){const value=target[key];return typeof value==='function'?value.bind(target):value;}
+    return sql=>{
+      const q=target.prepare(sql);
+      if(sql!==shared&&sql!==history)return q;
+      return {bind(...args){return {async run(){
+        const row=sql===shared?{id:1,revision:args[0],values:args[1],updated_at:args[2]}:
+          {id:args[0],revision:args[1],values:args[2],reason:args[3],actor:args[4],created_at:args[5]};
+        try{
+          await catalog(null).writeProjectedRow({table:sql===shared?'shared_state':'state_backups',row,statement:q.bind(...args),readSource:readRowSource});
+          return {meta:{changes:1}};
+        }catch(e){
+          if(sql===shared?(await target.prepare('SELECT revision FROM shared_state WHERE id=1').first()).revision!==args[3]:
+            await target.prepare('SELECT id FROM state_backups WHERE id=?').bind(row.id).first())return {meta:{changes:0}};
+          throw e;
+        }
+      }};}};
+    };
+  }});
+}
+export async function coordinatedFeedback(db,revision,payload,authRevision){
+  try{
+    await catalog(null).writeProjectedRow({table:'web_feedback_store',row:{id:1,revision:revision+1,payload},
+      statement:feedbackStatement(db,revision,payload,authRevision),readSource:readRowSource});
+    return {meta:{changes:1}};
+  }catch(e){
+    const actual=await db.prepare('SELECT revision FROM web_feedback_store WHERE id=1').first();
+    if(actual?.revision!==revision)return {meta:{changes:0}};
+    throw e;
+  }
 }
 export async function coordinatedEventUpdate(db,next,expectedVersion,revision){
   if(expectedVersion+1!==next.version)return {meta:{changes:0}};
@@ -54,7 +95,18 @@ export async function exercise(req){
       case 'cancel':await c.cancel(args.job);result=true;break;
       case 'pack-begin':result=await c.pack.begin(args.job,args.digest);break;
       case 'pack-index':result=await c.pack.index(args.job,args.offset);break;
-      case 'pack-advance':result=await c.pack.advance(args.job,args.part);break;
+      case 'pack-advance':{
+        if(!args.observeRange){result=await c.pack.advance(args.job,args.part);break;}
+        let opened=false;
+        const notify=start=>env.PACK_ACTIVITY.fetch('https://internal.invalid',{method:'POST',body:JSON.stringify({job:args.job,part:args.part,start})});
+        const bucket={put:(...a)=>env.PRIVATE_VERSIONS.put(...a),get:async(key,opts)=>{
+          const object=await env.PRIVATE_VERSIONS.get(key,opts);
+          if(opts?.range&&!opened){opened=true;await notify(true);}
+          return object;
+        }};
+        try{result=await catalog(req,bucket).pack.advance(args.job,args.part);}finally{if(opened)await notify(false);}
+        break;
+      }
       case 'packed':result=await c.pack.packed(args.job);break;
       case 'sweep':result=await c.delivery.sweepOne(args.job);break;
       case 'ready':result=await c.ready(args.job);break;
@@ -65,13 +117,13 @@ export async function exercise(req){
         const row=args.row;
         const statement=env.DB.prepare('UPDATE shared_state SET revision=?, "values"=?,updated_at=? WHERE id=1 AND revision=?')
           .bind(row.revision,row.values,row.updated_at,args.baseRevision);
-        result=await c.writeProjectedRow({table:'shared_state',row:args.expected??row,statement});break;
+        result=await c.writeProjectedRow({table:'shared_state',row:args.expected??row,statement,readSource:readRowSource,dependencies:args.dependencies,checkpointMedia:args.checkpointMedia});break;
       }
       case 'inline-history':{
         const r=args.row;
         const statement=env.DB.prepare('INSERT INTO state_backups(id,revision,"values",reason,actor,created_at) SELECT ?,revision,"values",?,?,? FROM shared_state WHERE id=1 AND revision=?')
           .bind(r.id,r.reason,r.actor,r.created_at,r.revision);
-        result=await c.writeProjectedRow({table:'state_backups',row:r,statement});break;
+        result=await c.writeProjectedRow({table:'state_backups',row:r,statement,readSource:readRowSource,dependencies:args.dependencies,checkpointMedia:args.checkpointMedia});break;
       }
       case 'enroll-equipment':
         result=await enrollEquipmentPhoto({catalog:c,readLegacy:legacyPhotoReader(env.LEGACY_READER),
