@@ -24,8 +24,8 @@ export const observationReadProbe={name:'observation-native-read-probe',setup(b)
     }});
     const bucket=new Proxy(real.STATE_ARCHIVE,{get(target,prop){
       if(!track())return typeof target[prop]==='function'?target[prop].bind(target):target[prop];
-      if(prop==='list'||prop==='get')return (...args)=>{
-        track()[prop]++;
+      if(prop==='list'||prop==='get'||prop==='head')return (...args)=>{
+        track()[prop]=(track()[prop]||0)+1;
         if(prop==='get'&&real.OBS_TEST_FAULT&&args[0]===real.OBS_TEST_FAULT)throw Error('synthetic private storage detail');
         return target[prop](...args);
       };

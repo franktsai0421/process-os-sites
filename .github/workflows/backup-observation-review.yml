@@ -8,6 +8,7 @@ on:
       - 'scripts/site-backup-observation-receiver.mjs'
       - 'tests/site-backup-native.test.mjs'
       - 'tests/observation-read-probe.mjs'
+      - 'tests/observation-native-picker.py'
       - '.github/workflows/backup-observation-review.yml'
 permissions:
   contents: read
@@ -29,3 +30,13 @@ jobs:
       - run: npx --no-install tsc --noEmit --incremental false
       - run: node --test tests/site-backup-native.test.mjs
       - run: npm run test:sites-security
+      - name: Install native Linux picker test tools
+        run: sudo apt-get install -y xdotool xvfb python3-pyatspi at-spi2-core
+      - name: Native Chromium private directory, recovery and full-scale empty restore
+        env:
+          OBSERVATION_SCALE: '1'
+          OBSERVATION_NATIVE_PICKER: '1'
+          OBSERVATION_PRIVATE_XVFB: '1'
+          GTK_USE_PORTAL: '0'
+          LC_ALL: C.UTF-8
+        run: dbus-run-session -- xvfb-run -a node --test --test-name-pattern='read-only fallback' tests/site-backup-native.test.mjs

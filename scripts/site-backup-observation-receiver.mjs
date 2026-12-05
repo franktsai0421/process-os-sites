@@ -22,7 +22,7 @@ export async function receiveObservation({requestPage,project,origin,program,des
     await fs.mkdir(members,{mode:0o700});
     const tables=Object.fromEntries(Object.keys(columns).map(k=>[k,[]]));
     const docs=new Map(),media=new Map(),resources=new Map();
-    let cursor=null,id,coverage=sha(''),pages=0,transferred=0,calls=0,receipt;
+    let pendingRange,cursor=null,id,coverage=sha(''),pages=0,tableBytes=0,transferred=0,calls=0,receipt;
     async function save(map,key,raw,properties={}){
       const digest=sha(raw);
       if(map.has(key)){
@@ -34,16 +34,18 @@ export async function receiveObservation({requestPage,project,origin,program,des
       map.set(key,{filename,digest,size:raw.length,...properties});
     }
     do{
-      check(++calls<=4200,'OBS_LOCAL_LIMIT');
+      check(++calls<=100000,'OBS_LOCAL_LIMIT');
       const result=await requestPage(cursor);
       check(result&&/^[0-9a-f]{32}$/.test(result.id)&&(!id||result.id===id),'OBS_JOB_MISMATCH');
       id=result.id;
       if(result.page){
         const p=result.page,serialized=JSON.stringify(p),n=Buffer.byteLength(serialized);
-        transferred+=n;check(n<=8*MiB&&transferred<=192*MiB,'OBS_LOCAL_LIMIT');
+        transferred+=n;check(n<=8*MiB&&transferred<=1024*MiB,'OBS_LOCAL_LIMIT');
         pages++;coverage=sha(JSON.stringify([coverage,sha(serialized)]));
+        check(!pendingRange||p.kind==='media-range','OBS_INCOMPLETE');
         if(p.kind==='row'){
-          check(Object.hasOwn(tables,p.table)&&tables[p.table].length<1200,'OBS_TABLE');
+          check(Object.hasOwn(tables,p.table)&&tables[p.table].length<10000,'OBS_TABLE');
+          tableBytes+=Buffer.byteLength(JSON.stringify(p.row));check(tableBytes<=12*MiB,'BACKUP_HEADER_CAPACITY');
           tables[p.table].push(p.row);
         }
         if(p.kind==='row'||p.kind==='resource'){
@@ -57,18 +59,37 @@ export async function receiveObservation({requestPage,project,origin,program,des
               await save(resources,key,raw);
             }
           }
+        }else if(p.kind==='media-range'){
+          const {item,offset}=p,raw=Buffer.from(p.body,'base64');
+          check(raw.length>0&&raw.length<=512*1024&&p.digest===sha(raw)&&item.size<=32*MiB&&Number.isSafeInteger(item.size),'OBS_MEMBER_CONFLICT');
+          if(!pendingRange){
+            check(!media.has(item.key)&&offset===0&&media.size+docs.size+resources.size<10000,'OBS_MEMBER_CONFLICT');
+            pendingRange={item,bytes:0,hash:createHash('sha256'),filename:path.join(members,String(docs.size+media.size+resources.size))};
+          }
+          const r=pendingRange;
+          check(JSON.stringify(r.item)===JSON.stringify(item)&&r.bytes===offset&&offset+raw.length<=item.size,'OBS_MEMBER_CONFLICT');
+          await fs.writeFile(r.filename,raw,{flag:offset===0?'wx':'a',mode:0o600});r.hash.update(raw);r.bytes+=raw.length;
+          if(r.bytes===item.size){
+            const digest=r.hash.digest('hex');check(digest===item.sha256,'OBS_MEMBER_CONFLICT');
+            media.set(item.key,{filename:r.filename,digest,size:r.bytes,item});pendingRange=null;
+          }
         }else{
-          check(p.kind==='media','OBS_PAGE');
-          const raw=Buffer.from(p.body,'base64');
-          check(raw.length===p.item.size&&p.item.sha256===sha(raw)&&!media.has(p.item.key),'OBS_MEMBER_CONFLICT');
-          await save(media,p.item.key,raw,{item:p.item});
+          const items=p.kind==='media-batch'?p.items:[p];
+          check(Array.isArray(items)&&items.length>0&&items.length<=8,'OBS_PAGE');
+          for(const member of items){
+            check(member.kind==='media','OBS_PAGE');
+            const raw=Buffer.from(member.body,'base64'),item=member.item;
+            check(raw.length===item.size&&item.sha256===sha(raw)&&!media.has(item.key),'OBS_MEMBER_CONFLICT');
+            await save(media,item.key,raw,{item});
+          }
         }
       }
       cursor=result.next;
       if(cursor===null)receipt=result.receipt;
-      else check(typeof cursor==='string'&&cursor.length<=3500&&!result.receipt,'OBS_CONTINUATION');
+      else check(typeof cursor==='string'&&cursor.length<=6300&&!result.receipt,'OBS_CONTINUATION');
     }while(cursor);
-    check(receipt?.protocol==='v150-observation/1'&&receipt.id===id&&receipt.pages===pages&&receipt.coverage===coverage&&
+    check(!pendingRange,'OBS_INCOMPLETE');
+    check(receipt?.protocol==='v150-observation/2'&&receipt.id===id&&receipt.pages===pages&&receipt.coverage===coverage&&
       receipt.site.project===project&&receipt.site.origin===origin&&receipt.program===program&&receipt.scope==='v150-portable-business-v2'&&
       receipt.destination===destination&&receipt.cutCertified===false&&receipt.archiveValidated===false,'OBS_RECEIPT');
     const documents=Object.create(null);
@@ -115,7 +136,7 @@ export async function receiveObservation({requestPage,project,origin,program,des
 // any content exceeding a page before accepting the terminal result.
 export async function receiveObservationFile(filename,options){
   const stat=await fs.lstat(filename);
-  check(stat.isFile()&&stat.size<=200*MiB,'OBS_LOCAL_LIMIT');
+  check(stat.isFile()&&stat.size<=1040*MiB,'OBS_LOCAL_LIMIT');
   async function* lines(){
     let parts=[],length=0;
     for await(const chunk of createReadStream(filename)){

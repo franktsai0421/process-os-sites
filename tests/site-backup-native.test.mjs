@@ -1,6 +1,8 @@
 // All HTTP calls run in workerd against two disposable D1/R2 pairs. The
 // production route modules are bundled verbatim with independent synthetic Site IDs.
 import test from 'node:test';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {createReadStream,createWriteStream} from 'node:fs';
@@ -640,7 +642,7 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   await source.db.prepare('INSERT INTO web_feedback_store VALUES(1,1,?)').bind(JSON.stringify(feedback)).run();
   await source.bucket.put(attachmentPath,jpeg,{httpMetadata:{contentType:'image/jpeg'}});
   const scope='v150-portable-business-v2',destination='private-offline-frank-demo',endpoint='/api/site-backup-observation';
-  const policy={project:source.project,origin:source.origin,owner:'frank',scope,destination,expires:Date.now()+3600000};
+  const policy={project:source.project,origin:source.origin,owner:'frank',scope,destination,notBefore:Date.now()-60000,expires:Date.now()+3600000};
   const owner=await source.cookie('frank',sample.password),staff=await source.cookie('employee',sample.password),otherAdmin=await source.cookie('manager',sample.password);
   const headers={'X-Observation-Scope':scope,'X-Observation-Destination':destination};
   const counts={requests:0,maxSql:0,maxGets:0,maxLists:0,dbWrites:0,objectWrites:0,cacheWrites:0};
@@ -676,10 +678,15 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   // Exercise native pagination without loading these regenerable cache bodies.
   const caches=Array.from({length:129},(_,i)=>'delivery/v1/'+hash('synthetic-cache-'+i)+'.json');
   for(let i=0;i<caches.length;i+=8)await Promise.all(caches.slice(i,i+8).map(k=>source.bucket.put(k,'{}',{httpMetadata:{contentType:'application/json'}})));
-  const paginated=await next(null);
-  assert(counts.maxLists>=2);
+  async function exhaust(cursor){
+    let reply;
+    do{reply=await next(cursor);cursor=reply.next;}while(cursor);
+    return reply;
+  }
+  let paginated=await next(null);paginated=await next(paginated.next);
+  assert.equal(counts.maxLists,1);
   await source.bucket.delete(caches);
-  await failure(await post(paginated.next),409,'OBS_SOURCE_CHANGED');
+  await assert.rejects(exhaust(paginated.next),/OBS_SOURCE_CHANGED/);
   const start=await next(null);
   assert.equal(start.page,null);assert(start.id);
   await failure(await post(start.next+'x'),409,'OBS_CONTINUATION');
@@ -702,8 +709,9 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   const receive=requestPage=>receiveObservation({requestPage,project:source.project,origin:source.origin,program,destination,privateDirectory:privateDir});
   const independent=Buffer.concat([jpeg,Buffer.from('detached image')]),photoId=hash(independent);
   await source.bucket.put('routine-equipment/photos/'+photoId,independent,{httpMetadata:{contentType:'image/jpeg'}});
-  await failure(await post(start.next),409,'OBS_SOURCE_CHANGED');
-  const initial=await next(null),current=await next(initial.next);
+  await assert.rejects(exhaust(start.next),/OBS_SOURCE_CHANGED/);
+  const inventory=await next(null),initial=await next(inventory.next),current=await next(initial.next);
+  assert.equal(current.page.table,'shared_state');
   // Change a D1 row after it has been read; R2 is identical at every page.
   await source.db.prepare('UPDATE shared_state SET revision=revision+1 WHERE id=1').run();
   await failure(await post(initial.next),409,'OBS_SOURCE_CHANGED');
@@ -724,18 +732,49 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   assert.deepEqual(await fs.readdir(privateDir),[]);
   await source.db.prepare('DELETE FROM state_backups WHERE id=?').bind('out-of-scope').run();
   await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind('large-row',9,JSON.stringify({publishedProcess:'x'.repeat(1024**2)}),'synthetic','employee','2026-01-01').run();
-  await assert.rejects(receive(next),/OBS_ROW_LIMIT@rows/);
-  assert.deepEqual(await fs.readdir(privateDir),[]);
+  let bigRow=await next(null);
+  while(bigRow.next&&bigRow.page?.row?.id!=='large-row')bigRow=await next(bigRow.next);
+  assert.equal(JSON.parse(bigRow.page.row.values).publishedProcess.length,1024**2);
   await source.db.prepare('DELETE FROM state_backups WHERE id=?').bind('large-row').run();
 
+  const scale=process.env.OBSERVATION_SCALE==='1',expectedLeaves=scale?await addLargeHistory(source,sample,124):new Map();
+  const bigPhoto=Buffer.concat([jpeg,Buffer.alloc(5*1024**2,71)]),bigKey='routine-equipment/photos/'+hash(bigPhoto);
+  if(scale){
+    // Original V150 corpus plus 520 independently addressed business members.
+    for(let i=0;i<1005;i+=16)await Promise.all(Array.from({length:Math.min(16,1005-i)},async(_,j)=>{
+      const text=JSON.stringify({fixture:i+j});await source.bucket.put('state-records/v1/'+hash(text)+'.json',text,{httpMetadata:{contentType:'application/json'}});
+    }));
+    for(let i=0;i<520;i+=16)await Promise.all(Array.from({length:Math.min(16,520-i)},async(_,j)=>{
+      const bytes=Buffer.concat([jpeg,Buffer.from('independent-'+(i+j))]);
+      await source.bucket.put('routine-equipment/photos/'+hash(bytes),bytes,{httpMetadata:{contentType:'image/jpeg'}});
+    }));
+  }
+  await source.bucket.put(bigKey,bigPhoto,{httpMetadata:{contentType:'image/jpeg'}});
+  if(!scale){
+    let reply=await next(null);
+    while(reply.next&&reply.page?.kind!=='media-range')reply=await next(reply.next);
+    assert.equal(reply.page.offset,0);
+    await source.bucket.put(bigKey,bigPhoto,{httpMetadata:{contentType:'image/jpeg'},customMetadata:{createdBy:'employee'}});
+    await assert.rejects(next(reply.next),/OBS_SOURCE_CHANGED@members/);
+    const wrong=Buffer.from(bigPhoto);wrong[wrong.length-1]^=1;
+    await source.bucket.put(bigKey,wrong,{httpMetadata:{contentType:'image/jpeg'}});
+    await assert.rejects(receive(next),/BACKUP_MEDIA_HASH@members/);
+    assert.deepEqual(await fs.readdir(privateDir),[]);
+    await source.bucket.put(bigKey,bigPhoto,{httpMetadata:{contentType:'image/jpeg'}});
+  }
   // Drive the real standalone page. Chromium writes to its local, origin-
   // private test directory. No picker, cookie or storage is connected to TEST.
   const {chromium}=await import('playwright');
-  const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--disable-background-networking']});
+  const nativePicker=process.env.OBSERVATION_NATIVE_PICKER==='1',picked=path.join(folder,'picked-directory');
+  await fs.mkdir(picked,{mode:0o700});
+  const launch={headless:!nativePicker,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--disable-background-networking','--force-renderer-accessibility','--lang=en-US']};
+  const instance=nativePicker?await chromium.launchPersistentContext(path.join(folder,'browser-profile'),{...launch,serviceWorkers:'block'}):await chromium.launch(launch);
   const capturePath=path.join(folder,'observed.capture');
-  let browserCalls=0;
+  let diskPath=capturePath,diskFault=false,writableDir;
+  let browserCalls=0,jobId,discarded=0,rangePages=0,rangeBytesSeen=0,lastSavedSteps=0;
+  const began=performance.now();let captureMs;
   try{
-    const context=await browser.newContext({serviceWorkers:'block'});
+    const context=nativePicker?instance:await instance.newContext({serviceWorkers:'block'});
     const split=owner.indexOf('=');
     await context.addCookies([{name:owner.slice(0,split),value:owner.slice(split+1),url:source.origin,secure:true,httpOnly:true}]);
     const seen=[];
@@ -744,25 +783,78 @@ await test('read-only fallback route binds owner, pages, destination and verifie
       if(url.origin!==source.origin||url.pathname!==endpoint)return route.abort();
       const incoming=await req.allHeaders();
       const result=await observed(req.method(),url.pathname,{cookie:incoming.cookie||'',headers:incoming});
-      await route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:Buffer.from(await result.arrayBuffer())});
+      const raw=Buffer.from(await result.arrayBuffer());
+      if(req.method()==='POST'&&result.ok){
+        const reply=JSON.parse(raw);jobId??=reply.id;assert.equal(reply.id,jobId);
+        if(reply.page?.kind==='media-range'){
+          assert.equal(reply.page.digest,hash(Buffer.from(reply.page.body,'base64')));
+          if(nativePicker&&!diskFault&&reply.page.offset===2*1024**2){
+            const name=(await fs.readdir(picked)).find(k=>k.startsWith('.process-observation-'));
+            writableDir=path.join(picked,name);await fs.chmod(writableDir,0o500);diskFault=true;
+          }
+          if(reply.page.offset===512*1024&&discarded<3){discarded++;return route.abort('failed');}
+          rangePages++;rangeBytesSeen+=Buffer.from(reply.page.body,'base64').length;
+        }
+      }
+      await route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:raw});
     });
-    await context.addInitScript(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory();});
+    if(!nativePicker)await context.addInitScript(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory();});
     const page=await context.newPage();
+    async function choose(mode='choose'){
+      if(!nativePicker){await page.locator('#start').click();return;}
+      const action=promisify(execFile)('/usr/bin/python3',['tests/observation-native-picker.py',mode,picked],{timeout:40000});
+      await Promise.all([action,page.locator('#start').click()]);
+    }
     await page.goto(source.origin+endpoint);await page.getByRole('button').waitFor();
     assert.deepEqual(seen,[['GET',endpoint]]);
-    await page.getByRole('button').click();
-    await page.waitForFunction(()=>document.querySelector('[role=status]').textContent.includes('待離線驗證'));
-    const bytes=await page.evaluate(async()=>{
-      const directory=await navigator.storage.getDirectory(),names=[];
-      for await(const key of directory.keys())names.push(key);
-      if(names.length!==1)throw Error('capture count');
-      return Array.from(new Uint8Array(await(await(await directory.getFileHandle(names[0])).getFile()).arrayBuffer()));
+    if(nativePicker){
+      await choose('cancel');
+      await page.getByText(/PICKER_CANCELLED/).waitFor();
+      assert.deepEqual(seen,[['GET',endpoint]]);assert.deepEqual(await fs.readdir(picked),[]);
+    }
+    await choose();
+    await page.waitForFunction(()=>document.querySelector('[role=status]').textContent.includes('未完成'),null,{timeout:240000});
+    assert.equal(discarded,3);
+    if(nativePicker&&await page.locator('#status').textContent().then(v=>v.includes('PICKER_UNAVAILABLE')))throw Error('native directory permission denied');
+    const saved=nativePicker?JSON.parse(await fs.readFile(path.join(picked,(await fs.readdir(picked)).find(k=>k.startsWith('.process-observation-')),'checkpoint'),'utf8')):await page.evaluate(async()=>{
+      const root=await navigator.storage.getDirectory();
+      for await(const [k,h] of root.entries())if(k.startsWith('.process-observation-')){
+        const s=JSON.parse(await(await(await h.getFileHandle('checkpoint')).getFile()).text());
+        return {id:s.id,steps:s.steps,segments:s.segments};
+      }
     });
-    await fs.writeFile(capturePath,Buffer.from(bytes),{mode:0o600,flag:'wx'});
-    assert(seen.slice(1).every(([m,p])=>m==='POST'&&p===endpoint));browserCalls=seen.length;
-  }finally{await browser.close();}
+    assert.equal(saved.id,jobId);assert(saved.steps>=8&&saved.segments>0);lastSavedSteps=saved.steps;
+    const beforeReload=seen.length;await page.reload();await page.locator('#start').waitFor();
+    assert.deepEqual(seen.slice(beforeReload),[['GET',endpoint]]);
+    await choose();
+    if(nativePicker){
+      await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未完成'),null,{timeout:240000});
+      assert(diskFault);assert(!(await fs.readdir(picked)).some(k=>k.endsWith('.capture')));
+      await fs.chmod(writableDir,0o700);
+      const cp=JSON.parse(await fs.readFile(path.join(writableDir,'checkpoint'),'utf8'));assert.equal(cp.id,jobId);
+      await page.reload();await choose();
+    }
+    await page.waitForFunction(()=>document.querySelector('[role=status]').textContent.includes('待離線驗證'),null,{timeout:240000});
+    if(nativePicker){
+      const captures=(await fs.readdir(picked)).filter(k=>k.endsWith('.capture'));assert.equal(captures.length,1);
+      diskPath=path.join(picked,captures[0]);assert((await fs.stat(diskPath)).isFile());
+    }else{
+    const download=page.waitForEvent('download');
+    await page.evaluate(async()=>{
+      const root=await navigator.storage.getDirectory();
+      for await(const [name,f] of root.entries())if(name.endsWith('.capture')){
+        const link=document.createElement('a');link.href=URL.createObjectURL(await f.getFile());link.download=name;link.click();return;
+      }
+      throw Error('capture missing');
+    });
+    await(await download).saveAs(capturePath);
+    }
+    captureMs=Math.round(performance.now()-began);
+    assert(seen.every(([m,p])=>(m==='POST'||m==='GET')&&p===endpoint));browserCalls=seen.length;
+  }finally{if(writableDir)await fs.chmod(writableDir,0o700).catch(()=>{});await instance.close();}
   const optionsFile={project:source.project,origin:source.origin,program,destination,privateDirectory:privateDir};
-  const text=await fs.readFile(capturePath,'utf8');
+  if(!scale){
+  const text=await fs.readFile(diskPath,'utf8');
   assert(!text.includes('X-Observation-Continuation')&&!text.includes(owner));
   for(const sentinel of sentinels)assert(!text.includes(sentinel));
   const lines=text.trimEnd().split('\n');
@@ -772,13 +864,19 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   await fs.writeFile(broken,lines.slice(1).join('\n')+'\n');
   await assert.rejects(receiveObservationFile(broken,optionsFile),/OBS_RECEIPT/);
   assert.deepEqual(await fs.readdir(privateDir),[]);
-  const output=await receiveObservationFile(capturePath,optionsFile);
+  }
+  const output=await receiveObservationFile(diskPath,optionsFile);
   const stored=path.join(output.directory,'observed.backup'),receipt=JSON.parse(await fs.readFile(path.join(output.directory,'receipt.json')));
-  const data=await fs.readFile(stored),{manifest}=unpackForTest(data);
-  assert.equal(receipt.fileSha256,hash(data));assert.equal(receipt.cutCertified,false);
-  for(const text of sentinels)assert(!data.includes(text));
+  const storedHash=createHash('sha256');for await(const block of createReadStream(stored))storedHash.update(block);
+  assert.equal(receipt.fileSha256,storedHash.digest('hex'));assert.equal(receipt.cutCertified,false);
+  const opened=await openArchive(new Response(createReadStream(stored)).body),manifest=opened.manifest;
+  await opened.close();
+  assert.equal(receipt.id,jobId);assert(rangePages>=11&&rangeBytesSeen>=bigPhoto.length);
+  if(!scale){const data=await fs.readFile(stored);for(const text of sentinels)assert(!data.includes(text));}
   assert(manifest.media.some(item=>item.key==='routine-equipment/photos/'+photoId));
-  assert.equal(manifest.tables.state_backups.length,4);
+  assert(manifest.media.some(item=>item.key===bigKey&&item.sha256===hash(bigPhoto)));
+  assert.equal(manifest.tables.state_backups.length,4+expectedLeaves.size);
+  if(scale){assert(receipt.sourceObjects>=1277&&manifest.media.length>512&&receipt.fileBytes>=141000000);}
   const targetName='observationtarget',origin='https://'+targetName+'.synthetic.invalid',project='appgprj_synthetic_'+targetName;
   const fingerprint=secret(),bootstrap=secret(),password=secret();
   const target=await isolated(t,targetName,{PROCESS_BACKUP_FRESH_PROJECT_ID:project,PROCESS_IMPORT_ENABLED:'1',PROCESS_IMPORT_ORIGIN:origin,
@@ -789,7 +887,7 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   await target.config({PROCESS_OWNER_BOOTSTRAP_ENABLED:'0',PROCESS_OWNER_BOOTSTRAP_SECRET:''});
   const cookie=await target.cookie('frank',password);
   const options={'Content-Type':'application/octet-stream','X-Backup-Mode':'fresh','X-Backup-Confirm-Site':origin};
-  const transfer=async action=>target.send(api+action,{method:'POST',cookie,body:await fs.readFile(stored),headers:options});
+  const transfer=async action=>target.send(api+action,{method:'POST',cookie,body:createReadStream(stored),headers:options});
   const preview=await (await ok(await transfer('preview'))).json();
   assert.equal(preview.digest,receipt.manifestSha256);options['X-Backup-Confirmation']=preview.confirmation;
   assert((await (await ok(await transfer('restore'))).json()).restored);
@@ -799,6 +897,11 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   for(const [key,text] of Object.entries(manifest.documents))assert.equal(await(await target.bucket.get(key)).text(),text);
   const histories=(await target.db.prepare('SELECT * FROM state_backups ORDER BY id').all()).results;
   assert.deepEqual(histories,manifest.tables.state_backups);
+  for(const row of histories.filter(r=>expectedLeaves.has(r.id))){
+    const root=JSON.parse(row.values).__processR2,outer=JSON.parse(await(await target.bucket.get(root.key)).text());
+    const leaf=JSON.parse(outer.moldInspectionLedger).docs[0].__immutableBody;
+    assert.equal(hash(await(await target.bucket.get(leaf.key)).text()),expectedLeaves.get(row.id));
+  }
   for(const table of ['web_feedback_store','access_events','access_event_exports']){
     assert.deepEqual((await target.db.prepare('SELECT * FROM '+table+' ORDER BY id').all()).results,manifest.tables[table]);
   }
@@ -817,5 +920,5 @@ await test('read-only fallback route binds owner, pages, destination and verifie
   const employee=await target.cookie('employee',newPassword);
   assert.deepEqual(Buffer.from(await(await ok(await target.send('/api/routine-equipment/photo?id='+photoId,{cookie:employee}))).arrayBuffer()),independent);
   await refused(await target.send(api+'status',{cookie:employee}),403);
-  t.diagnostic(JSON.stringify({sourceRoute:counts,browserRequests:browserCalls,offlineSteps:receipt.receiverSteps,coveragePages:receipt.pages,history:histories.length,bytes:data.length,media:manifest.media.length,frames:manifest.frames.length}));
+  t.diagnostic(JSON.stringify({sourceRoute:counts,browserRequests:browserCalls,offlineSteps:receipt.receiverSteps,coveragePages:receipt.pages,history:histories.length,nativePicker,diskFault,sourceObjects:receipt.sourceObjects,bytes:receipt.fileBytes,media:manifest.media.length,frames:manifest.frames.length,captureMs,lastSavedSteps,discarded,rangePages,rangeBytesSeen}));
 });
