@@ -65,6 +65,7 @@ async function exercise(t,standing){
   await refused(await observed('GET',staff,workerHeaders,script),403,'OBS_OWNER');
   const worker=await ok(await observed('GET',owner,workerHeaders,script));
   assert.equal(worker.headers.get('content-type'),'text/javascript; charset=utf-8');assert.equal(worker.headers.get('service-worker-allowed'),null);
+  if(standing)await source.config({OBS_TEST_DIRECTORY_SHUFFLE:'1'});
   const first=await(await ok(await observed('POST',owner,headers))).json();
   await refused(await observed('POST',owner,{...headers,'X-Observation-Continuation':first.next+'x'}),409,'OBS_CONTINUATION');
   if(standing){
@@ -72,7 +73,7 @@ async function exercise(t,standing){
     await refused(await observed('GET',owner),404,'OBS_DISABLED');
     await source.config({PROCESS_IMPORT_OWNER_ID:'frank'});
     for(const [fault,status,code] of [['version',409,'OBS_DIR_LIST_VERSION_HEAD_HAS_VERSION'],
-      ['api',503,'OBS_DIR_LIST_API_FIRST'],['order',409,'OBS_DIR_ORDER_WITHIN_PAGE']]){
+      ['api',503,'OBS_DIR_LIST_API_FIRST'],['duplicate',409,'OBS_DIR_DUPLICATE']]){
       await source.config({OBS_TEST_DIRECTORY_FAULT:fault});
       const r=await observed('POST',owner,headers);
       assert.equal(r.status,status);
