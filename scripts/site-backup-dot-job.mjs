@@ -10,8 +10,10 @@ export async function createDotJob(challenge){
   if(!/^[-\w]{40,512}$/.test(challenge))throw Error('OBS_JOB_CHALLENGE');
   // Use the real host /tmp, never TMPDIR, a workspace, or Downloads.
   const parent='/tmp',st=await fs.lstat(parent);
-  if(process.platform==='win32'||await fs.realpath(parent)!==parent||!st.isDirectory()||st.uid!==(await fs.stat('/')).uid||
-    (st.mode&0o1000)===0)throw Error('OBS_PRIVATE_DIRECTORY');
+  if(process.platform==='win32'||await fs.realpath(parent)!==parent||!st.isDirectory())throw Error('OBS_PRIVATE_DIRECTORY');
+  const trustedSticky=st.uid===(await fs.stat('/')).uid&&(st.mode&0o1000)!==0;
+  const ownerControlled=st.uid===process.getuid()&&(st.mode&0o022)===0;
+  if(!trustedSticky&&!ownerControlled)throw Error('OBS_PRIVATE_DIRECTORY');
   const directory=await fs.mkdtemp(path.join(parent,'process-dot-job-'));
   try{
     await fs.chmod(directory,0o700);
