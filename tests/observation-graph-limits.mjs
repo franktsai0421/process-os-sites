@@ -10,7 +10,7 @@ const MiB=2**20,sha=s=>createHash('sha256').update(s).digest('hex');
 async function harness(t){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-graph-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const outfile=path.join(dir,'graph.mjs');
-  await build({stdin:{contents:"export {pageGraph,checkGraphOutput} from './lib/site-backup-observation-storage.mjs';export {rowPage} from './lib/site-backup-observation.mjs'",resolveDir:process.cwd()},
+  await build({stdin:{contents:"export {archivePrefix,openArchive,limits,end} from './lib/site-backup-format.mjs';export {pageGraph,checkGraphOutput,companyImage,admitPhoto} from './lib/site-backup-observation-storage.mjs';export {rowPage} from './lib/site-backup-observation.mjs'",resolveDir:process.cwd()},
     bundle:true,format:'esm',platform:'node',outfile,logLevel:'silent',plugins:[{name:'fixture',setup(b){
       b.onResolve({filter:/^cloudflare:workers$/},args=>({path:args.path,namespace:'isolated'}));
       b.onLoad({filter:/.*/,namespace:'isolated'},()=>({contents:'export const env=Object.freeze({})'}));
@@ -82,7 +82,7 @@ await test('wide records-v1 resumes by authenticated row and keeps rewritten and
   f.store.delete(photo);
   await assert.rejects(()=>rowPage(f.bucket,row,table,checkpoint),{message:'BACKUP_REFERENCE_MISSING'});
   values.unknownOutsideScope=f.record({example:true});
-  await assert.rejects(()=>rowPage(f.bucket,mkrow(),table,{}),{message:'OBS_MODULE_SCOPE'});
+  await assert.rejects(()=>rowPage(f.bucket,mkrow(),table,{}),{message:'OBS_SCOPE_RECORD_VALUES'});
 });
 
 await test('split input/output budgets preserve exact sanitized record bytes, with indivisible subtrees still refused',async t=>{
@@ -113,4 +113,76 @@ await test('split input/output budgets preserve exact sanitized record bytes, wi
   const oversized=f.record('x'.repeat(6*MiB));
   const single={id:1,values:JSON.stringify({__processRecords:{version:1,values:{publishedProcess:oversized}}})};
   await assert.rejects(()=>rowPage(f.bucket,single,'shared_state',{}),{message:'OBS_GRAPH_OBJECT_BYTES'});
+});
+
+for(const name of ['bomMasterControl','processAuthoringControl','routineFqcEnabled','processEditor:AB:LINE_1']){
+  await test('registered state survives every supported root layout: '+name,async t=>{
+    const {rowPage}=await harness(t),f=fixture(),raw=name==='routineFqcEnabled'?'1':JSON.stringify({category:'AB',line:'LINE_1',stages:{}});
+    const ref=f.record(JSON.parse(raw)),inline={[name]:raw};
+    const records={__processRecords:{version:1,values:{[name]:ref},legacySources:{[name]:ref}}};
+    for(const state of [inline,records,{__processR2:f.record(inline)}]){
+      const result=await rowPage(f.bucket,{id:'row',values:JSON.stringify(state)},'state_backups',{});
+      assert(result.complete);assert.deepEqual(JSON.parse(result.page.row.values),state);
+    }
+  });
+}
+
+await test('scope denies near misses, malformed legacy IDs and hidden unknown history roots',async t=>{
+  const {rowPage}=await harness(t),f=fixture(),ref=f.record({fixture:1});
+  for(const key of ['unknownRoot','bomMasterControl2','ProcessAuthoringControl','routineFqcEnabledExtra','processEditor::A','processEditor:AB:',
+    'processEditor:AB:A:B','processEditor:AB:../A','processEditor:AB:A\n','processEditor:AB:'+('x'.repeat(65))]){
+    for(const [state,code] of [[{[key]:'{}'},'OBS_MODULE_SCOPE'],[{__processR2:f.record({[key]:'{}'})},'OBS_MODULE_SCOPE'],
+      ...[['values','OBS_SCOPE_RECORD_VALUES'],['legacySources','OBS_SCOPE_LEGACY_SOURCES'],['allocations','OBS_SCOPE_ALLOCATIONS']]
+        .map(([group,code])=>[{__processRecords:{version:1,values:{},[group]:{[key]:ref}}},code])]){
+      await assert.rejects(()=>rowPage(f.bucket,{id:1,values:JSON.stringify(state)},'state_backups',{}),{message:code});
+    }
+  }
+  for(const bad of [null,[],{__processRecords:{version:1,values:{},legacySources:false}}]){
+    await assert.rejects(()=>rowPage(f.bucket,{id:1,values:JSON.stringify(bad)},'state_backups',{}),{message:'OBS_SCOPE_STATE_SHAPE'});
+  }
+  let wrapped={publishedProcess:'{}'};
+  for(let i=0;i<5;i++)wrapped={__processR2:f.record(wrapped)};
+  await assert.rejects(()=>rowPage(f.bucket,{id:1,values:JSON.stringify(wrapped)},'state_backups',{}),{message:'OBS_SCOPE_WRAPPER_DEPTH'});
+
+});
+
+
+await test('only registered content-addressed company photos enter range validation',async t=>{
+  const {companyImage,admitPhoto}=await harness(t),raw=Buffer.from('GIF89a-check'),digest=sha(raw);
+  const pin={key:'company-assets/objects/'+digest,type:'image/gif',etag:'pin',version:'1',size:raw.length,customMetadata:{sha256:digest}};
+  const bucket={get:async(key,options)=>{
+    assert.equal(options.onlyIf.etagMatches,pin.etag);
+    return {...pin,key,body:new Response(raw).body};
+  }};
+  assert.equal((await admitPhoto(bucket,pin)).sha256,digest);
+  for(const type of ['application/json','application/javascript','video/mp4','image/svg+xml']){
+    assert.equal(companyImage({...pin,type}),false);
+    await assert.rejects(()=>admitPhoto(bucket,{...pin,type}),{message:'OBS_MEMBER_LIMIT'});
+  }
+  for(const key of ['company-assets/objects/../'+digest,'delivery/media/'+digest,'company-assets/index.json'])assert.equal(companyImage({...pin,key}),false);
+  await assert.rejects(()=>admitPhoto(bucket,{...pin,size:32*MiB+1}),{message:'OBS_MEMBER_LIMIT'});
+  await assert.rejects(()=>admitPhoto(bucket,{...pin,key:'company-assets/objects/'+sha('changed')}),{message:'BACKUP_MEDIA_HASH'});
+  await assert.rejects(()=>admitPhoto(bucket,{...pin,type:'image/jpeg'}),{message:'BACKUP_MEDIA_HASH'});
+  await assert.rejects(()=>admitPhoto(bucket,{...pin,customMetadata:{privateSentinel:'never return this'}}),{message:'BACKUP_UNSUPPORTED_METADATA'});
+});
+
+await test('restore stream accounts for the header, all object bytes and footer at the 512 MiB boundary',async t=>{
+  const {archivePrefix,openArchive,limits,end}=await harness(t);
+  assert(archivePrefix(limits.header).length);
+  assert.throws(()=>archivePrefix(limits.header+1),{message:'BACKUP_HEADER_CAPACITY'});
+  const prefix=Buffer.concat([archivePrefix(2),Buffer.from('{}')]),footer=Buffer.from(end(2));
+  const block=new Uint8Array(512*1024);
+  for(const extra of [0,1]){
+    const payload=limits.total-prefix.length-footer.length+extra;
+    let emitted=-1;
+    const stream=new ReadableStream({pull(c){
+      if(emitted===-1){emitted=0;c.enqueue(prefix);return;}
+      if(emitted===payload){c.enqueue(footer);c.close();return;}
+      const length=Math.min(block.length,payload-emitted);emitted+=length;c.enqueue(block.subarray(0,length));
+    }});
+    const file=await openArchive(stream);
+    for(let start=0;start<payload;start+=limits.object)await file.read(Math.min(limits.object,payload-start));
+    if(extra){await assert.rejects(()=>file.finish(),{message:'BACKUP_CAPACITY'});await file.close();}
+    else await file.finish();
+  }
 });
