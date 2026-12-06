@@ -161,7 +161,32 @@ async function exercise(t,standing){
   }
   const verifyMixed=standing?await addMixedFixture(source,jpeg,scale):null;
   const manual=process.env.OBSERVATION_MANAGED_DESKTOP==='1';
-  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff});
+  // Seed the failing group before the browser click. Restore the isolated fixture
+  // afterwards so the same UI also takes the regular full-file path.
+  async function installRejectedGroup(){
+    const before=await source.db.prepare('SELECT "values" AS payload FROM shared_state WHERE id=1').first();
+    const state=JSON.parse(before.payload),values=state.__processRecords.values;
+    const ref=values.processAuthoringControl;
+    assert(ref);
+    Object.assign(values,{processAuthoringRecovery:ref,'processEditor:非公開':ref,'synthetic-private-id':ref,privateKey:ref});
+    const update=raw=>source.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(raw).run();
+    await update(JSON.stringify(state));
+    return async cursor=>{
+      const resumed={...headers,'X-Observation-Continuation':cursor};
+      for(const [cookie,code,status] of [[staff,'OBS_OWNER',403],[admin,'OBS_OWNER',403],['','OBS_LOGIN',401]]){
+        const rejected=await observed('POST',cookie,resumed);
+        assert.equal(rejected.status,status);
+        assert.deepEqual(await rejected.json(),{error:code,phase:'authorization'});
+      }
+      await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:'1'});
+      try{
+        const lost=await observed('POST',owner,resumed);
+        assert.equal(lost.status,403);
+        assert.deepEqual(await lost.json(),{error:'OBS_OWNER',phase:'authorization'});
+      }finally{await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:''});await update(before.payload);}
+    };
+  }
+  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,installRejectedGroup});
   const privateDirectory=path.join(folder,'private');await fs.mkdir(privateDirectory,{mode:0o700});
   const settings={id:landing.id,chain:landing.chain,privateKey,privateDirectory,project:source.project,origin:source.origin,program,destination};
   const copy=path.join(folder,'invalid.jwel');

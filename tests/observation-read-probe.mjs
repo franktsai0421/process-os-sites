@@ -21,7 +21,12 @@ function instrument(b){
       if(!track())return typeof target[prop]==='function'?target[prop].bind(target):target[prop];
       if(prop==='prepare')return sql=>{
         if(!/^(?:SELECT |PRAGMA table_info\\()/i.test(sql.trim())||sql.includes(';'))return deny('dbWrites');
-        track().sql++;return target.prepare(sql);
+        track().sql++;
+        if(real.OBS_TEST_OWNER_GONE_ON_RECHECK&&sql.includes('AS payload FROM shared_state WHERE id=1')){
+          const s=track();s.ownerReads=(s.ownerReads||0)+1;
+          if(s.ownerReads===2)return {bind:()=>({first:async()=>({payload:'{"platformUsers":"[]"}'})})};
+        }
+        return target.prepare(sql);
       };
       if(prop==='batch')return target.batch.bind(target);
       return ()=>deny('dbWrites');
