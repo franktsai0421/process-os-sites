@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,generateKeyPairSync} from 'node:crypto';
 import {build} from 'esbuild';
+import {attachLegacyAuthoring} from './observation-authoring-fixture.mjs';
 import {addMixedFixture} from './observation-mixed-fixture.mjs';
 import './observation-r2-directory.mjs';
 import './observation-graph-limits.mjs';
@@ -165,6 +166,18 @@ async function exercise(t,standing){
     await update(frozen);
   }
   const verifyMixed=standing?await addMixedFixture(source,jpeg,scale):null;
+  const verifyLegacy=standing?await attachLegacyAuthoring(source,jpeg,scale,async()=>{
+    let cursor=null;
+    for(let i=0;i<600;i++){
+      const response=await observed('POST',owner,{...headers,...(cursor?{'X-Observation-Continuation':cursor}:{})});
+      const body=await response.json();
+      if(!response.ok){
+        assert.equal(response.status,409);assert.deepEqual(body,{error:'BACKUP_AUTHORING_REDACTION',phase:'rows'});return;
+      }
+      assert(!body.frame&&!body.complete);cursor=body.next;
+    }
+    assert.fail('protected original did not refuse within fixture limit');
+  }):null;
   const manual=process.env.OBSERVATION_MANAGED_DESKTOP==='1';
   // Seed the failing group before the browser click. Restore the isolated fixture
   // afterwards so the same UI also takes the regular full-file path.
@@ -173,7 +186,7 @@ async function exercise(t,standing){
     const state=JSON.parse(before.payload),values=state.__processRecords.values;
     const ref=values.processAuthoringControl;
     assert(ref);
-    Object.assign(values,{processAuthoringRecovery:ref,'processEditor:非公開':ref,'synthetic-private-id':ref,privateKey:ref});
+    Object.assign(values,{'processEditor:非公開':ref,'synthetic-private-id':ref,privateKey:ref});
     const update=raw=>source.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(raw).run();
     await update(JSON.stringify(state));
     const historical={__processRecords:{version:1,values:{publishedProcess:ref},legacySources:{'processEditor:非公開':ref},allocations:{'synthetic-history-id':ref}}};
@@ -248,9 +261,9 @@ async function exercise(t,standing){
   for(const [key,sha] of expected){
     const hash=createHash('sha256');for await(const chunk of (await target.bucket.get(key)).body)hash.update(chunk);assert.equal(hash.digest('hex'),sha);
   }
-  assert.equal((await target.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first()).n,standing?7:4);
+  assert.equal((await target.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first()).n,standing?9:4);
   if(standing){
-    await verifyMixed(target,r);
+    await verifyMixed(target,r);await verifyLegacy(target);
     for(const document of wide.values()){
       const stored=await target.bucket.get('state-records/v1/'+hash(document)+'.json');
       assert(stored);assert.equal(await stored.text(),document);

@@ -9,6 +9,7 @@ import {chromium} from 'playwright';
 
 export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup}){
   const token=crypto.randomUUID(),port=manual?39646:0;
+  const refusalBodies=[];
   let calls=0,largestFrame=0,interrupted=false,failures=0;
   let transferChecks=0,afterFrame,denials=0,expired=0,advanced=false;
   const server=createServer(async(req,res)=>{
@@ -39,7 +40,7 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
         if(r.status===401)expired++;
         if(afterFrame){assert(r.ok);await afterFrame();afterFrame=null;}
       }
-      if(!r.ok){let reason;try{const e=JSON.parse(body);reason=[e.phase,e.error].join(' ');}catch{}t.diagnostic('fixture HTTP '+r.status+' '+(reason||'refused'));}
+      if(!r.ok){let reason;try{const e=JSON.parse(body);reason=[e.phase,e.error].join(' ');if(e.error==='OBS_SCOPE_RECORD_VALUES'&&refusalBodies.length<2)refusalBodies.push(e);}catch{}t.diagnostic('fixture HTTP '+r.status+' '+(reason||'refused'));}
       const out=Object.fromEntries(r.headers);delete out['content-length'];
       if(transfer&&r.ok)assert.deepEqual(Object.keys(JSON.parse(body)),['id']);
       if(req.method==='POST'&&r.ok&&!transfer){
@@ -84,19 +85,19 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
         const refusal=page.waitForResponse(r=>r.url()===origin+endpoint&&r.status()===409,{timeout:120000});
         await page.locator('#start').click();
         const conflict=await refusal;
-        assert.deepEqual(await conflict.json(),{error:'OBS_SCOPE_RECORD_VALUES',phase:'rows',
-          classification:{conversion:true,editor:true,other:true,complete:true}});
+        assert.deepEqual(refusalBodies.shift(),{error:'OBS_SCOPE_RECORD_VALUES',phase:'rows',
+          classification:{conversion:false,editor:true,other:true,complete:true}});
         await page.getByText('未完成 / Chưa hoàn tất: OBS_SCOPE_RECORD_VALUES',{exact:true}).waitFor();
         assert.equal(await page.locator('#proof').textContent(),
-          '舊轉換 / Chuyển đổi cũ · 編輯器 / Trình biên tập · 其他 / Khác · 此群組已查完 / Đã xét hết nhóm này');
+          '編輯器 / Trình biên tập · 其他 / Khác · 此群組已查完 / Đã xét hết nhóm này');
         assert(await page.locator('#download').isDisabled());assert(await page.locator('#save').isHidden());
         await page.locator('#inventory').check();
         const sampled=page.waitForResponse(r=>r.url()===origin+endpoint&&r.status()===409,{timeout:120000});
         await page.locator('#start').click();
-        const diagnostic=await sampled,body=await diagnostic.json();
+        const diagnostic=await sampled,body=refusalBodies.shift();
         assert.deepEqual(Object.keys(body).sort(),['classification','error','inventory','phase']);
         assert.deepEqual(Object.keys(body.inventory),['current','history']);
-        assert.deepEqual(body.inventory.current.values,{conversion:true,editor:true,other:true,complete:true});
+        assert.deepEqual(body.inventory.current.values,{conversion:false,editor:true,other:true,complete:true});
         assert(body.inventory.history.legacySources.editor);assert(body.inventory.history.allocations.other);
         for(const portion of Object.values(body.inventory))for(const flag of Object.values(portion)){
           assert.deepEqual(Object.keys(flag).sort(),['complete','conversion','editor','other']);
