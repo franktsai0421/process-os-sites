@@ -235,7 +235,10 @@ async function exercise(t,standing,batches=false){
       }
     };
   }
-  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,installRejectedGroup,installReadCap,batches});
+  const freshOwner=async()=>{
+    const signed=await source.cookie('frank',sample.password);assert.notEqual(signed,owner);return signed;
+  };
+  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,freshOwner,installRejectedGroup,installReadCap,batches});
   const privateDirectory=path.join(folder,'private');await fs.mkdir(privateDirectory,{mode:0o700});
   const settings={id:landing.id,chain:landing.chain,privateKey,privateDirectory,project:source.project,origin:source.origin,program,destination};
   let joined;

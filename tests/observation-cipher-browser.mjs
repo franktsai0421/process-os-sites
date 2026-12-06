@@ -8,7 +8,7 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
-export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup,installReadCap,batches}){
+export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,freshOwner,installRejectedGroup,installReadCap,batches}){
   const token=crypto.randomUUID(),port=manual?(batches?39649:39646):0;
   const manualNames=[];let manualProof;
   const refusalBodies=[];let batchProbe,probeCalls=0,loseInitial=false;
@@ -89,7 +89,7 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
   await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve));
   const origin='http://127.0.0.1:'+server.address().port;t.after(()=>{server.closeAllConnections();server.close();});
   const entry=origin+'/start/'+token;let file,proof,heap;
-  if(batches&&!manual)return batchBrowser(t,{entry,origin,folder,source,staff,loseInitialResponse:()=>{loseInitial=true;},beforeProbe:fn=>{batchProbe=fn;probeCalls=0;}});
+  if(batches&&!manual)return batchBrowser(t,{entry,origin,folder,source,staff,freshOwner,traversalCount:()=>calls,loseInitialResponse:()=>{loseInitial=true;},beforeProbe:fn=>{batchProbe=fn;probeCalls=0;}});
   if(manual){
     const input=path.join(folder,'verified-receipt');
     // Synthetic bootstrap URL is for this disposable local source only.
