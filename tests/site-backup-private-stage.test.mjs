@@ -14,12 +14,17 @@ import {
 import { build } from 'esbuild';
 import { Miniflare, Log, LogLevel } from 'miniflare';
 import { nativeFixture } from './observation-authenticated-fixture.mjs';
+import { allowsMode } from '../lib/site-backup-stage-protocol.mjs';
 import { stageRelease } from '../lib/site-backup-stage-release.mjs';
 const hash = (b) => createHash('sha256').update(b).digest('hex');
 const mkPair = () => generateKeyPairSync('rsa', { modulusLength: 3072 });
 const der = (k) => k.export({ format: 'der', type: 'spki' });
 test('private staged observation, replacement and delivery from the same retained capture', async (t) => {
   assert.equal(stageRelease, null);
+  for (const mode of ['private-v1', 'probe-v1', undefined])
+    assert.equal(allowsMode(stageRelease, mode), false);
+  assert.equal(allowsMode({ transfer: false }, 'private-v1'), false);
+  assert.equal(allowsMode({ transfer: false }, 'probe-v1'), true);
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'stage-route-'));
   t.after(() => fs.rm(work, { recursive: true, force: true }));
   const scale = process.env.STAGE_SCALE === '1',
@@ -28,6 +33,7 @@ test('private staged observation, replacement and delivery from the same retaine
     signing = randomBytes(32).toString('hex');
   const sweeper = randomBytes(32).toString('hex');
   const p = {
+    transfer: true,
     sourceProject: 'appgprj_6ad9abaff47c8191846eb9821034696b',
     sourceOrigin: 'https://process-os-test.franktsai0421.chatgpt.site',
     receiverProject: 'appgprj_synthetic_receiver',
@@ -234,6 +240,28 @@ test('private staged observation, replacement and delivery from the same retaine
   await bad('open');
   assert.equal(requests, 0);
   await s.config({ OBS_TEST_OWNER_GONE_ON_RECHECK: '' });
+  await s.config({ PROCESS_STAGE_MODE: 'probe-v1' });
+  await receiver.setOptions({
+    ...receiverOptions,
+    bindings: { ...receiverOptions.bindings, STAGE_MODE: 'probe-v1' },
+  });
+  store = await receiver.getD1Database('DB');
+  bucket = await receiver.getR2Bucket('BUCKET');
+  const beforeProbe = requests;
+  assert.deepEqual(await good('probe'), { transportVerified: true });
+  assert.equal(requests, beforeProbe + 1);
+  await bad('open');
+  assert.equal(requests, beforeProbe + 1);
+  assert.equal(
+    (await store.prepare('SELECT COUNT(*) n FROM stage_job').first()).n,
+    0,
+  );
+  assert.equal((await bucket.list()).objects.length, 0);
+  await receiver.setOptions(receiverOptions);
+  store = await receiver.getD1Database('DB');
+  bucket = await receiver.getR2Bucket('BUCKET');
+  await s.config({ PROCESS_STAGE_MODE: 'private-v1' });
+  await bad('probe');
   await store
     .prepare('INSERT INTO stage_generation(version,kid) VALUES(?,?)')
     .bind(p.keyVersion + 1, hash('synthetic-newer'))

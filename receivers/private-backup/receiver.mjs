@@ -1,5 +1,6 @@
 // Separately packaged Worker. This module must never be dispatched by the business Site.
 import {
+  allowsMode,
   boundedText,
   context,
   digest,
@@ -497,10 +498,12 @@ export function receiver(profile) {
       try {
         const u = new URL(request.url),
           op = u.pathname.split('/').at(-1);
-        if (!profile || env.STAGE_MODE !== 'private-v1')
+        if (!allowsMode(profile, env.STAGE_MODE))
           return reply({ error: 'STAGE_DISABLED' }, 404);
         const p = { ...profile, program: env.STAGE_SOURCE_PROGRAM };
         need(/^[a-f0-9]{40}$/.test(p.program) && !/^0+$/.test(p.program));
+        const probe = env.STAGE_MODE === 'probe-v1';
+        need(!probe || op === 'probe');
         if (op === 'sweep') {
           // A separately scoped maintenance capability can retire only already
           // expired object bytes. It cannot accept an ID, path, SQL or clock.
@@ -520,7 +523,6 @@ export function receiver(profile) {
         }
         need(
           p &&
-            env.STAGE_MODE === 'private-v1' &&
             env.STAGE_PROJECT === p.receiverProject &&
             p.sourceProject !== p.receiverProject &&
             u.origin === p.receiverOrigin &&
@@ -528,20 +530,23 @@ export function receiver(profile) {
             request.method === 'POST' &&
             !u.search &&
             u.pathname === '/private-stage/v1/' + op &&
-            [
-              'open',
-              'status',
-              'resume',
-              'recover',
-              'append',
-              'read',
-              'disk',
-              'delivered',
-            ].includes(op) &&
+            (probe
+              ? ['probe']
+              : [
+                  'open',
+                  'status',
+                  'resume',
+                  'recover',
+                  'append',
+                  'read',
+                  'disk',
+                  'delivered',
+                ]
+            ).includes(op) &&
             !request.headers.has('Cookie') &&
             request.headers.get('Content-Type') === 'application/json',
         );
-        const text = await boundedText(request.body),
+        const text = await boundedText(request.body, probe ? 2 : undefined),
           time = Number(request.headers.get('X-Stage-Time')),
           nonce = request.headers.get('X-Stage-Nonce');
         await verify(
@@ -554,9 +559,13 @@ export function receiver(profile) {
           'request',
           request.headers.get('X-Stage-MAC'),
         );
-        const result = JSON.stringify(
-          await operation(env, p, op, JSON.parse(text)),
-        );
+        let value;
+        if (probe) {
+          need(text === '{}');
+          await keyMaterial(env, p); // Verify native private-key import and pinned public fingerprint.
+          value = { transportVerified: true };
+        } else value = await operation(env, p, op, JSON.parse(text));
+        const result = JSON.stringify(value);
         return new Response(result, {
           status: 200,
           headers: {
@@ -579,7 +588,7 @@ export function receiver(profile) {
     },
     async scheduled(event, env, ctx) {
       if (
-        profile &&
+        profile?.transfer === true &&
         env.STAGE_MODE === 'private-v1' &&
         env.STAGE_PROJECT === profile.receiverProject
       )
