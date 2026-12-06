@@ -36,7 +36,7 @@ async function nativeFixture(t,standing){
   return import(filename);
 }
 
-async function exercise(t,standing){
+async function exercise(t,standing,batches=false){
   const {isolated,seed,secret,hash,jpeg,program,api,ok,refused}=await nativeFixture(t,standing);
   const folder=await fs.mkdtemp(path.join(os.tmpdir(),'dot-encrypted-observation-'));t.after(()=>fs.rm(folder,{recursive:true,force:true}));
   const entry=path.join(folder,'unseal.mjs');
@@ -235,36 +235,57 @@ async function exercise(t,standing){
       }
     };
   }
-  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,installRejectedGroup,installReadCap});
+  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,installRejectedGroup,installReadCap,batches});
   const privateDirectory=path.join(folder,'private');await fs.mkdir(privateDirectory,{mode:0o700});
   const settings={id:landing.id,chain:landing.chain,privateKey,privateDirectory,project:source.project,origin:source.origin,program,destination};
-  const copy=path.join(folder,'invalid.jwel');
-  await fs.copyFile(landing.file,copy);await fs.truncate(copy,(await fs.stat(copy)).size-2);
-  await assert.rejects(receiveSealedObservation(copy,settings));assert.deepEqual(await fs.readdir(privateDirectory),[]);
-  if(!scale){
-    if(standing){
-      // Sparse synthetic files isolate the receiver's size admission without
-      // filling the disk. A bad first envelope distinguishes admission from a
-      // size refusal at the exact boundary.
-      for(const extra of [0,1]){
-        await fs.writeFile(copy,'x\n');await fs.truncate(copy,1500*1024**2+extra);
-        await assert.rejects(receiveSealedObservation(copy,settings),{message:extra?'OBS_LOCAL_LIMIT':'OBS_ENVELOPE'});
-        await fs.writeFile(copy,Buffer.alloc(12*1024**2+extra,65));await fs.appendFile(copy,'\n');
-        await assert.rejects(receiveSealedObservation(copy,settings),{message:extra?'OBS_LOCAL_LIMIT':'OBS_ENVELOPE'});
+  let joined;
+  if(batches){
+    const receiver=path.join(folder,'parts.mjs');
+    await build({entryPoints:['scripts/site-backup-observation-parts.mjs'],bundle:true,format:'esm',platform:'node',outfile:receiver,logLevel:'silent'});
+    const {receiveCipherParts}=await import(receiver);
+    await assert.rejects(receiveCipherParts([...landing.files].reverse(),settings),/OBS_PART_ORDER/);
+    await assert.rejects(receiveCipherParts(landing.files.slice(0,-1),settings));
+    await assert.rejects(receiveCipherParts([landing.files[0],...landing.files],settings),/OBS_PART_ORDER/);
+    const badDir=path.join(folder,'bad-parts');await fs.mkdir(badDir,{mode:0o700});
+    const bad=path.join(badDir,path.basename(landing.files[0]));
+    await fs.symlink(landing.files[0],bad);
+    await assert.rejects(receiveCipherParts([bad,...landing.files.slice(1)],settings),/ELOOP/);
+    await fs.unlink(bad);await fs.copyFile(landing.files[0],bad);
+    const damaged=await fs.open(bad,'r+');
+    try{await damaged.write(Buffer.from('!'),0,1,0);}finally{await damaged.close();}
+    await assert.rejects(receiveCipherParts([bad,...landing.files.slice(1)],settings));
+    assert.deepEqual(await fs.readdir(privateDirectory),[]);
+    joined=await receiveCipherParts(landing.files,settings);landing.file=joined.ciphertext;
+  }
+  if(!batches){
+    const copy=path.join(folder,'invalid.jwel');
+    await fs.copyFile(landing.file,copy);await fs.truncate(copy,(await fs.stat(copy)).size-2);
+    await assert.rejects(receiveSealedObservation(copy,settings));assert.deepEqual(await fs.readdir(privateDirectory),[]);
+    if(!scale){
+      if(standing){
+        // Sparse synthetic files isolate the receiver's size admission without
+        // filling the disk. A bad first envelope distinguishes admission from a
+        // size refusal at the exact boundary.
+        for(const extra of [0,1]){
+          await fs.writeFile(copy,'x\n');await fs.truncate(copy,1500*1024**2+extra);
+          await assert.rejects(receiveSealedObservation(copy,settings),{message:extra?'OBS_LOCAL_LIMIT':'OBS_ENVELOPE'});
+          await fs.writeFile(copy,Buffer.alloc(12*1024**2+extra,65));await fs.appendFile(copy,'\n');
+          await assert.rejects(receiveSealedObservation(copy,settings),{message:extra?'OBS_LOCAL_LIMIT':'OBS_ENVELOPE'});
+        }
+        assert.deepEqual(await fs.readdir(privateDirectory),[]);
       }
+      await assert.rejects(receiveSealedObservation(landing.file,{...settings,chain:'0'.repeat(64)}),/OBS_TRUSTED_RECEIPT/);
+      const lines=(await fs.readFile(landing.file,'ascii')).trimEnd().split('\n');
+      assert(!lines.join('').includes('publishedProcess'));assert(!lines.join('').includes(owner));
+      for(const bad of [[lines[1],lines[0],...lines.slice(2)],[lines[0],...lines],lines.slice(0,-1)]){
+        await fs.writeFile(copy,bad.join('\n')+'\n');await assert.rejects(receiveSealedObservation(copy,settings));
+      }
+      const damaged=lines[0].split('.');damaged[4]=(damaged[4][0]==='A'?'B':'A')+damaged[4].slice(1);
+      await fs.writeFile(copy,damaged.join('.')+'\n');await assert.rejects(receiveSealedObservation(copy,settings),/OBS_DECRYPT/);
       assert.deepEqual(await fs.readdir(privateDirectory),[]);
     }
-    await assert.rejects(receiveSealedObservation(landing.file,{...settings,chain:'0'.repeat(64)}),/OBS_TRUSTED_RECEIPT/);
-    const lines=(await fs.readFile(landing.file,'ascii')).trimEnd().split('\n');
-    assert(!lines.join('').includes('publishedProcess'));assert(!lines.join('').includes(owner));
-    for(const bad of [[lines[1],lines[0],...lines.slice(2)],[lines[0],...lines],lines.slice(0,-1)]){
-      await fs.writeFile(copy,bad.join('\n')+'\n');await assert.rejects(receiveSealedObservation(copy,settings));
-    }
-    const damaged=lines[0].split('.');damaged[4]=(damaged[4][0]==='A'?'B':'A')+damaged[4].slice(1);
-    await fs.writeFile(copy,damaged.join('.')+'\n');await assert.rejects(receiveSealedObservation(copy,settings),/OBS_DECRYPT/);
-    assert.deepEqual(await fs.readdir(privateDirectory),[]);
   }
-  const result=await receiveSealedObservation(landing.file,settings),r=result.receipt;
+  const result=joined||await receiveSealedObservation(landing.file,settings),r=result.receipt;
   assert.equal(r.cutCertified,false);assert.equal(r.archiveValidated,true);if(scale)assert(r.fileBytes>=141000000);
   const file=path.join(result.directory,'observed.backup');
   assert.equal(hash(await fs.readFile(file)),r.fileSha256);
@@ -292,11 +313,13 @@ async function exercise(t,standing){
       assert(stored);assert.equal(await stored.text(),document);
     }
   }
-  if(standing)t.diagnostic(JSON.stringify({transferChecks:landing.transferChecks,changedIdentityRefusals:landing.denials,expiredSessionRefusals:landing.expired,
+  if(standing&&!batches)t.diagnostic(JSON.stringify({transferChecks:landing.transferChecks,changedIdentityRefusals:landing.denials,expiredSessionRefusals:landing.expired,
     crossed70MinutesOfServerClockDuringDownload:landing.advanced,verifiedBlankRestore:!!r.archiveValidated,cutCertified:r.cutCertified}));
   t.diagnostic(JSON.stringify({sourceObjects:r.sourceObjects,assetIndexEntries:r.assetIndexEntries,history:r.rows.state_backups,calls:landing.calls,maxFrameBytes:landing.largestFrame,heap:landing.heap,encryptedBytes:r.captureFile.bytes,cipherSHA:r.captureFile.sha256,
     chain:landing.chain,v2Bytes:r.fileBytes,v2SHA:r.fileSha256,media:r.attachments,sourceWrites:0,manual}));
-  if(manual)await fs.unlink(landing.file);
+  if(manual){await fs.unlink(landing.file);if(batches)for(const part of landing.files)await fs.unlink(part);}
 }
 await test('encrypted owner observation, bounded cipher landing and independent empty restore',t=>exercise(t,false));
 await test('standing owner export, session boundaries, ciphertext landing and exact blank restore',t=>exercise(t,true));
+
+await test('low-quota standing capture, disk acknowledgements and verified single-file blank restore',t=>exercise(t,true,true));

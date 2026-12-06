@@ -1,5 +1,6 @@
 // Isolated synthetic browser fixture. No site/base URL, credentials, public
 // recipient, archive, or upload destination are accepted from the environment.
+import {batchBrowser} from './observation-batch-browser.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import fs from 'node:fs/promises';
@@ -7,9 +8,10 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
-export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup,installReadCap}){
-  const token=crypto.randomUUID(),port=manual?39646:0;
-  const refusalBodies=[];
+export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup,installReadCap,batches}){
+  const token=crypto.randomUUID(),port=manual?(batches?39649:39646):0;
+  const manualNames=[];let manualProof;
+  const refusalBodies=[];let batchProbe,probeCalls=0,loseInitial=false;
   let calls=0,largestFrame=0,interrupted=false,failures=0;
   let transferChecks=0,afterFrame,denials=0,expired=0,advanced=false;
   const server=createServer(async(req,res)=>{
@@ -18,6 +20,14 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
       if(req.headers.host!==new URL(origin).host)return res.writeHead(403).end();
       if(req.url==='/start/'+token&&req.method==='GET'){
         res.writeHead(303,{'set-cookie':owner+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800',location:endpoint,'Cache-Control':'no-store'});return res.end();
+      }
+      if(manual&&batches&&req.method==='POST'&&req.url==='/fixture-receipt/'+token&&req.headers.origin===origin){
+        const name=req.headers['x-synthetic-name'],receipt=req.headers['x-synthetic-proof'];
+        if(manualNames.length<128&&typeof name==='string'&&/^observation-[0-9a-f]{32}-[0-9]{1,6}-[a-f0-9-]{36}\.jwel-part$/.test(name)&&!manualNames.includes(name)){
+          manualNames.push(name);console.log('SYNTHETIC DISK NAME',name);
+        }
+        if(typeof receipt==='string'&&/^[0-9a-f]{32} [0-9]{1,10} [0-9a-f]{64}$/.test(receipt))manualProof=receipt.split(' ');
+        return res.writeHead(204).end();
       }
       const assets={'/process/site-backup.css':'text/css','/process/site-backup.mjs?v=20261205-owner-capture':'text/javascript'};
       if(standing&&req.method==='GET'&&Object.hasOwn(assets,req.url)){
@@ -34,6 +44,11 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
       // Browser cookie is forwarded as received, without a fallback identity.
       const transfer=headers.get('x-observation-transfer-check')==='1';
       const r=await observed(req.method,headers.get('cookie')||'',Object.fromEntries(headers),req.url),body=await r.text();
+      if(headers.get('x-observation-batch-check')==='1'){
+        if(r.ok)assert.deepEqual(Object.keys(JSON.parse(body)),['id']);
+        if(batchProbe&&++probeCalls===2){await batchProbe();batchProbe=null;}
+        return res.writeHead(r.status,Object.fromEntries(r.headers)).end(body);
+      }
       if(transfer){
         transferChecks++;
         if(headers.get('cookie')===staff){assert.equal(r.status,403);denials++;}
@@ -45,8 +60,12 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
       if(transfer&&r.ok)assert.deepEqual(Object.keys(JSON.parse(body)),['id']);
       if(req.method==='POST'&&r.ok&&!transfer){
         const part=JSON.parse(body);assert.deepEqual(Object.keys(part).sort(),['complete','frame','id','next']);calls++;
+        if(loseInitial&&!headers.has('x-observation-continuation')){
+          assert(part.id&&part.next&&!part.complete&&!part.frame);loseInitial=false;
+          return res.writeHead(200,out).end('{');
+        }
         largestFrame=Math.max(largestFrame,part.frame?.length||0);
-        if(part.frame&&!interrupted&&calls>15&&failures++<3){
+        if(!batches&&part.frame&&!interrupted&&calls>15&&failures++<3){
           if(failures===3)interrupted=true;
           return res.writeHead(200,out).end('{');
         }
@@ -55,7 +74,14 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
         out['content-security-policy']=out['content-security-policy'].replace('worker-src '+source.origin,'worker-src '+origin);
         // Test-only passive heap sample; no changes to page or transport APIs.
         const sample=";const m=document.createElement('p');document.body.append(m);let lo=Infinity,hi=0;setInterval(()=>{const n=performance.memory?.usedJSHeapSize;if(n){lo=Math.min(lo,n);hi=Math.max(hi,n);m.textContent='Lab sampled JS heap '+lo+' / '+hi;}},100);";
-        return res.writeHead(r.status,out).end(body.replace('</script>',sample+'</script>'));
+        // In manual synthetic QA, only report visible ciphertext filenames and the final
+        // public receipt so the harness can open the chosen files on the real download disk.
+        const report=manual&&batches?`const notify=async()=>{
+          const name=document.querySelector('#batchstatus')?.textContent.match(/^(observation-[^ ]+\\.jwel-part) /)?.[1];
+          const proof=document.querySelector('#batchproof')?.textContent.match(/^ID ([a-f0-9]{32}) · ([0-9]+) bytes · SHA-256 chain ([a-f0-9]{64})$/);
+          if(name||proof)await fetch('/fixture-receipt/${token}',{method:'POST',headers:name?{'X-Synthetic-Name':name}:{'X-Synthetic-Proof':proof.slice(1).join(' ')}});
+        };for(const el of ['#batchstatus','#batchproof'])new MutationObserver(notify).observe(document.querySelector(el),{childList:true,characterData:true,subtree:true});`:'';
+        return res.writeHead(r.status,out).end(body.replace('</script>',sample+report+'</script>'));
       }
       res.writeHead(r.status,out).end(body);
     }catch{res.writeHead(500).end();}
@@ -63,10 +89,20 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
   await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve));
   const origin='http://127.0.0.1:'+server.address().port;t.after(()=>{server.closeAllConnections();server.close();});
   const entry=origin+'/start/'+token;let file,proof,heap;
+  if(batches&&!manual)return batchBrowser(t,{entry,origin,folder,source,staff,loseInitialResponse:()=>{loseInitial=true;},beforeProbe:fn=>{batchProbe=fn;probeCalls=0;}});
   if(manual){
     const input=path.join(folder,'verified-receipt');
     // Synthetic bootstrap URL is for this disposable local source only.
     console.log('MANAGED SYNTHETIC ENTRY',entry,'PROOF INPUT',input);
+    if(batches){
+      for(let i=0;i<1200&&!manualProof;i++)await delay(500);
+      assert(manualProof,'manual receipt missing');
+      const [id,bytes,chain]=manualProof,files=manualNames.map(name=>path.join('/workspace/shared/downloads',name));
+      assert(files.length>1);let total=0;
+      for(const file of files)total+=(await fs.stat(file)).size;
+      assert.equal(total,Number(bytes));
+      return {id,files,chain};
+    }
     for(let i=0;i<1200;i++){if(await fs.stat(input).catch(()=>null))break;await delay(500);}
     proof=await fs.readFile(input,'utf8');
     const id=proof.match(/ID ([a-f0-9]{32})/)[1];
