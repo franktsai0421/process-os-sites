@@ -19,8 +19,8 @@ export async function nativeFixture(t,standing){
       .replace('export default {async fetch(req,env){const p=', 'const clock=Date.now.bind(Date);export default {async fetch(req,env){Date.now=()=>clock()+Number(env.OBS_TEST_CLOCK_MS||0);const p=');
   }
   const contents=prefix.replaceAll("from './","from '../tests/")
-    .replace("const routeFiles=['site-backup-observation',","const routeFiles=['site-backup-observation','site-backup-observation/transfer/worker.js','site-backup-observation/private-file',")
-    .replace('p==="/api/site-backup-observation"||p==="/synthetic/obs-control"','p==="/api/site-backup-observation"||p==="/api/site-backup-observation/private-file"||p==="/api/site-backup-observation/transfer/worker.js"||p==="/synthetic/obs-control"');
+    .replace("const routeFiles=['site-backup-observation',","const routeFiles=['site-backup-observation','site-backup-observation/transfer/worker.js','site-backup-observation/private-file','site-backup-observation/private-file/transfer/worker.js',")
+    .replace('p==="/api/site-backup-observation"||p==="/synthetic/obs-control"','p==="/api/site-backup-observation"||p==="/api/site-backup-observation/private-file"||p==="/api/site-backup-observation/private-file/transfer/worker.js"||p==="/api/site-backup-observation/transfer/worker.js"||p==="/synthetic/obs-control"');
   const dir=await fs.mkdtemp(path.resolve('.synthetic-encrypted-fixture-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const filename=path.join(dir,'fixture.mjs');await fs.writeFile(filename,contents+'\nexport {isolated,seed,secret,hash,jpeg,program,api,ok,refused};',{mode:0o600});
   return import(filename);

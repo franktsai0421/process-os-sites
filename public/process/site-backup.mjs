@@ -65,7 +65,8 @@ export async function mountBackup(host){
   const review=button(t('檢視還原確認','Xem xác nhận khôi phục'),showConfirm,true);
   const output=button(t('下載備份檔','Tải bản sao lưu'),()=>{
     if(!current())return;
-    if(state.ownerCapture==='available')location.assign('/api/site-backup-observation');
+    if(state.ownerCapture==='dot')location.assign('/api/site-backup-observation/private-file');
+    else if(state.ownerCapture==='available')location.assign('/api/site-backup-observation');
     else if(state.ownerCapture===undefined)void run('export',exStatus);
   });
   if(state.ownerCapture==='disabled')exStatus.textContent=t('尚未設定核准的加密收件公鑰。','Chưa cài đặt khóa công khai của bên nhận đã duyệt.');
