@@ -15,7 +15,7 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
       start=page.locator('#batch');save=page.locator('#batchsave');ack=page.locator('#ack');
       input=page.locator('#diskhash');status=page.locator('#batchstatus');
     }
-    attachControls();await page.goto(entry);
+    attachControls();await page.bringToFront();await page.goto(entry);
     await page.locator('#start').click();await page.getByText(/LOCAL_DISK_FULL/).waitFor({timeout:180000});
     async function measurements(){
       return page.evaluate(async()=>{
@@ -47,7 +47,7 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
         const interrupted=page.waitForResponse(r=>r.ok()&&r.request().method()==='POST'&&
           r.url()===origin+'/api/site-backup-observation'&&!!r.request().headers()['x-observation-continuation']&&++reads===3);
         const dashboard=await context.newPage();await dashboard.goto(origin+'/api/site-backup?action=page');
-        await start.click();await interrupted;await page.close();
+        await page.bringToFront();await start.click();await interrupted;await page.close();
         page=dashboard;attachControls();await page.getByRole('button',{name:'下載備份檔'}).click();
         await start.filter({hasText:'繼續這次擷取'}).waitFor();
         assert.deepEqual(await checkpoint(),accepted);assert.equal(await page.locator('#batchproof').textContent(),'');
@@ -68,8 +68,23 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
         await source.config({OBS_TEST_CLOCK_MS:0});await page.reload();
         assert.equal((await checkpoint()).base.count,0);await start.click();await save.waitFor({timeout:180000});
       }
-      const d=page.waitForEvent('download');await save.click();const landed=await d;
-      const file=path.join(folder,landed.suggestedFilename());await landed.saveAs(file);assert.equal(await landed.failure(),null);
+      const download=async()=>{
+        const event=page.waitForEvent('download');await save.click();return event;
+      };
+      let landed=await download(),failure=await landed.failure();
+      if(failure==='canceled'){
+        // A native download can be canceled without delivering its file.
+        // Explicitly rearm once through the UI. Never credit the failed attempt.
+        const before=await checkpoint();assert(before.pending&&!before.base.complete);
+        t.diagnostic('Native transfer canceled at batch '+batch+'; retrying the unacknowledged batch once');
+        await page.reload();assert.deepEqual(await checkpoint(),before);
+        await start.click();await save.waitFor({timeout:180000});
+        const retry=await checkpoint();assert.deepEqual(retry.base,before.base);
+        assert.notEqual(retry.pending.name,before.pending.name);
+        landed=await download();failure=await landed.failure();
+      }
+      assert.equal(failure,null,'Native transfer must land before acknowledgment at batch '+batch);
+      const file=path.join(folder,landed.suggestedFilename());await landed.saveAs(file);
       const bytes=await fs.readFile(file),digest=createHash('sha256').update(bytes).digest('hex');
       assert(bytes.length<=28*1024**2+1);
       const pending=(await checkpoint()).pending;assert.equal(bytes.length,pending.bytes);files.push(file);
