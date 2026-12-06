@@ -25,8 +25,35 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
     t.diagnostic('Isolated DevTools enforced limit and usage '+JSON.stringify({quota,usage:effective.usage}));
     t.diagnostic('Synthetic quota refusal '+JSON.stringify(before));
     const checkpoint=()=>page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('process-observation-batch-v1:')))));
+    // Lose the very first response after the server processed it. No cursor
+    // exists locally, so only a subsequent explicit new-start click may retry.
+    const api=origin+'/api/site-backup-observation';let firstCalls=0;
+    const loseInitial=async route=>{
+      firstCalls++;const accepted=await route.fetch();assert(accepted.ok());
+      const initial=await accepted.json();assert(initial.id&&initial.next&&!initial.complete&&!initial.frame);
+      await route.fulfill({status:200,contentType:'application/json',body:'{'});
+    };
+    await page.route(api,loseInitial);await start.click();await status.filter({hasText:'LOCAL_CAPTURE_FAILED'}).waitFor();
+    assert.equal(firstCalls,1);assert.equal(await checkpoint(),null);assert(await start.filter({hasText:'開始新的分批擷取'}).isVisible());
+    assert.equal(await page.locator('#batchproof').textContent(),'');await page.unroute(api,loseInitial);
+    let newCaptures=0;
+    context.on('request',r=>{
+      if(r.method()==='POST'&&r.url()===origin+'/api/site-backup-observation'&&!r.headers()['x-observation-continuation'])newCaptures++;
+    });
     const files=[];let proof;
     for(let batch=0;batch<100;batch++){
+      if(batch===1){
+        const accepted=await checkpoint();assert(accepted.base.count>0&&!accepted.pending);
+        const starts=newCaptures;assert.equal(starts,1);
+        let reads=0;
+        const interrupted=page.waitForResponse(r=>r.ok()&&r.request().method()==='POST'&&
+          r.url()===origin+'/api/site-backup-observation'&&!!r.request().headers()['x-observation-continuation']&&++reads===3);
+        await start.click();await interrupted;await page.goto('about:blank');
+        await page.goto(origin+'/api/site-backup-observation');await start.filter({hasText:'繼續這次擷取'}).waitFor();
+        assert.deepEqual(await checkpoint(),accepted);assert.equal(await page.locator('#batchproof').textContent(),'');
+        assert.equal(newCaptures,starts);
+        t.diagnostic('Closed the page during next-batch preparation; same capture ID and acknowledged cursor retained');
+      }
       await start.click();
       await page.waitForFunction(()=>!document.querySelector('#batchsave').hidden||document.querySelector('#batchstatus').textContent.includes('未完成'),{},{timeout:300000});
       assert(await save.isVisible(),JSON.stringify([await status.textContent(),errors]));
@@ -57,7 +84,7 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
       if((await checkpoint()).base.complete){proof=await page.locator('#batchproof').textContent();break;}
     }
     const match=proof?.match(/ID ([0-9a-f]{32}) · (\d+) bytes · SHA-256 chain ([a-f0-9]{64})/);assert(match);
-    assert(files.length>=2&&Number(match[2])>quota);
+    assert(files.length>=2&&Number(match[2])>quota);assert.equal(newCaptures,1);
     const after=await measurements();assert.equal(after.opfsCipherFiles,before.opfsCipherFiles);assert.equal(after.opfsCipherBytes,before.opfsCipherBytes);
     const journal=await page.evaluate(()=>Object.entries(localStorage).filter(([k])=>k.startsWith('process-observation-batch-v1:')).map(([,v])=>v.length));
     assert(journal.length===1&&journal[0]<18000);
