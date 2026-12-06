@@ -29,7 +29,7 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
         if(typeof receipt==='string'&&/^[0-9a-f]{32} [0-9]{1,10} [0-9a-f]{64}$/.test(receipt))manualProof=receipt.split(' ');
         return res.writeHead(204).end();
       }
-      const assets={'/process/site-backup.css':'text/css','/process/site-backup.mjs?v=20261205-owner-capture':'text/javascript'};
+      const assets={'/process/site-backup.css':'text/css','/process/site-backup.mjs?v=20261206-dot-batch':'text/javascript'};
       if(standing&&req.method==='GET'&&Object.hasOwn(assets,req.url)){
         return res.writeHead(200,{'Content-Type':assets[req.url]}).end(await fs.readFile('public'+req.url.split('?')[0]));
       }

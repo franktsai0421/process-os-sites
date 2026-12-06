@@ -118,9 +118,10 @@ test('private browser, live owner pages to exact-file blank restore',async t=>{
     await page.goto(loopOrigin+'/login?next='+encodeURIComponent(privateFilePath));
     await page.locator('input[name="id"]').fill('frank');await page.locator('input[name="password"]').fill(sample.password);
     await page.locator('button[value="platform"]').click();await page.waitForURL(loopOrigin+privateFilePath);
+    assert.equal(await page.locator('#reply').isVisible(),false);await page.getByText('Dot 接收操作 / Điều khiển nhận của Dot',{exact:true}).click();
     actual=await createDotJob(await page.locator('#challenge').textContent());t.after(()=>fs.rm(actual.directory,{recursive:true,force:true}));
     await page.locator('#reply').fill(actual.publicReply);await page.locator('#bind').click();
-    await page.getByText(actual.kid,{exact:true}).waitFor();began=performance.now();
+    await page.getByText('Dot 接收資訊 / Thông tin nhận của Dot',{exact:true}).click();await page.getByText(actual.kid,{exact:true}).waitFor();began=performance.now();
     verifyDelivery=async()=>{
       if(!scale){
         await src.config({OBS_TEST_CLOCK_MS:9*3600000});await page.locator('#deliverycheck').click();
