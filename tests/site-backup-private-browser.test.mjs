@@ -13,6 +13,41 @@ import {addMixedFixture} from './observation-mixed-fixture.mjs';
 import {openArchive} from '../lib/site-backup-format.mjs';
 import {privateFileApproval,privateFilePath} from '../lib/site-backup-observation-approval.mjs';
 
+// Model the managed receiver's /tmp metadata without changing host permissions.
+test('Dot receiver checks the real temporary parent before creating a private job', {skip:process.platform==='win32'}, async t=>{
+  const uid=process.getuid(),rootOwner=uid+1,foreign=uid+2;
+  let owner=uid,mode=0o755,real='/tmp',directory=true;
+  const {lstat,realpath,stat}=fs;
+  t.mock.method(fs,'stat',async (p,...args)=>p==='/'?{uid:rootOwner}:stat(p,...args));
+  t.mock.method(fs,'lstat',async (p,...args)=>p==='/tmp'?{uid:owner,mode,isDirectory:()=>directory}:lstat(p,...args));
+  t.mock.method(fs,'realpath',async (p,...args)=>p==='/tmp'?real:realpath(p,...args));
+  const challenge='synthetic-local-directory-check-'.repeat(2);
+  for(const [allowedOwner,allowedMode] of [[uid,0o755],[rootOwner,0o1777]]){
+    owner=allowedOwner;mode=allowedMode;
+    const job=await createDotJob(challenge);
+    try{
+      const dir=await lstat(job.directory),key=await lstat(path.join(job.directory,'transport.pem'));
+      assert.equal(dir.uid,uid);assert.equal(dir.mode&0o777,0o700);
+      assert(key.isFile());assert.equal(key.uid,uid);assert.equal(key.mode&0o777,0o600);assert.equal(key.nlink,1);
+      const wrongKid=(job.kid[0]==='0'?'1':'0')+job.kid.slice(1);
+      await assert.rejects(discardDotKey(job.directory,wrongKid),/OBS_JOB_IDENTITY/);
+      await discardDotKey(job.directory,job.kid);
+      assert.deepEqual(await fs.readdir(job.directory),[]);
+    }finally{await fs.rm(job.directory,{recursive:true,force:true});}
+  }
+  const create=t.mock.method(fs,'mkdtemp',()=>assert.fail('untrusted parent reached job creation'));
+  for(const [badOwner,badMode] of [[uid,0o775],[uid,0o757],[uid,0o777],[uid,0o1777],
+    [rootOwner,0o755],[rootOwner,0o777],[foreign,0o755],[foreign,0o1777]]){
+    owner=badOwner;mode=badMode;
+    await assert.rejects(createDotJob(challenge),/OBS_PRIVATE_DIRECTORY/);
+  }
+  owner=uid;mode=0o755;real='/different';
+  await assert.rejects(createDotJob(challenge),/OBS_PRIVATE_DIRECTORY/);
+  real='/tmp';directory=false;
+  await assert.rejects(createDotJob(challenge),/OBS_PRIVATE_DIRECTORY/);
+  assert.equal(create.mock.callCount(),0);
+});
+
 test('private browser, live owner pages to exact-file blank restore',async t=>{
   const startTime=performance.now(),scale=process.env.PRIVATE_FILE_SCALE==='1'||process.env.OBSERVATION_CIPHER_SCALE==='1';
   const {isolated,seed,secret,hash,jpeg,program,api,ok}=await nativeFixture(t,true);
