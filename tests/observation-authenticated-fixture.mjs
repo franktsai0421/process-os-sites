@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 
 // The Windows receiver separately pins this shared synthetic harness. Extend
 // only its disposable route registry and read instrumentation for this test.
-export async function nativeFixture(t,standing){
+export async function nativeFixture(t,standing,stageFixture){
   const original=(await fs.readFile('tests/site-backup-native.test.mjs','utf8')).replaceAll('\r\n','\n');
   assert.equal(createHash('sha256').update(original).digest('hex'),'009f57ebb9c6f8a8c588937862b23c26dc723e4ececc60292d71f48fc25b73db');
   let prefix=original.slice(0,original.indexOf('async function addLargeHistory'));
@@ -18,6 +18,14 @@ export async function nativeFixture(t,standing){
       .replace('||p==="/synthetic/obs-control"){', '||p==="/synthetic/obs-control"||p==="/api/site-backup"&&req.method==="GET"){')
       .replace('export default {async fetch(req,env){const p=', 'const clock=Date.now.bind(Date);export default {async fetch(req,env){Date.now=()=>clock()+Number(env.OBS_TEST_CLOCK_MS||0);const p=');
   }
+  if(stageFixture)prefix=prefix.replace('pause,probe=false,observation=false){','pause,probe=false,observation=false,stage){')
+    .replace('outboundService:denyLocalWorkerOutbound','outboundService:stage?.relay||denyLocalWorkerOutbound')
+    .replace('...(pause?[pausePhotoBody()]:[])','...(stage?[stage.plugin]:[]),...(pause?[pausePhotoBody()]:[])');
+  if(stageFixture)prefix=prefix
+    .replace("const entry=imports+", "const entry='import {AsyncLocalStorage} from \"node:async_hooks\";const tracking=new AsyncLocalStorage();Object.defineProperty(globalThis,\"observationStats\",{get:()=>tracking.getStore()});'+imports+")
+    .replace('globalThis.observationStats={sql:0','return tracking.run({sql:0')
+    .replace('cacheWrites:0};try{','cacheWrites:0},async()=>{try{')
+    .replace('globalThis.observationStats=null;}}','}});}');
   const contents=prefix.replaceAll("from './","from '../tests/")
     .replace("const routeFiles=['site-backup-observation',","const routeFiles=['site-backup-observation','site-backup-observation/transfer/worker.js','site-backup-observation/private-file','site-backup-observation/private-file/transfer/worker.js',")
     .replace('p==="/api/site-backup-observation"||p==="/synthetic/obs-control"','p==="/api/site-backup-observation"||p==="/api/site-backup-observation/private-file"||p==="/api/site-backup-observation/private-file/transfer/worker.js"||p==="/api/site-backup-observation/transfer/worker.js"||p==="/synthetic/obs-control"');

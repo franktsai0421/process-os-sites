@@ -22,6 +22,9 @@ function instrument(b){
       if(prop==='prepare')return sql=>{
         if(!/^(?:SELECT |PRAGMA table_info\\()/i.test(sql.trim())||sql.includes(';'))return deny('dbWrites');
         track().sql++;
+        if(real.OBS_TEST_STAGE_AUTH_REF &&
+          sql!=='SELECT expires_at FROM process_revoked_sessions WHERE token_digest=?' &&
+          sql!=='SELECT CASE WHEN length(CAST("values" AS BLOB))<=? THEN "values" END AS payload FROM shared_state WHERE id=1')throw Error('unexpected source query during staged recovery');
         if(sql.includes(' AS hasRecords,'))track().manifestReads=(track().manifestReads||0)+1;
         if(real.OBS_TEST_OWNER_GONE_ON_RECHECK&&sql.includes('AS payload FROM shared_state WHERE id=1')){
           const s=track();s.ownerReads=(s.ownerReads||0)+1;
@@ -36,6 +39,7 @@ function instrument(b){
       if(!track())return typeof target[prop]==='function'?target[prop].bind(target):target[prop];
       if(prop==='list'||prop==='get'||prop==='head')return (...args)=>{
         track()[prop]=(track()[prop]||0)+1;
+        if(real.OBS_TEST_STAGE_AUTH_REF && !(prop==='get' && args[0]===real.OBS_TEST_STAGE_AUTH_REF))throw Error('unexpected source object during staged recovery');
         if(prop==='list'&&real.OBS_TEST_DIRECTORY_FAULT){
           if(real.OBS_TEST_DIRECTORY_FAULT==='api')throw Error('sensitive provider detail');
           return target.list(...args).then(page=>{

@@ -11,9 +11,16 @@ const digest=b=>createHash('sha256').update(b).digest('hex');
 function requireValue(v,code){if(!v)throw Error(code);}
 const maxLine=12*1024**2,maxBytes=1500*1024**2;
 
-export async function receiveSealedObservation(filename,{privateKey,id,chain:trustedChain,...options}){
+export async function receiveSealedObservation(filename,{privateKey,...options}){
+  const publicKey=createPublicKey(privateKey),kid=digest(publicKey.export({type:'spki',format:'der'}));
+  return receiveCheckedFrames(filename,options,kid,privateKey.asymmetricKeyDetails.modulusLength/8,
+    (wrapped)=>privateDecrypt({key:privateKey,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256'},wrapped));
+}
+// Private file consumer of the independent receiver's original, immutable JWE.
+// unwrap receives the digest of the exact line including its newline.
+export async function receiveCheckedFrames(filename,{id,chain:trustedChain,...options},kid,wrapBytes,unwrap){
   requireValue(/^[a-f0-9]{32}$/.test(id)&&/^[a-f0-9]{64}$/.test(trustedChain),'OBS_TRUSTED_RECEIPT');
-  const kid=digest(createPublicKey(privateKey).export({type:'spki',format:'der'}));
+  requireValue(/^[a-f0-9]{64}$/.test(kid)&&[384,512].includes(wrapBytes),'OBS_TRUSTED_RECEIPT');
   const header=Buffer.from(JSON.stringify({alg:'RSA-OAEP-256',enc:'A256GCM',kid})).toString('base64url');
   const f=await fs.open(filename,files.O_RDONLY|files.O_NOFOLLOW);
   let chain='',total=0,count=0,finished=false;
@@ -31,14 +38,14 @@ export async function receiveSealedObservation(filename,{privateKey,id,chain:tru
         requireValue(size<=maxLine,'OBS_LOCAL_LIMIT');
         if(lf<0)break;
         const line=Buffer.concat(parts,size);parts=[];size=0;at=lf+1;
-        chain=digest(chain+createHash('sha256').update(line).update('\n').digest('hex'));
+        const frameDigest=createHash('sha256').update(line).update('\n').digest('hex');chain=digest(chain+frameDigest);
         const fields=line.toString('latin1').split('.');
         requireValue(fields.length===5&&fields[0]===header&&fields.slice(1).every(x=>/^[\w-]+$/.test(x)),'OBS_ENVELOPE');
         const [wrapped,iv,body,tag]=fields.slice(1).map(x=>Buffer.from(x,'base64url'));
-        requireValue(iv.length===12&&tag.length===16&&wrapped.length===privateKey.asymmetricKeyDetails.modulusLength/8,'OBS_ENVELOPE');
+        requireValue(iv.length===12&&tag.length===16&&wrapped.length===wrapBytes,'OBS_ENVELOPE');
         let key,part;
         try{
-          key=privateDecrypt({key:privateKey,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256'},wrapped);
+          key=await unwrap(wrapped,count,frameDigest);
           const decipher=createDecipheriv('aes-256-gcm',key,iv);decipher.setAAD(Buffer.from(header));decipher.setAuthTag(tag);
           part=JSON.parse(Buffer.concat([decipher.update(body),decipher.final()]));
         }catch{throw Error('OBS_DECRYPT');}finally{key?.fill(0);}

@@ -1,3 +1,7 @@
+## 2026-12-06 · Private backup receiver candidate
+
+Disabled TEST integration, separate receiver data model, exact disk acknowledgement recovery and hosted release gates are documented in [private staged backup](docs/sites/PRIVATE_STAGED_BACKUP.md).
+
 ## 2026-12-04 · Desktop backup candidate
 
 Owner-only backup, isolated target activation and the disabled same-Site mode are documented in [desktop backup](docs/sites/DESKTOP_BACKUP.md). Shared TEST acceptance requires a separate publication and read-only verification.
