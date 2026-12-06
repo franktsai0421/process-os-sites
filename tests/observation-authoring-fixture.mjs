@@ -12,6 +12,7 @@ export async function attachLegacyAuthoring(source,jpeg,scale,checkRefusal){
   const name='processEditor:合成 Bộ phận:LINE_1',category='合成 Bộ phận',line='LINE_1',media='/api/process-authoring/photo?line=LINE_1&id='+hash(jpeg);
   async function edition(revision){
     const stages={A:[{id:'test-op',content:{syntheticNote:'legacy content',media},photo:media,x:revision,note:'合成測試內容'.repeat(scale?4096:3)}]};
+    for(let i=1;i<=36;i++)stages.A.push({id:'synthetic-op-'+i,content:{i,revision,media},photo:media});
     const versions=[{id:'test-draft',category,line,status:'draft',stages,updatedAt:'2025-01-01'}];
     const inputs={approvalVersions:JSON.stringify(versions,null,2),publishedProcess:'null',[name]:JSON.stringify({category,line,stages,savedAt:'2025-01-01'})};
     const plan=await prepareProcessAuthoringConversion(inputs,revision);assert(plan.ready);

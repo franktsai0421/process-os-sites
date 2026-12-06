@@ -7,7 +7,7 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
-export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup}){
+export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup,installReadCap}){
   const token=crypto.randomUUID(),port=manual?39646:0;
   const refusalBodies=[];
   let calls=0,largestFrame=0,interrupted=false,failures=0;
@@ -81,6 +81,14 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
         await page.goto(origin+'/api/site-backup?action=page');
         await page.getByRole('button',{name:'下載備份檔'}).click();
         await page.waitForURL(origin+endpoint);
+        const clearReadCap=await installReadCap();
+        const terminal=page.waitForResponse(r=>r.url()===origin+endpoint&&r.status()===409,{timeout:120000});
+        await page.locator('#start').click();const exhausted=await terminal;
+        await page.getByText('未完成 / Chưa hoàn tất: OBS_GRAPH_READ_CALLS',{exact:true}).waitFor();
+        assert.equal(await page.locator('#proof').textContent(),'rows / immutable-bodies · HEAD 1 · GET 1 · LIST 62');
+        assert(await page.locator('#download').isDisabled());assert(await page.locator('#save').isHidden());
+        await clearReadCap(await exhausted.request().headerValue('X-Observation-Continuation'));
+        await page.locator('#clear').click();await page.getByText('本機暫存已清除',{exact:false}).waitFor();
         const restoreFixture=await installRejectedGroup();
         const refusal=page.waitForResponse(r=>r.url()===origin+endpoint&&r.status()===409,{timeout:120000});
         await page.locator('#start').click();
