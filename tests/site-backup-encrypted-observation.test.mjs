@@ -212,7 +212,30 @@ async function exercise(t,standing){
       }
     };
   }
-  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,installRejectedGroup});
+  async function installReadCap(){
+    const before=await source.db.prepare('SELECT "values" AS payload FROM shared_state WHERE id=1').first(),state=JSON.parse(before.payload);
+    const ids=Array.from({length:70},(_,i)=>hash('synthetic-read-cap-'+i)),images=ids.map(id=>'canonical-images/'+id+'/'+hash('synthetic-version')+'.webp');
+    const raw=JSON.stringify(ids.map(id=>'asset:'+id)),digest=hash(raw),key='state-records/v1/'+digest+'.json';
+    for(const image of images)await source.bucket.put(image,'synthetic',{httpMetadata:{contentType:'image/webp'}});
+    await source.bucket.put(key,raw,{httpMetadata:{contentType:'application/json'}});
+    state.__processRecords.values={processAuthoringControl:{key,sha256:digest},platformUsers:state.__processRecords.values.platformUsers};
+    state.__processRecords.legacySources={};delete state.__processRecords.allocations;
+    const update=raw=>source.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(raw).run();
+    await update(JSON.stringify(state));
+    return async cursor=>{
+      const h={...headers,'X-Observation-Continuation':cursor};
+      await refused(await observed('POST',staff,h),403,'OBS_OWNER');
+      await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:'checked'});
+      try{
+        const denied=await observed('POST',owner,h);assert.equal(denied.status,403);
+        assert.deepEqual(await denied.json(),{error:'OBS_OWNER',phase:'authorization'});
+      }finally{
+        await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:''});
+        await update(before.payload);await source.bucket.delete(key);for(const image of images)await source.bucket.delete(image);
+      }
+    };
+  }
+  const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,installRejectedGroup,installReadCap});
   const privateDirectory=path.join(folder,'private');await fs.mkdir(privateDirectory,{mode:0o700});
   const settings={id:landing.id,chain:landing.chain,privateKey,privateDirectory,project:source.project,origin:source.origin,program,destination};
   const copy=path.join(folder,'invalid.jwel');

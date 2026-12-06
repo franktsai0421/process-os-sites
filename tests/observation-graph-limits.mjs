@@ -10,7 +10,7 @@ const MiB=2**20,sha=s=>createHash('sha256').update(s).digest('hex');
 async function harness(t){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-graph-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const outfile=path.join(dir,'graph.mjs');
-  await build({stdin:{contents:"export {inspectArchive} from './lib/site-backup-restore.mjs';export {archivePrefix,openArchive,limits,end,columns,format,schema} from './lib/site-backup-format.mjs';export {pageGraph,checkGraphOutput,companyImage,admitPhoto} from './lib/site-backup-observation-storage.mjs';export {rowPage} from './lib/site-backup-observation.mjs'",resolveDir:process.cwd()},
+  await build({stdin:{contents:"export {inspectArchive} from './lib/site-backup-restore.mjs';export {archivePrefix,openArchive,limits,end,columns,format,schema} from './lib/site-backup-format.mjs';export {pageGraph,checkGraphOutput,companyImage,admitPhoto} from './lib/site-backup-observation-storage.mjs';export {rowPage,memberPage} from './lib/site-backup-observation.mjs'",resolveDir:process.cwd()},
     bundle:true,format:'esm',platform:'node',outfile,logLevel:'silent',plugins:[{name:'fixture',setup(b){
       b.onResolve({filter:/^cloudflare:workers$/},args=>({path:args.path,namespace:'isolated'}));
       b.onLoad({filter:/.*/,namespace:'isolated'},()=>({contents:'export const env=Object.freeze({})'}));
@@ -271,4 +271,91 @@ await test('duplicate historical slot is refused before partitioning or projecti
   for(const pending of [{},{recordSlice:{index:0,rewrites:{}}}]){
     await assert.rejects(()=>rowPage(f.bucket,{id:1,values},'shared_state',pending),{message:'BACKUP_AUTHORING_AMBIGUOUS'});
   }
+});
+
+await test('native body windows pin outer snapshots, rewrite safe child digests and withhold unfinished parents',async t=>{
+  const {rowPage,pageGraph}=await harness(t),f=fixture(),media='routine-equipment/photos/'+sha('test');
+  f.insert(media,'photo');
+  const children=Array.from({length:70},(_,i)=>f.record({i,link:media,...(i===1?{passwordHash:'do-not-emit'}:{})}));
+  const aggregate={versions:children.map((ref,i)=>({id:String(i),snapshot:{__immutableBody:ref}}))};
+  const parent=f.record(aggregate),inner={__processRecords:{version:1,values:{processAuthoringControl:parent}}};
+  const monolith={processAuthoringControl:JSON.stringify(aggregate)};
+  for(const innerRoot of [inner,monolith]){
+    const w=f.record(innerRoot),row={id:'x',values:JSON.stringify({platformUsers:'[{"id":"x","passwordHash":"private"}]',__processR2:w,maintenanceMode:'null'})};
+    await assert.rejects(pageGraph(f.bucket).graph.visit(row,'','state_backups',2),e=>e.message==='OBS_GRAPH_READ_CALLS'&&Object.values(e.readCounts).reduce((n,v)=>n+v,0)===64);
+    let progress={},out,checkpoint,max=0,requests=0;const docs=new Map();
+    do{
+      const before=f.calls();out=await rowPage(f.bucket,row,'state_backups',progress);
+      max=Math.max(max,f.calls()-before);assert(max<=64&&++requests<100);
+      for(const [key,text] of out.page?.documents||[]){
+        assert.equal(sha(text),key.split('/').at(-1).slice(0,-5));
+        assert(!text.includes('do-not-emit'));docs.set(key,text);
+      }
+      if(!checkpoint&&progress.recordSlice?.bodies?.offset){
+        checkpoint=structuredClone(progress);
+        assert.deepEqual(await rowPage(f.bucket,row,'state_backups',structuredClone(checkpoint)),await rowPage(f.bucket,row,'state_backups',structuredClone(checkpoint)));
+        assert(!docs.has(w.key));assert(!docs.has(parent.key));
+      }
+    }while(!out.complete);
+    assert(checkpoint);
+    const outer=JSON.parse(out.page.row.values);assert.equal(outer.platformUsers,'[{"id":"x"}]');assert(!('maintenanceMode' in outer));
+    const manifest=JSON.parse(docs.get(outer.__processR2.key));
+    const body=innerRoot===inner?JSON.parse(docs.get(manifest.__processRecords.values.processAuthoringControl.key)):JSON.parse(manifest.processAuthoringControl);
+    for(const [i,entry] of body.versions.entries())assert.deepEqual(JSON.parse(docs.get(entry.snapshot.__immutableBody.key)),{i,link:media});
+    f.store.get(w.key).meta.version='v2';
+    await assert.rejects(()=>rowPage(f.bucket,row,'state_backups',structuredClone(checkpoint)),{message:'OBS_SOURCE_CHANGED'});
+    f.store.get(w.key).meta.version='v1';
+    const last=f.store.get(children.at(-1).key);f.store.delete(children.at(-1).key);
+    await assert.rejects(async()=>{let result;do{result=await rowPage(f.bucket,row,'state_backups',checkpoint);}while(!result.complete);},{message:'BACKUP_REFERENCE_MISSING'});
+    f.store.set(children.at(-1).key,last);
+    t.diagnostic(JSON.stringify({root:innerRoot===inner?'native-record':'legacy-monolith',requests,maxGraphReads:max}));
+  }
+});
+
+await test('pinned calibration checkpoint validates all archived member metadata and rejects the missing final copy',async t=>{
+  const {memberPage}=await harness(t),f=fixture(),ids=Array.from({length:90},(_,i)=>sha('member'+i)).sort();
+  const media=ids.map(id=>({key:'piece-calibration/photos/'+id,mime:'image/jpeg',size:3}));
+  const data={schema:1,delta:{docs:[[0,{rows:[{photos:ids}]}]],retired:[]},support:[],media};
+  const raw=JSON.stringify(data),key='piece-calibration/recovery/v1/'+sha(raw)+'.json';
+  f.insert(key,raw);
+  const prefix='piece-calibration/recovery/v1/media/';
+  for(const item of media){f.insert(prefix+item.key,'abc');f.store.get(prefix+item.key).meta.httpMetadata.contentType='image/jpeg';}
+  const {meta}=f.store.get(key),pin={key,size:meta.size,etag:meta.etag,version:meta.version,type:'application/json'},env={STATE_ARCHIVE:f.bucket};
+  await assert.rejects(()=>memberPage(env,pin),{message:'OBS_GRAPH_READ_CALLS'});
+  const progress={offset:0};let out,old;
+  do{
+    const calls=f.calls();out=await memberPage(env,pin,progress);assert(f.calls()-calls<=64);
+    if(progress.offset===64&&!old)old=structuredClone(progress);
+  }while(!out);
+  assert.deepEqual(out.documents,[[key,raw]]);assert(old);
+  f.store.delete(prefix+media.at(-1).key);
+  await assert.rejects(()=>memberPage(env,pin,old),{message:'BACKUP_REFERENCE_MISSING'});
+});
+
+await test('protected late editor body cannot rewrite a conversion commitment or deliver its parent',async t=>{
+  const {rowPage}=await harness(t),f=fixture(),name='processEditor:合成:LINE';
+  const stage=Array.from({length:45},(_,i)=>({id:'op'+i,content:{__immutableBody:f.record(i===44?{passwordHash:'protected-synthetic'}:{i})}}));
+  const editor={category:'合成',line:'LINE',stages:{S:stage}},raw=JSON.stringify(editor);
+  // The historical conversion committed to a different valid earlier editor.
+  const values={approvalVersions:'[]',[name]:JSON.stringify({...editor,stages:{S:[]}})};
+  const hashes=Object.fromEntries(Object.keys(values).sort().map(k=>[k,sha(values[k])]));
+  const recovery=f.record({sourceRevision:1,sourceDigest:sha(JSON.stringify(hashes)),sourceHashes:hashes,recoveryValues:values,preservedSavedDrafts:[]});
+  const parent=f.record(editor),root={__processRecords:{version:1,values:{[name]:parent,processAuthoringRecovery:recovery}}};
+  const row={id:1,values:JSON.stringify(root)},pending={};let batches=0;
+  await assert.rejects(async()=>{
+    for(let i=0;i<30;i++){
+      const out=await rowPage(f.bucket,row,'state_backups',pending);assert(!out.complete);
+      if(out.page){batches++;for(const [k,v] of out.page.documents){assert.notEqual(k,parent.key);assert(!v.includes('protected-synthetic'));}}
+    }
+    assert.fail('expected a protected-body refusal');
+  },{message:'BACKUP_AUTHORING_REDACTION'});assert(batches>=4);assert.equal(parent.sha256,sha(raw));
+});
+
+await test('repeated asset membership reuses only a listing rechecked before page disclosure',async t=>{
+  const {pageGraph}=await harness(t),f=fixture(),id=sha('asset'),key='canonical-images/'+id+'/'+sha('version')+'.webp';
+  f.insert(key,'image');
+  const ctx=pageGraph(f.bucket);await ctx.graph.visit(Array(81).fill('asset:'+id));
+  await ctx.verifySlice();assert.equal(f.calls(),3); // two LISTs, one HEAD
+  const drift=pageGraph(f.bucket);await drift.graph.visit(['asset:'+id,'asset:'+id]);f.store.get(key).meta.version='changed';
+  await assert.rejects(()=>drift.verifySlice(),{message:'OBS_SOURCE_CHANGED'});
 });
