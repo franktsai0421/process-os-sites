@@ -267,28 +267,60 @@ async function operation(env, p, op, q) {
       sum = await digest(body);
       nextHead = await digest(j.head + sum);
       need(j.bytes + delta <= limit);
-      const cond = 'EXISTS(SELECT 1 FROM stage_job WHERE ' + fence + ')';
-      await sql(
-        db,
-        'INSERT OR IGNORE INTO stage_slot(job,generation,rev,size,digest,next) SELECT ?,?,?,?,?,? WHERE ' +
-          cond,
-        id,
-        j.generation,
-        j.rev,
-        delta,
-        sum,
-        q.next,
-        ...fv(j, ms()),
-      ).run();
+      // One serial D1 transaction reserves bytes once for this immutable slot.
+      // A replay finds the paid intent, and another digest cannot adopt it.
+      const limits = fv(j, ms()),
+        slotFields = [id, j.generation, j.rev],
+        uncharged =
+          'job=? AND generation=? AND rev=? AND digest=? AND charged=0';
+      await db.batch([
+        sql(
+          db,
+          'INSERT OR IGNORE INTO stage_slot(job,generation,rev,size,digest,next) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM stage_job WHERE ' +
+            fence +
+            ' AND reserved+?<=?)',
+          ...slotFields,
+          delta,
+          sum,
+          q.next,
+          ...limits,
+          delta,
+          limit,
+        ),
+        sql(
+          db,
+          'UPDATE stage_job SET reserved=reserved+? WHERE ' +
+            fence +
+            ' AND EXISTS(SELECT 1 FROM stage_slot WHERE ' +
+            uncharged +
+            ')',
+          delta,
+          ...limits,
+          ...slotFields,
+          sum,
+        ),
+        sql(
+          db,
+          'UPDATE stage_slot SET charged=1 WHERE ' +
+            uncharged +
+            ' AND EXISTS(SELECT 1 FROM stage_job WHERE ' +
+            fence +
+            ')',
+          ...slotFields,
+          sum,
+          ...limits,
+        ),
+      ]);
       const intent = await sql(
         db,
-        'SELECT size,digest,next FROM stage_slot WHERE job=? AND generation=? AND rev=?',
+        'SELECT size,digest,next,charged FROM stage_slot WHERE job=? AND generation=? AND rev=?',
         id,
         j.generation,
         j.rev,
       ).first();
       need(
         intent &&
+          intent.charged === 1 &&
           intent.size === delta &&
           intent.digest === sum &&
           intent.next === q.next,

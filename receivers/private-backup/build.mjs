@@ -19,6 +19,10 @@ for (const dir of ['.openai', 'dist/.openai']) {
     JSON.stringify(manifest) + '\n',
   );
 }
+await fs.copyFile(
+  'receivers/private-backup/schema.cjs',
+  path.join(output, 'schema.cjs'),
+);
 await fs.cp('receivers/private-backup/drizzle', path.join(output, 'drizzle'), {
   recursive: true,
 });

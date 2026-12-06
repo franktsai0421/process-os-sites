@@ -86,10 +86,51 @@ test('private staged observation, replacement and delivery from the same retaine
   t.after(() => receiver.dispose());
   let store = await receiver.getD1Database('DB'),
     bucket = await receiver.getR2Bucket('BUCKET');
-  for (const stmt of (
-    await fs.readFile('receivers/private-backup/drizzle/0000_stage.sql', 'utf8')
-  ).split('--> statement-breakpoint'))
-    await store.prepare(stmt).run();
+  const applyMigration = async (name) => {
+    const source = await fs.readFile(
+      'receivers/private-backup/drizzle/' + name,
+      'utf8',
+    );
+    for (const stmt of source
+      .split('--> statement-breakpoint')
+      .map((x) => x.trim())
+      .filter(Boolean))
+      await store.prepare(stmt).run();
+  };
+  const migrationDir = 'receivers/private-backup/drizzle';
+  assert.equal(
+    hash(await fs.readFile(migrationDir + '/0000_receiver.sql')),
+    '365370d2456c820d1b557135056cff72e92cd4df2d07871a5c38b4655a34ab47',
+  );
+  assert.equal(
+    hash(await fs.readFile(migrationDir + '/meta/0000_snapshot.json')),
+    'fc69a7a27e9b448170cb5e9c98d2e062026198f7efe61b23d943e1756c8cefa7',
+  );
+  const journal = JSON.parse(
+    await fs.readFile(migrationDir + '/meta/_journal.json', 'utf8'),
+  );
+  assert.deepEqual(journal.entries[0], {
+    idx: 0,
+    version: '6',
+    when: 1796565713074,
+    tag: '0000_receiver',
+    breakpoints: true,
+  });
+  await applyMigration('0000_receiver.sql');
+  await store
+    .prepare('INSERT INTO receiver_job(id,scope,expires) VALUES(?,?,?)')
+    .bind('old-synthetic', 'old-scope', 1)
+    .run();
+  await applyMigration('0001_stage.sql');
+  assert.equal(
+    (
+      await store
+        .prepare('SELECT scope FROM receiver_job WHERE id=?')
+        .bind('old-synthetic')
+        .first()
+    ).scope,
+    'old-scope',
+  );
   const marks = {};
   let dropAppend = false,
     dropConfirm = false,
@@ -309,6 +350,22 @@ test('private staged observation, replacement and delivery from the same retaine
   const latest = await good('status');
   assert.equal(latest.rev, state.rev + 1);
   state = latest;
+  await store
+    .prepare('UPDATE stage_job SET reserved=?')
+    .bind(512 * 1024 ** 2)
+    .run();
+  let blocked = false;
+  for (let n = 0; n < 100 && !blocked; n++) {
+    const res = await call('step', state);
+    if (!res.ok) {
+      assert.equal((await res.json()).error, 'OBS_STAGE_REFUSED');
+      blocked = true;
+    } else state = await res.json();
+  }
+  assert(blocked);
+  assert.equal(state.frames, 0);
+  assert.equal((await bucket.list()).objects.length, 0);
+  await store.prepare('UPDATE stage_job SET reserved=0').run(); // Reset only the synthetic quota injection.
   while (!state.frames) state = await good('step', state);
   const frameCheckpoint = { ...state },
     superseded = cookie;
@@ -631,6 +688,20 @@ test('private staged observation, replacement and delivery from the same retaine
   assert.equal(end.head, state.head);
   assert.equal(end.closed, 0);
   assert.equal(end.expires, original.expires);
+  const allocation = await store
+    .prepare(
+      'SELECT reserved,(SELECT SUM(size) FROM stage_slot WHERE job=stage_job.id) AS used FROM stage_job',
+    )
+    .first();
+  assert.equal(allocation.used, allocation.reserved);
+  assert.equal(
+    (
+      await store
+        .prepare('SELECT COUNT(*) n FROM stage_slot WHERE charged!=1')
+        .first()
+    ).n,
+    0,
+  );
   await bucket.put('unrelated/sentinel', 'unrelated');
   const keys = (await bucket.list()).objects
     .map((o) => o.key)
