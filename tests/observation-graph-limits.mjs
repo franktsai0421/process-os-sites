@@ -186,3 +186,28 @@ await test('restore stream accounts for the header, all object bytes and footer 
     else await file.finish();
   }
 });
+
+await test('values refusal classifies only the rejected projected group, including history and native slot planning',async t=>{
+  const {rowPage}=await harness(t),f=fixture(),ref=f.record({fixture:'private-value-sentinel'});
+  const mixed={processAuthoringRecovery:ref,'processEditor:非公開':ref,'private-business-id':ref,privateKey:ref};
+  const manifest=values=>({__processRecords:{version:1,values}});
+  async function refused(state,table,pending,flags){
+    await assert.rejects(()=>rowPage(f.bucket,{id:1,values:JSON.stringify(state)},table,pending),e=>{
+      assert.equal(e.message,'OBS_SCOPE_RECORD_VALUES');assert.deepEqual(e.flags,flags);return true;
+    });
+  }
+  const all={conversion:true,editor:true,other:true,complete:true};
+  await refused(manifest(mixed),'shared_state',{},all);
+  for(const [name,flag] of [['processAuthoringRecovery','conversion'],['processEditor:非公開','editor'],['opaque-synthetic-id','other']]){
+    const flags={conversion:false,editor:false,other:false,complete:true,[flag]:true};
+    await refused(manifest({privateKey:ref,[name]:ref}),'shared_state',{},flags);
+  }
+  await refused({__processR2:f.record(manifest(mixed))},'state_backups',{},all);
+  await refused(manifest(mixed),'shared_state',{recordSlice:{index:0,rewrites:{}}},all);
+  const values={processAuthoringRecovery:ref,privateKey:ref};
+  for(let i=0;i<255;i++)values['processEditor:valid'+i]=ref;
+  const slots={recordSlice:{index:0,rewrites:{}}};
+  await refused(manifest(values),'shared_state',slots,{conversion:true,editor:false,other:false,complete:true});
+  values['unseen-synthetic-id']=ref;
+  await refused(manifest(values),'shared_state',slots,{conversion:true,editor:false,other:false,complete:false});
+});

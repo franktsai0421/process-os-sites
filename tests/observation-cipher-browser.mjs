@@ -7,7 +7,7 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
-export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff}){
+export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup}){
   const token=crypto.randomUUID(),port=manual?39646:0;
   let calls=0,largestFrame=0,interrupted=false,failures=0;
   let transferChecks=0,afterFrame,denials=0,expired=0,advanced=false;
@@ -80,6 +80,33 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
         await page.goto(origin+'/api/site-backup?action=page');
         await page.getByRole('button',{name:'下載備份檔'}).click();
         await page.waitForURL(origin+endpoint);
+        const restoreFixture=await installRejectedGroup();
+        const refusal=page.waitForResponse(r=>r.url()===origin+endpoint&&r.status()===409,{timeout:120000});
+        await page.locator('#start').click();
+        const conflict=await refusal;
+        assert.deepEqual(await conflict.json(),{error:'OBS_SCOPE_RECORD_VALUES',phase:'rows',
+          classification:{conversion:true,editor:true,other:true,complete:true}});
+        await page.getByText('未完成 / Chưa hoàn tất: OBS_SCOPE_RECORD_VALUES',{exact:true}).waitFor();
+        assert.equal(await page.locator('#proof').textContent(),
+          '舊轉換 / Chuyển đổi cũ · 編輯器 / Trình biên tập · 其他 / Khác · 此群組已查完 / Đã xét hết nhóm này');
+        assert(await page.locator('#download').isDisabled());assert(await page.locator('#save').isHidden());
+        await page.locator('#inventory').check();
+        const sampled=page.waitForResponse(r=>r.url()===origin+endpoint&&r.status()===409,{timeout:120000});
+        await page.locator('#start').click();
+        const diagnostic=await sampled,body=await diagnostic.json();
+        assert.deepEqual(Object.keys(body).sort(),['classification','error','inventory','phase']);
+        assert.deepEqual(Object.keys(body.inventory),['current','history']);
+        assert.deepEqual(body.inventory.current.values,{conversion:true,editor:true,other:true,complete:true});
+        assert(body.inventory.history.legacySources.editor);assert(body.inventory.history.allocations.other);
+        for(const portion of Object.values(body.inventory))for(const flag of Object.values(portion)){
+          assert.deepEqual(Object.keys(flag).sort(),['complete','conversion','editor','other']);
+          assert(Object.values(flag).every(v=>typeof v==='boolean'));
+        }
+        await page.getByText(/歷史 \/ Lịch sử · 分配/).waitFor();
+        assert(await page.locator('#download').isDisabled());assert(await page.locator('#save').isHidden());
+        await page.locator('#inventory').uncheck();
+        await restoreFixture(await diagnostic.request().headerValue('X-Observation-Continuation'));
+        await page.locator('#clear').click();await page.getByText('本機暫存已清除',{exact:false}).waitFor();
       }
       await page.locator('#start').click();await page.locator('#status').filter({hasText:'未完成'}).waitFor({timeout:90000});
       assert.match(await page.locator('#status').textContent(),/LOCAL_CAPTURE_FAILED/);
