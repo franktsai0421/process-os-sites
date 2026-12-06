@@ -3,15 +3,19 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {chromium} from 'playwright';
-export async function batchBrowser(t,{entry,origin,folder,source,staff,beforeProbe}){
+export async function batchBrowser(t,{entry,origin,folder,source,staff,beforeProbe,loseInitialResponse}){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--disable-background-networking']});
   try{
-    const context=await browser.newContext({acceptDownloads:true}),page=await context.newPage();
-    const cdp=await context.newCDPSession(page),quota=2*1024**2;
+    const context=await browser.newContext({acceptDownloads:true});let page=await context.newPage();
+    const quotaControl=await context.newPage(),cdp=await context.newCDPSession(quotaControl),quota=2*1024**2;
     await cdp.send('Storage.overrideQuotaForOrigin',{origin,quotaSize:quota});
-    await page.goto(entry);page.on('dialog',d=>d.accept());
-    const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    const start=page.locator('#batch'),save=page.locator('#batchsave'),ack=page.locator('#ack'),input=page.locator('#diskhash'),status=page.locator('#batchstatus');
+    const errors=[];let start,save,ack,input,status;
+    function attachControls(){
+      page.on('dialog',d=>d.accept());page.on('pageerror',e=>errors.push(e.message));
+      start=page.locator('#batch');save=page.locator('#batchsave');ack=page.locator('#ack');
+      input=page.locator('#diskhash');status=page.locator('#batchstatus');
+    }
+    attachControls();await page.goto(entry);
     await page.locator('#start').click();await page.getByText(/LOCAL_DISK_FULL/).waitFor({timeout:180000});
     async function measurements(){
       return page.evaluate(async()=>{
@@ -27,19 +31,13 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
     const checkpoint=()=>page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('process-observation-batch-v1:')))));
     // Lose the very first response after the server processed it. No cursor
     // exists locally, so only a subsequent explicit new-start click may retry.
-    const api=origin+'/api/site-backup-observation';let firstCalls=0;
-    const loseInitial=async route=>{
-      firstCalls++;const accepted=await route.fetch();assert(accepted.ok());
-      const initial=await accepted.json();assert(initial.id&&initial.next&&!initial.complete&&!initial.frame);
-      await route.fulfill({status:200,contentType:'application/json',body:'{'});
-    };
-    await page.route(api,loseInitial);await start.click();await status.filter({hasText:'LOCAL_CAPTURE_FAILED'}).waitFor();
-    assert.equal(firstCalls,1);assert.equal(await checkpoint(),null);assert(await start.filter({hasText:'開始新的分批擷取'}).isVisible());
-    assert.equal(await page.locator('#batchproof').textContent(),'');await page.unroute(api,loseInitial);
     let newCaptures=0;
     context.on('request',r=>{
       if(r.method()==='POST'&&r.url()===origin+'/api/site-backup-observation'&&!r.headers()['x-observation-continuation'])newCaptures++;
     });
+    loseInitialResponse();await start.click();await status.filter({hasText:'LOCAL_CAPTURE_FAILED'}).waitFor();
+    assert.equal(newCaptures,1);assert.equal(await checkpoint(),null);assert(await start.filter({hasText:'開始新的分批擷取'}).isVisible());
+    assert.equal(await page.locator('#batchproof').textContent(),'');newCaptures=0;
     const files=[];let proof;
     for(let batch=0;batch<100;batch++){
       if(batch===1){
@@ -48,14 +46,16 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
         let reads=0;
         const interrupted=page.waitForResponse(r=>r.ok()&&r.request().method()==='POST'&&
           r.url()===origin+'/api/site-backup-observation'&&!!r.request().headers()['x-observation-continuation']&&++reads===3);
-        await start.click();await interrupted;await page.goto('about:blank');
-        await page.goto(origin+'/api/site-backup-observation');await start.filter({hasText:'繼續這次擷取'}).waitFor();
+        const dashboard=await context.newPage();await dashboard.goto(origin+'/api/site-backup?action=page');
+        await start.click();await interrupted;await page.close();
+        page=dashboard;attachControls();await page.getByRole('button',{name:'下載備份檔'}).click();
+        await start.filter({hasText:'繼續這次擷取'}).waitFor();
         assert.deepEqual(await checkpoint(),accepted);assert.equal(await page.locator('#batchproof').textContent(),'');
         assert.equal(newCaptures,starts);
         t.diagnostic('Closed the page during next-batch preparation; same capture ID and acknowledged cursor retained');
       }
       await start.click();
-      await page.waitForFunction(()=>!document.querySelector('#batchsave').hidden||document.querySelector('#batchstatus').textContent.includes('未完成'),{},{timeout:300000});
+      await page.waitForFunction(()=>!document.querySelector('#batch').disabled&&(!document.querySelector('#batchsave').hidden||document.querySelector('#batchstatus').textContent.includes('未完成')),{},{timeout:300000});
       assert(await save.isVisible(),JSON.stringify([await status.textContent(),errors]));
       if(batch===0){
         const stranger=await context.newPage();
@@ -85,6 +85,7 @@ export async function batchBrowser(t,{entry,origin,folder,source,staff,beforePro
     }
     const match=proof?.match(/ID ([0-9a-f]{32}) · (\d+) bytes · SHA-256 chain ([a-f0-9]{64})/);assert(match);
     assert(files.length>=2&&Number(match[2])>quota);assert.equal(newCaptures,1);
+    const enforced=await cdp.send('Storage.getUsageAndQuota',{origin});assert(enforced.overrideActive);assert.equal(enforced.quota,quota);
     const after=await measurements();assert.equal(after.opfsCipherFiles,before.opfsCipherFiles);assert.equal(after.opfsCipherBytes,before.opfsCipherBytes);
     const journal=await page.evaluate(()=>Object.entries(localStorage).filter(([k])=>k.startsWith('process-observation-batch-v1:')).map(([,v])=>v.length));
     assert(journal.length===1&&journal[0]<18000);

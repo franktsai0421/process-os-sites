@@ -11,7 +11,7 @@ import {chromium} from 'playwright';
 export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing=false,staff,installRejectedGroup,installReadCap,batches}){
   const token=crypto.randomUUID(),port=manual?(batches?39649:39646):0;
   const manualNames=[];let manualProof;
-  const refusalBodies=[];let batchProbe,probeCalls=0;
+  const refusalBodies=[];let batchProbe,probeCalls=0,loseInitial=false;
   let calls=0,largestFrame=0,interrupted=false,failures=0;
   let transferChecks=0,afterFrame,denials=0,expired=0,advanced=false;
   const server=createServer(async(req,res)=>{
@@ -60,6 +60,10 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
       if(transfer&&r.ok)assert.deepEqual(Object.keys(JSON.parse(body)),['id']);
       if(req.method==='POST'&&r.ok&&!transfer){
         const part=JSON.parse(body);assert.deepEqual(Object.keys(part).sort(),['complete','frame','id','next']);calls++;
+        if(loseInitial&&!headers.has('x-observation-continuation')){
+          assert(part.id&&part.next&&!part.complete&&!part.frame);loseInitial=false;
+          return res.writeHead(200,out).end('{');
+        }
         largestFrame=Math.max(largestFrame,part.frame?.length||0);
         if(!batches&&part.frame&&!interrupted&&calls>15&&failures++<3){
           if(failures===3)interrupted=true;
@@ -85,7 +89,7 @@ export async function cipherBrowser(t,{source,owner,endpoint,observed,folder,man
   await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve));
   const origin='http://127.0.0.1:'+server.address().port;t.after(()=>{server.closeAllConnections();server.close();});
   const entry=origin+'/start/'+token;let file,proof,heap;
-  if(batches&&!manual)return batchBrowser(t,{entry,origin,folder,source,staff,beforeProbe:fn=>{batchProbe=fn;probeCalls=0;}});
+  if(batches&&!manual)return batchBrowser(t,{entry,origin,folder,source,staff,loseInitialResponse:()=>{loseInitial=true;},beforeProbe:fn=>{batchProbe=fn;probeCalls=0;}});
   if(manual){
     const input=path.join(folder,'verified-receipt');
     // Synthetic bootstrap URL is for this disposable local source only.
