@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,generateKeyPairSync} from 'node:crypto';
 import {build} from 'esbuild';
+import {addMixedFixture} from './observation-mixed-fixture.mjs';
 import './observation-r2-directory.mjs';
 import './observation-graph-limits.mjs';
 import {cipherBrowser} from './observation-cipher-browser.mjs';
@@ -69,6 +70,7 @@ async function exercise(t,standing){
   if(standing)await source.config({OBS_TEST_DIRECTORY_SHUFFLE:'1'});
   const first=await(await ok(await observed('POST',owner,headers))).json();
   await refused(await observed('POST',owner,{...headers,'X-Observation-Continuation':first.next+'x'}),409,'OBS_CONTINUATION');
+  for(const n of [6300,6301])await refused(await observed('POST',owner,{...headers,'X-Observation-Continuation':'a'.repeat(n)}),409,'OBS_CONTINUATION');
   if(standing){
     await source.config({PROCESS_IMPORT_OWNER_ID:'manager'});
     await refused(await observed('GET',owner),404,'OBS_DISABLED');
@@ -109,7 +111,7 @@ async function exercise(t,standing){
   const scale=process.env.OBSERVATION_CIPHER_SCALE==='1';
   const expected=new Map();
   for(let i=0;i<(scale?5:1);i++){
-    const bytes=Buffer.concat([jpeg,Buffer.alloc(scale?27*1024**2:1024**2,65+i)]);
+    const bytes=Buffer.concat([jpeg,Buffer.alloc(scale&&standing&&i===0?32*1024**2-jpeg.length:scale?27*1024**2:1024**2,65+i)]);
     const sha=hash(bytes),key='routine-equipment/photos/'+sha;
     await source.bucket.put(key,bytes,{httpMetadata:{contentType:'image/jpeg'}});expected.set(key,sha);
   }
@@ -157,6 +159,7 @@ async function exercise(t,standing){
     assert.equal(changed.status,409);assert.deepEqual(await changed.json(),{error:'OBS_SOURCE_CHANGED',phase:'rows'});
     await update(frozen);
   }
+  const verifyMixed=standing?await addMixedFixture(source,jpeg,scale):null;
   const manual=process.env.OBSERVATION_MANAGED_DESKTOP==='1';
   const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff});
   const privateDirectory=path.join(folder,'private');await fs.mkdir(privateDirectory,{mode:0o700});
@@ -165,6 +168,18 @@ async function exercise(t,standing){
   await fs.copyFile(landing.file,copy);await fs.truncate(copy,(await fs.stat(copy)).size-2);
   await assert.rejects(receiveSealedObservation(copy,settings));assert.deepEqual(await fs.readdir(privateDirectory),[]);
   if(!scale){
+    if(standing){
+      // Sparse synthetic files isolate the receiver's size admission without
+      // filling the disk. A bad first envelope distinguishes admission from a
+      // size refusal at the exact boundary.
+      for(const extra of [0,1]){
+        await fs.writeFile(copy,'x\n');await fs.truncate(copy,1500*1024**2+extra);
+        await assert.rejects(receiveSealedObservation(copy,settings),{message:extra?'OBS_LOCAL_LIMIT':'OBS_ENVELOPE'});
+        await fs.writeFile(copy,Buffer.alloc(12*1024**2+extra,65));await fs.appendFile(copy,'\n');
+        await assert.rejects(receiveSealedObservation(copy,settings),{message:extra?'OBS_LOCAL_LIMIT':'OBS_ENVELOPE'});
+      }
+      assert.deepEqual(await fs.readdir(privateDirectory),[]);
+    }
     await assert.rejects(receiveSealedObservation(landing.file,{...settings,chain:'0'.repeat(64)}),/OBS_TRUSTED_RECEIPT/);
     const lines=(await fs.readFile(landing.file,'ascii')).trimEnd().split('\n');
     assert(!lines.join('').includes('publishedProcess'));assert(!lines.join('').includes(owner));
@@ -195,8 +210,9 @@ async function exercise(t,standing){
   for(const [key,sha] of expected){
     const hash=createHash('sha256');for await(const chunk of (await target.bucket.get(key)).body)hash.update(chunk);assert.equal(hash.digest('hex'),sha);
   }
-  assert.equal((await target.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first()).n,4);
+  assert.equal((await target.db.prepare('SELECT COUNT(*) AS n FROM state_backups').first()).n,standing?7:4);
   if(standing){
+    await verifyMixed(target,r);
     for(const document of wide.values()){
       const stored=await target.bucket.get('state-records/v1/'+hash(document)+'.json');
       assert(stored);assert.equal(await stored.text(),document);
@@ -204,7 +220,7 @@ async function exercise(t,standing){
   }
   if(standing)t.diagnostic(JSON.stringify({transferChecks:landing.transferChecks,changedIdentityRefusals:landing.denials,expiredSessionRefusals:landing.expired,
     crossed70MinutesOfServerClockDuringDownload:landing.advanced,verifiedBlankRestore:!!r.archiveValidated,cutCertified:r.cutCertified}));
-  t.diagnostic(JSON.stringify({calls:landing.calls,maxFrameBytes:landing.largestFrame,heap:landing.heap,encryptedBytes:r.captureFile.bytes,cipherSHA:r.captureFile.sha256,
+  t.diagnostic(JSON.stringify({sourceObjects:r.sourceObjects,assetIndexEntries:r.assetIndexEntries,history:r.rows.state_backups,calls:landing.calls,maxFrameBytes:landing.largestFrame,heap:landing.heap,encryptedBytes:r.captureFile.bytes,cipherSHA:r.captureFile.sha256,
     chain:landing.chain,v2Bytes:r.fileBytes,v2SHA:r.fileSha256,media:r.attachments,sourceWrites:0,manual}));
   if(manual)await fs.unlink(landing.file);
 }
