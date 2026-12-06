@@ -1,3 +1,7 @@
+## 2026-12-06 · Private backup receiver candidate
+
+Disabled TEST integration, separate receiver data model, exact disk acknowledgement recovery and hosted release gates are documented in [private staged backup](../docs/sites/PRIVATE_STAGED_BACKUP.md).
+
 ## 2026-12-06 · 站主分批下載密文
 
 站主可將每批密文下載到磁碟，以檔案的 SHA-256 確認後續傳。離線接收器核對順序、完整尾端收據及 V2 封存，產出一份可獨立核對的密文檔。[操作與容量限制](../docs/sites/OBSERVATION_ENCRYPTED_TRANSPORT.md)。

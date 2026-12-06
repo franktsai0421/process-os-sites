@@ -1,3 +1,7 @@
+## 2026-12-06 · Private backup staging
+
+Only the separate receiver owns the capture/key generation, slot reservations and immutable frame index. Its D1 migration and R2 binding are described in [private staged backup](../docs/sites/PRIVATE_STAGED_BACKUP.md). TEST keeps its existing business schema and storage bindings.
+
 ## 2026-12-04 · 可攜備份
 
 V2 以五個業務資料表及可驗證的 R2 物件建立單檔，依引用次序串流歷史文件並支援讀取 V1。目標擁有者的憑證獨立初始化；沒有資料表異動。[資料與帳號關係](../docs/sites/DESKTOP_BACKUP.md)。

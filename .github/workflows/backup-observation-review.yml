@@ -6,6 +6,9 @@ on:
       - 'app/api/site-backup-observation/**'
       - 'lib/site-backup-*.mjs'
       - 'lib/login-destination.mjs'
+      - 'receivers/private-backup/**'
+      - 'scripts/site-backup-staged-receive.mjs'
+      - 'tests/site-backup-private-stage.test.mjs'
       - 'scripts/site-backup-dot-job.mjs'
       - 'tests/site-backup-private-browser.test.mjs'
       - 'tests/observation-authenticated-fixture.mjs'
@@ -72,3 +75,26 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install webkit
       - run: node --test tests/observation-phone-recovery.test.mjs
+
+  private-stage:
+    name: Private receiver, replacement after disk ACK and exact blank restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: node --test tests/site-backup-private-stage.test.mjs
+        env:
+          STAGE_BROWSER: '1'
+      - run: node receivers/private-backup/build.mjs appgprj_synthetic_ci "$RUNNER_TEMP/private-stage-build"
+      - run: node --test tests/site-backup-private-stage.test.mjs
+        env:
+          STAGE_SCALE: '1'
