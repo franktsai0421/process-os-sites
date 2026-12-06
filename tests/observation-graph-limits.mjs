@@ -10,7 +10,7 @@ const MiB=2**20,sha=s=>createHash('sha256').update(s).digest('hex');
 async function harness(t){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-graph-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const outfile=path.join(dir,'graph.mjs');
-  await build({stdin:{contents:"export {archivePrefix,openArchive,limits,end} from './lib/site-backup-format.mjs';export {pageGraph,checkGraphOutput,companyImage,admitPhoto} from './lib/site-backup-observation-storage.mjs';export {rowPage} from './lib/site-backup-observation.mjs'",resolveDir:process.cwd()},
+  await build({stdin:{contents:"export {inspectArchive} from './lib/site-backup-restore.mjs';export {archivePrefix,openArchive,limits,end,columns,format,schema} from './lib/site-backup-format.mjs';export {pageGraph,checkGraphOutput,companyImage,admitPhoto} from './lib/site-backup-observation-storage.mjs';export {rowPage} from './lib/site-backup-observation.mjs'",resolveDir:process.cwd()},
     bundle:true,format:'esm',platform:'node',outfile,logLevel:'silent',plugins:[{name:'fixture',setup(b){
       b.onResolve({filter:/^cloudflare:workers$/},args=>({path:args.path,namespace:'isolated'}));
       b.onLoad({filter:/.*/,namespace:'isolated'},()=>({contents:'export const env=Object.freeze({})'}));
@@ -189,25 +189,86 @@ await test('restore stream accounts for the header, all object bytes and footer 
 
 await test('values refusal classifies only the rejected projected group, including history and native slot planning',async t=>{
   const {rowPage}=await harness(t),f=fixture(),ref=f.record({fixture:'private-value-sentinel'});
-  const mixed={processAuthoringRecovery:ref,'processEditor:非公開':ref,'private-business-id':ref,privateKey:ref};
+  const mixed={'processEditor:非公開':ref,'private-business-id':ref,privateKey:ref};
   const manifest=values=>({__processRecords:{version:1,values}});
   async function refused(state,table,pending,flags){
     await assert.rejects(()=>rowPage(f.bucket,{id:1,values:JSON.stringify(state)},table,pending),e=>{
       assert.equal(e.message,'OBS_SCOPE_RECORD_VALUES');assert.deepEqual(e.flags,flags);return true;
     });
   }
-  const all={conversion:true,editor:true,other:true,complete:true};
+  const all={conversion:false,editor:true,other:true,complete:true};
   await refused(manifest(mixed),'shared_state',{},all);
-  for(const [name,flag] of [['processAuthoringRecovery','conversion'],['processEditor:非公開','editor'],['opaque-synthetic-id','other']]){
+  for(const [name,flag] of [['processEditor:非公開','editor'],['opaque-synthetic-id','other']]){
     const flags={conversion:false,editor:false,other:false,complete:true,[flag]:true};
     await refused(manifest({privateKey:ref,[name]:ref}),'shared_state',{},flags);
   }
   await refused({__processR2:f.record(manifest(mixed))},'state_backups',{},all);
   await refused(manifest(mixed),'shared_state',{recordSlice:{index:0,rewrites:{}}},all);
-  const values={processAuthoringRecovery:ref,privateKey:ref};
+  const values={'synthetic-unregistered':ref,privateKey:ref};
   for(let i=0;i<255;i++)values['processEditor:valid'+i]=ref;
   const slots={recordSlice:{index:0,rewrites:{}}};
-  await refused(manifest(values),'shared_state',slots,{conversion:true,editor:false,other:false,complete:true});
+  await refused(manifest(values),'shared_state',slots,{conversion:false,editor:false,other:true,complete:true});
   values['unseen-synthetic-id']=ref;
-  await refused(manifest(values),'shared_state',slots,{conversion:true,editor:false,other:false,complete:false});
+  await refused(manifest(values),'shared_state',slots,{conversion:false,editor:false,other:true,complete:false});
+});
+
+await test('legacy adoption requires original commitments, exact identity and secret-safe bytes in both groups',async t=>{
+  const {rowPage}=await harness(t),f=fixture(),name='processEditor:合成 Bộ:LINE',category='合成 Bộ';
+  const editor={category,line:'LINE',stages:{S:[{id:'op'}]}};
+  function recovery(add={}){
+    const recoveryValues={approvalVersions:'[]',[name]:JSON.stringify(editor),...add};
+    const sourceHashes=Object.fromEntries(Object.keys(recoveryValues).sort().map(k=>[k,sha(recoveryValues[k])]));
+    return {sourceRevision:3,sourceDigest:sha(JSON.stringify(sourceHashes)),sourceHashes,recoveryValues,preservedSavedDrafts:[]};
+  }
+  for(const g of ['values','legacySources']){
+    const inspect=async(group,extra={})=>{
+      const manifest={version:1,values:{},[g]:group,...extra};
+      return rowPage(f.bucket,{id:1,values:JSON.stringify({__processRecords:manifest})},'state_backups',{});
+    };
+    const rec=recovery(),base={processAuthoringRecovery:f.record(rec),[name]:f.record(editor)};
+    assert((await inspect(base)).complete);
+    const later={...base,[name]:f.record({...editor,savedAt:'later'})};
+    if(g==='values')assert((await inspect(later)).complete);
+    else await assert.rejects(()=>inspect(later),{message:'BACKUP_EDITOR_PROVENANCE'});
+    await assert.rejects(()=>inspect({[name]:base[name]}),{message:'BACKUP_EDITOR_PROVENANCE'});
+    await assert.rejects(()=>inspect({...base,'processEditor:新增:LINE':base[name]}),{message:'BACKUP_EDITOR_PROVENANCE'});
+    await assert.rejects(()=>inspect({...base,[name]:f.record({...editor,line:'OTHER'})}),e=>['BACKUP_EDITOR_IDENTITY','BACKUP_EDITOR_PROVENANCE'].includes(e.message));
+    await assert.rejects(()=>inspect({...base,'processEditor:合成 bộ:LINE':base[name]}),{message:'BACKUP_EDITOR_COLLISION'});
+    for(const key of ['processEditor:合成:constructor','processEditor:合成:LINE/1','processEditor:合成::LINE','processEditor:合成\u200b:LINE','processEditor:合成 e\u0301:LINE']){
+      await assert.rejects(()=>inspect({...base,[key]:base[name]}),e=>/^OBS_SCOPE_|^BACKUP_EDITOR_/.test(e.message));
+    }
+    await assert.rejects(()=>inspect({...base,'processEditor:合成:apiKey':base[name]}),{message:'BACKUP_EDITOR_IDENTITY'});
+    await assert.rejects(()=>inspect(base,{allocations:{[name]:base[name]}}),{message:'OBS_SCOPE_ALLOCATIONS'});
+    for(const bad of [{...rec,sourceDigest:'0'.repeat(64)},{...rec,sourceHashes:{...rec.sourceHashes,[name]:'e'.repeat(64)}}]){
+      await assert.rejects(()=>inspect({...base,processAuthoringRecovery:f.record(bad)}),{message:'BACKUP_RECOVERY_HASH'});
+    }
+    const protectedSource=recovery({publishedProcess:JSON.stringify({note:'business',passwordHash:'synthetic-secret'})});
+    await assert.rejects(()=>inspect({...base,processAuthoringRecovery:f.record(protectedSource)}),{message:'BACKUP_AUTHORING_REDACTION'});
+    await assert.rejects(()=>inspect({...base,processAuthoringRecovery:f.record({...rec,preservedSavedDrafts:[{}]})}),{message:'BACKUP_RECOVERY_LAYOUT'});
+    await assert.rejects(()=>inspect({...base,processAuthoringRecovery:f.record(recovery({arbitraryFutureModule:'{}'}))}),{message:'BACKUP_RECOVERY_HASH'});
+  }
+});
+
+await test('independent V2 restore rejects a false inner commitment in a correctly rehashed frame',async t=>{
+  const {archivePrefix,openArchive,end,format,schema,columns,inspectArchive}=await harness(t);
+  const raw=JSON.stringify({sourceRevision:1,sourceDigest:sha('{}'),sourceHashes:{approvalVersions:sha('[]')},
+    recoveryValues:{approvalVersions:'[]'},preservedSavedDrafts:[]});
+  const key='state-records/v1/'+sha(raw)+'.json',ref={key,sha256:sha(raw)};
+  const tables=Object.fromEntries(Object.keys(columns).map(table=>[table,[]]));
+  tables.shared_state.push({id:1,revision:2,values:JSON.stringify({__processRecords:{version:1,values:{processAuthoringRecovery:ref}}}),updated_at:'2025-01-01'});
+  const header=Buffer.from(JSON.stringify({format,schema,site:{project:'appgprj_synthetic',origin:'https://source.invalid'},program:'a'.repeat(40),createdAt:'2025-01-01',
+    tables,documents:{},media:[],frames:[{key,size:Buffer.byteLength(raw)}]}));
+  const file=await openArchive(new Response(Buffer.concat([archivePrefix(header.length),header,Buffer.from(raw),Buffer.from(end(2))])).body);
+  try{
+    const validation=await inspectArchive(file,{project:'appgprj_target'});
+    await assert.rejects(()=>validation.consume(),{message:'BACKUP_RECOVERY_HASH'});
+  }finally{await file.close();}
+});
+
+await test('duplicate historical slot is refused before partitioning or projection',async t=>{
+  const {rowPage}=await harness(t),f=fixture(),ref=JSON.stringify(f.record({}));
+  const values='{"__processRecords":{"version":1,"values":{"processAuthoringRecovery":'+ref+',"processAuthoringRecovery":'+ref+'}}}';
+  for(const pending of [{},{recordSlice:{index:0,rewrites:{}}}]){
+    await assert.rejects(()=>rowPage(f.bucket,{id:1,values},'shared_state',pending),{message:'BACKUP_AUTHORING_AMBIGUOUS'});
+  }
 });
