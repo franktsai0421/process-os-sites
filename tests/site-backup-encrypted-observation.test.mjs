@@ -9,6 +9,7 @@ import {build} from 'esbuild';
 import {addMixedFixture} from './observation-mixed-fixture.mjs';
 import './observation-r2-directory.mjs';
 import './observation-graph-limits.mjs';
+import './observation-manifest-inventory.mjs';
 import {cipherBrowser} from './observation-cipher-browser.mjs';
 
 // The Windows receiver separately pins this shared synthetic harness. Extend
@@ -48,7 +49,11 @@ async function exercise(t,standing){
   const [owner,staff,admin]=await Promise.all(['frank','employee','manager'].map(id=>source.cookie(id,sample.password)));
   const controls=await(await source.send('/synthetic/obs-control')).json();assert.equal(controls.writes,3);
   const observed=async(method,cookie,headers={},route=endpoint)=>{
+    const started=performance.now();
     const r=await source.send(route,{method,cookie,headers}),stats=await(await source.send('/synthetic/obs-stats')).json();
+    if(!new Headers(headers).has('X-Observation-Inventory')||r.ok)assert.equal(stats.manifestReads||0,0);
+    if(stats.manifestReads)t.diagnostic('Synthetic refused request including auth and graph '+JSON.stringify({ms:Math.round(performance.now()-started),
+      sql:stats.sql,manifestProjections:stats.manifestReads,head:stats.head||0,get:stats.get,writes:stats.writes}));
     assert.deepEqual([stats.writes,stats.dbWrites,stats.objectWrites,stats.cacheWrites],[0,0,0,0]);return r;
   };
   const headers={'X-Observation-Scope':scope,'X-Observation-Destination':destination};
@@ -171,19 +176,27 @@ async function exercise(t,standing){
     Object.assign(values,{processAuthoringRecovery:ref,'processEditor:非公開':ref,'synthetic-private-id':ref,privateKey:ref});
     const update=raw=>source.db.prepare('UPDATE shared_state SET "values"=? WHERE id=1').bind(raw).run();
     await update(JSON.stringify(state));
+    const historical={__processRecords:{version:1,values:{publishedProcess:ref},legacySources:{'processEditor:非公開':ref},allocations:{'synthetic-history-id':ref}}};
+    const text=JSON.stringify(historical),digest=hash(text),key='snapshots/'+digest+'.json';
+    await source.bucket.put(key,text,{httpMetadata:{contentType:'application/json'}});
+    const id='001-synthetic-inventory';
+    await source.db.prepare('INSERT INTO state_backups VALUES(?,?,?,?,?,?)').bind(id,1,JSON.stringify({__processR2:{key,sha256:digest}}),'synthetic','fixture','2025-01-01').run();
     return async cursor=>{
-      const resumed={...headers,'X-Observation-Continuation':cursor};
+      const resumed={...headers,'X-Observation-Continuation':cursor,'X-Observation-Inventory':'manifest-names'};
       for(const [cookie,code,status] of [[staff,'OBS_OWNER',403],[admin,'OBS_OWNER',403],['','OBS_LOGIN',401]]){
         const rejected=await observed('POST',cookie,resumed);
         assert.equal(rejected.status,status);
         assert.deepEqual(await rejected.json(),{error:code,phase:'authorization'});
       }
-      await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:'1'});
+      await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:'after-inventory'});
       try{
         const lost=await observed('POST',owner,resumed);
         assert.equal(lost.status,403);
         assert.deepEqual(await lost.json(),{error:'OBS_OWNER',phase:'authorization'});
-      }finally{await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:''});await update(before.payload);}
+      }finally{
+        await source.config({OBS_TEST_OWNER_GONE_ON_RECHECK:''});await update(before.payload);
+        await source.db.prepare('DELETE FROM state_backups WHERE id=?').bind(id).run();await source.bucket.delete(key);
+      }
     };
   }
   const landing=await cipherBrowser(t,{source,owner,endpoint,observed,folder,manual,standing,staff,installRejectedGroup});
