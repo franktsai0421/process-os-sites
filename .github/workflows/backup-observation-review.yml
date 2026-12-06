@@ -7,6 +7,8 @@ on:
       - 'lib/site-backup-*.mjs'
       - 'scripts/site-backup-observation-receiver.mjs'
       - 'scripts/site-backup-observation-unseal.mjs'
+      - 'scripts/site-backup-observation-parts.mjs'
+      - 'tests/observation-batch-browser.mjs'
       - 'tests/observation-cipher-browser.mjs'
       - 'tests/observation-phone-recovery.test.mjs'
       - 'tests/site-backup-encrypted-observation.test.mjs'

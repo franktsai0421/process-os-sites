@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {chromium} from 'playwright';
+export async function batchBrowser(t,{entry,origin,folder,source,staff,beforeProbe}){
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--disable-background-networking']});
+  try{
+    const context=await browser.newContext({acceptDownloads:true}),page=await context.newPage();
+    const cdp=await context.newCDPSession(page),quota=2*1024**2;
+    await cdp.send('Storage.overrideQuotaForOrigin',{origin,quotaSize:quota});
+    await page.goto(entry);page.on('dialog',d=>d.accept());
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    const start=page.locator('#batch'),save=page.locator('#batchsave'),ack=page.locator('#ack'),input=page.locator('#diskhash'),status=page.locator('#batchstatus');
+    await page.locator('#start').click();await page.getByText(/LOCAL_DISK_FULL/).waitFor({timeout:180000});
+    async function measurements(){
+      return page.evaluate(async()=>{
+        const estimate=await navigator.storage.estimate(),root=await navigator.storage.getDirectory(),dir=await root.getDirectoryHandle('process-observation-cipher-v1');
+        let files=0,bytes=0;for await(const [name,f] of dir.entries())if(name.startsWith('part-')){files++;bytes+=(await f.getFile()).size;}
+        return {usage:estimate.usage,quota:estimate.quota,opfsCipherFiles:files,opfsCipherBytes:bytes};
+      });
+    }
+    const before=await measurements();assert(before.opfsCipherFiles>0);
+    const effective=await cdp.send('Storage.getUsageAndQuota',{origin});assert(effective.overrideActive);assert.equal(effective.quota,quota);
+    t.diagnostic('Isolated DevTools enforced limit and usage '+JSON.stringify({quota,usage:effective.usage}));
+    t.diagnostic('Synthetic quota refusal '+JSON.stringify(before));
+    const checkpoint=()=>page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('process-observation-batch-v1:')))));
+    const files=[];let proof;
+    for(let batch=0;batch<100;batch++){
+      await start.click();
+      await page.waitForFunction(()=>!document.querySelector('#batchsave').hidden||document.querySelector('#batchstatus').textContent.includes('未完成'),{},{timeout:300000});
+      assert(await save.isVisible(),JSON.stringify([await status.textContent(),errors]));
+      if(batch===0){
+        const stranger=await context.newPage();
+        const denied=await stranger.goto(new URL(await save.getAttribute('href'),origin).href);
+        assert.equal(denied.status(),403);await stranger.close();
+        // Revoke during streaming, after the first authenticated pull, not
+        // while building the batch. Native download must report failure.
+        beforeProbe(async()=>{await source.config({OBS_TEST_CLOCK_MS:9*3600000});});
+        const interrupted=page.waitForEvent('download');await save.click();assert(await(await interrupted).failure());
+        await source.config({OBS_TEST_CLOCK_MS:0});await page.reload();
+        assert.equal((await checkpoint()).base.count,0);await start.click();await save.waitFor({timeout:180000});
+      }
+      const d=page.waitForEvent('download');await save.click();const landed=await d;
+      const file=path.join(folder,landed.suggestedFilename());await landed.saveAs(file);assert.equal(await landed.failure(),null);
+      const bytes=await fs.readFile(file),digest=createHash('sha256').update(bytes).digest('hex');
+      assert(bytes.length<=28*1024**2+1);
+      const pending=(await checkpoint()).pending;assert.equal(bytes.length,pending.bytes);files.push(file);
+      if(batch===0){
+        await page.reload();await input.fill('0'.repeat(64));await ack.click();
+        await status.filter({hasText:'LOCAL_DISK_HASH_MISMATCH'}).waitFor();assert.equal((await checkpoint()).base.count,0);
+        const sep=staff.indexOf('=');await context.addCookies([{name:staff.slice(0,sep),value:staff.slice(sep+1),url:origin,httpOnly:true,sameSite:'Strict'}]);
+        await input.fill(digest);await ack.click();await status.filter({hasText:'OBS_CONTINUATION'}).waitFor();
+        assert.equal((await checkpoint()).base.count,0);await page.goto(entry);
+      }
+      await input.fill(digest);await ack.click();await page.waitForFunction(()=>!document.querySelector('#diskhash').value);
+      if((await checkpoint()).base.complete){proof=await page.locator('#batchproof').textContent();break;}
+    }
+    const match=proof?.match(/ID ([0-9a-f]{32}) · (\d+) bytes · SHA-256 chain ([a-f0-9]{64})/);assert(match);
+    assert(files.length>=2&&Number(match[2])>quota);
+    const after=await measurements();assert.equal(after.opfsCipherFiles,before.opfsCipherFiles);assert.equal(after.opfsCipherBytes,before.opfsCipherBytes);
+    const journal=await page.evaluate(()=>Object.entries(localStorage).filter(([k])=>k.startsWith('process-observation-batch-v1:')).map(([,v])=>v.length));
+    assert(journal.length===1&&journal[0]<18000);
+    t.diagnostic('Synthetic disk-confirmed batches '+JSON.stringify({parts:files.length,bytes:Number(match[2]),journalChars:journal[0],...after}));
+    await page.evaluate(()=>{
+      const key=Object.keys(localStorage).find(k=>k.startsWith('process-observation-batch-v1:'));
+      const s=JSON.parse(localStorage.getItem(key));s.base.count=-1;localStorage.setItem(key,JSON.stringify(s));
+    });
+    await page.reload();await start.click();await status.filter({hasText:'LOCAL_CHECKPOINT'}).waitFor();
+    assert.equal(await page.locator('#batchproof').textContent(),'');
+    return {files,id:match[1],chain:match[3]};
+  }finally{await browser.close();}
+}
