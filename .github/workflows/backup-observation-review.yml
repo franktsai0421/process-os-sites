@@ -5,6 +5,10 @@ on:
     paths:
       - 'app/api/site-backup-observation/**'
       - 'lib/site-backup-*.mjs'
+      - 'lib/login-destination.mjs'
+      - 'scripts/site-backup-private-browser.mjs'
+      - 'tests/site-backup-private-browser.test.mjs'
+      - 'tests/observation-authenticated-fixture.mjs'
       - 'scripts/site-backup-observation-receiver.mjs'
       - 'scripts/site-backup-observation-unseal.mjs'
       - 'scripts/site-backup-observation-parts.mjs'

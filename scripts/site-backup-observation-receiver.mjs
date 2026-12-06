@@ -12,7 +12,7 @@ import {recordPath} from '../lib/site-backup-graph.mjs';
 import {inspectArchive} from '../lib/site-backup-restore.mjs';
 
 const MiB=1024**2;
-export async function receiveObservation({requestPage,project,origin,program,destination,privateDirectory,captureFileReceipt}){
+export async function receiveObservation({requestPage,project,origin,program,destination,privateDirectory,captureFileReceipt,beforePublish}){
   const parent=await fs.lstat(privateDirectory);
   check(parent.isDirectory()&&(parent.mode&0o077)===0,'OBS_PRIVATE_DIRECTORY');
   const work=await fs.mkdtemp(path.join(privateDirectory,'.preparing-'));
@@ -127,6 +127,7 @@ export async function receiveObservation({requestPage,project,origin,program,des
     await fs.writeFile(path.join(work,'receipt.json'),JSON.stringify(final,null,2)+'\n',{mode:0o600,flag:'wx'});
     await fs.rm(members,{recursive:true});
     const published=path.join(privateDirectory,id);
+    if(beforePublish)await beforePublish(id);
     await fs.rename(work,published);
     output=published;return {directory:published,receipt:final};
   }finally{if(!output)await fs.rm(work,{recursive:true,force:true});}
