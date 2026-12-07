@@ -109,3 +109,12 @@ workflow revision, session and immutable save validation still apply.
 Content-addressed JPEGs are stored in the target's private archive, not inline
 in each version or in the program repository. This route is not available in
 original TEST/production, and does not enable submission or approval.
+
+### Photo intake resume from exact native V8
+
+The single native V8 successor accepts the exact reviewed source delta and
+`process-v10-resume` profile with its own one-use receipt. The owner-only draft
+form now displays the existing verified-receipt recovery action on a pending
+operation, never a blind retry. Up to six images may be saved atomically in one
+bounded command; invalid placement rejects the entire draft change. No audience,
+credentials, source data, active catalogs, or approval capabilities change.

@@ -48,6 +48,7 @@
         if(!intakeAvailable())return;
         processIntakeObserver=observeProcessV10Intake({eligible:intakeAvailable,
           save:(input,photo)=>execute('PROCESS','save',{moduleAction:photo?'rebuild-process-v10-photo':'rebuild-process-v10-stage',input}),
+          recover:()=>recover('PROCESS'),pending:()=>client('PROCESS').hasUnknown(),
           repaint:()=>host.repaintProcessMasterPage?.(),message:error=>host.sharedDraftErrorMessage?.(error)||error.message});
       }).finally(()=>{processIntakePending=null;});
       processIntakePending.catch(error=>console.error('[process-v10-intake]',error.name));

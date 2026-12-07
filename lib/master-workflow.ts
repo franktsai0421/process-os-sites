@@ -1,4 +1,4 @@
-import {processV10StageAction,processV10PhotoAction,rebuildProcessV10Stage,rebuildProcessV10Photo,rebuildProcessPhotoKey} from './master-rebuild-process';
+import {processV10StageAction,processV10PhotoAction,rebuildProcessV10Stage,rebuildProcessV10PhotoBatch,rebuildProcessPhotoKey} from './master-rebuild-process';
 import {rebuildABManifest} from './master-rebuild-ab';
 import {env} from 'cloudflare:workers';
 import {identity,linesFirstUseSessionFence,readSharedStateRow} from './process-state';
@@ -338,16 +338,16 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
     if(original.receipts[command.operationId])return applyDraftCommand(original,command,context);
     if(command.expectedRevision!==original.revision||original.pendingId||original.cases.length||
        command.patches?.length||command.guards?.length)throw new DraftConflict('DRAFT_REVISION_CHANGED_RECONFIRM',409);
-    const photo=command.moduleAction===processV10PhotoAction?await rebuildProcessV10Photo(command.input,original.working):null;
+    const photo=command.moduleAction===processV10PhotoAction?await rebuildProcessV10PhotoBatch(command.input,original.working):null;
     const working=photo?.working||rebuildProcessV10Stage(command.input,original.working);
     context.structure(working,original.working);
     const result=applyDraftCommand({...original,working},{...command,source:'PROCESS approved source V10'},context);
-    if(photo){
-     const key=rebuildProcessPhotoKey(photo.id),bucket=env.STATE_ARCHIVE;
+    for(const item of photo?.photos||[]){
+     const key=rebuildProcessPhotoKey(item.id),bucket=env.STATE_ARCHIVE;
      const existing=await bucket.head(key);
      if(existing){
-      if(existing.customMetadata?.contentSha256!==photo.id||existing.size!==photo.bytes.length)throw new DraftConflict('REBUILD_PROCESS_PHOTO_INTEGRITY',409);
-     }else await bucket.put(key,photo.bytes,{httpMetadata:{contentType:'image/jpeg'},customMetadata:{contentSha256:photo.id,width:String(photo.size.width),height:String(photo.size.height)}});
+      if(existing.customMetadata?.contentSha256!==item.id||existing.size!==item.bytes.length)throw new DraftConflict('REBUILD_PROCESS_PHOTO_INTEGRITY',409);
+     }else await bucket.put(key,item.bytes,{httpMetadata:{contentType:'image/jpeg'},customMetadata:{contentSha256:item.id,width:String(item.size.width),height:String(item.size.height)}});
     }
     return result;
    }

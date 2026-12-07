@@ -136,6 +136,19 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  const linkTemplate=await callAB({command:{...photoCommand,operationId:randomUUID(),sequence:3,expectedRevision:photoSaved.body.receipt.revision,
    input:{...photoInput,equipmentId:null}}},'PROCESS');assert.equal(linkTemplate.status,200,JSON.stringify(linkTemplate));
  assert.equal(metadata.size,1);
+ const latest=active();
+ const batchPayload={format:'process-rebuild-photos-v1',sourceVersion:10,photos:[
+   {...photoInput,index:1},{...photoInput,equipmentId:null,index:1}
+ ]};
+ const batchCommand={...photoCommand,operationId:randomUUID(),sequence:4,expectedRevision:linkTemplate.body.receipt.revision,input:batchPayload};
+ const wrong=await callAB({command:{...batchCommand,input:{...batchPayload,photos:[batchPayload.photos[0],{...batchPayload.photos[1],index:3}]}}},'PROCESS');
+ assert.equal(wrong.body.error,'REBUILD_PROCESS_PHOTO_ORDER_CONFLICT');assert.deepEqual(active(),latest);
+ const dup=await callAB({command:{...batchCommand,input:{...batchPayload,photos:[...batchPayload.photos,batchPayload.photos[0]]}}},'PROCESS');
+ assert.equal(dup.body.error,'REBUILD_PROCESS_V10_INPUT_INVALID');assert.deepEqual(active(),latest);
+ const batchSaved=await callAB({command:batchCommand},'PROCESS');
+ assert.equal(batchSaved.status,200,JSON.stringify(batchSaved));assert.equal(metadata.size,1);
+ const batchSnapshot=batchSaved.body.control.workflow.saved.content['A-QA-01'][3];
+ assert.equal(batchSnapshot.mediaItems.length,2);assert.equal(batchSnapshot.equipment[0].mediaItems.length,2);
  const readProc=await callAB(undefined,'PROCESS');assert.equal(readProc.body.control.activeVersionId,null);
  assert.equal(readProc.body.control.workflow.saved.content['A-QA-01'].length,5);
  assert.deepEqual(link(readProc.body),link(photoSaved.body));
@@ -144,7 +157,7 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  const disabledMedia=await f.load('app/api/master/rebuild-process-photo/route.ts').GET(new Request(origin+link(readProc.body).src,{headers:{cookie}}));
  assert.equal(disabledMedia.status,404);
  const beforeSubmit=active();
- const procSubmit=await callAB({command:{action:'submit',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:3,generation:prog.generation,
+ const procSubmit=await callAB({command:{action:'submit',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:5,generation:prog.generation,
    expectedRevision:readProc.body.control.workflow.revision,savedId:readProc.body.control.workflow.saved.id,reason:'Test only'}},'PROCESS');
  assert.equal(procSubmit.status,403,JSON.stringify(procSubmit));assert.deepEqual(active(),beforeSubmit);
  assert.deepEqual((await callAB(undefined,'AB')).body.control.workflow.saved,reopen.body.control.workflow.saved);

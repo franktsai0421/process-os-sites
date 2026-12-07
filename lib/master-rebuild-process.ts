@@ -111,3 +111,26 @@ export async function rebuildProcessV10Photo(value:unknown,prior:RecordRow){
  }
  return {working:copy,id,bytes,size};
 }
+
+/** Keep the existing ordered single-photo validation, with one bounded and atomic draft save. */
+export async function rebuildProcessV10PhotoBatch(value:unknown,prior:RecordRow){
+ if(!value||typeof value!=='object'||!Object.hasOwn(value,'photos')){
+  const photo=await rebuildProcessV10Photo(value,prior);
+  return {working:photo.working,photos:[photo]};
+ }
+ const input=row(value,['format','sourceVersion','photos']);
+ if(input.format!=='process-rebuild-photos-v1'||input.sourceVersion!==10||!Array.isArray(input.photos)||!input.photos.length||input.photos.length>6)return invalid();
+ let working=prior;
+ const objects=new Map<string,Awaited<ReturnType<typeof rebuildProcessV10Photo>>>();
+ const slots=new Set<string>();
+ for(const raw of input.photos){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return invalid();
+  const key=JSON.stringify([raw.stage,raw.templateId,raw.equipmentId,raw.index]);
+  if(slots.has(key))return invalid();
+  slots.add(key);
+  const next=await rebuildProcessV10Photo(raw,working);
+  working=next.working;
+  objects.set(next.id,next);
+ }
+ return {working,photos:[...objects.values()]};
+}

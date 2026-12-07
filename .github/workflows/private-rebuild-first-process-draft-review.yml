@@ -11,6 +11,7 @@ on:
       - 'lib/master-workflow.ts'
       - 'public/process/app.js'
       - 'tests/sites-rebuild-master-first-use.test.cjs'
+      - 'tests/master-rebuild-process-intake-ui.test.mjs'
       - '.github/workflows/private-rebuild-first-process-draft-review.yml'
 permissions:
   contents: read
@@ -32,4 +33,4 @@ jobs:
           node --check public/process/app.js
           node --check public/process/master-shared-client.js
           node --check public/process/rebuild-process-v10-intake.mjs
-          node --test tests/sites-rebuild-master-first-use.test.cjs tests/sites-rebuild-lines-first-draft.test.cjs tests/rebuild-first-source-guard.test.mjs
+          node --test tests/master-rebuild-process-intake-ui.test.mjs tests/sites-rebuild-master-first-use.test.cjs tests/sites-rebuild-lines-first-draft.test.cjs tests/rebuild-first-source-guard.test.mjs
