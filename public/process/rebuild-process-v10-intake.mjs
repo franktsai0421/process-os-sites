@@ -13,7 +13,7 @@ export function observeProcessV10Intake({eligible,save,recover,seal,pending,repa
   box.id=id;box.setAttribute('data-i18n-skip','true');
   const label=element('label');label.className='field';
   const input=element('textarea');input.maxLength=1750000;input.id='process-v10-stage-json';
-  label.append(element('span',tr('工段或照片資料（每批最多六張）','Dữ liệu công đoạn hoặc ảnh (tối đa sáu ảnh mỗi lần)')),input);
+  label.append(element('span',tr('工段或照片資料（支援相同照片多處引用）','Dữ liệu công đoạn hoặc ảnh (hỗ trợ ảnh lặp ở nhiều vị trí)')),input);
   const button=element('button',tr('儲存至草稿','Lưu vào bản nháp'));
   button.type='button';button.className='button signal';button.id='process-v10-stage-save';
   const review=element('button',tr('查看上次儲存結果','Kiểm tra kết quả lần lưu trước'));
@@ -64,7 +64,7 @@ export function observeProcessV10Intake({eligible,save,recover,seal,pending,repa
    if(!eligible()||!input.value||busy||pending())return;
    busy=true;render();
    try{
-    const value=JSON.parse(input.value),batch=value?.format==='process-rebuild-photos-v1';
+    const value=JSON.parse(input.value),batch=['process-rebuild-photos-v1','process-rebuild-photo-assets-v1'].includes(value?.format);
     const photo=batch||value?.format==='process-rebuild-photo-v1';
     const placed=batch?value.photos:photo?[value]:[];
     const staged=batch?placed.map(p=>p.stage):[value.stage];

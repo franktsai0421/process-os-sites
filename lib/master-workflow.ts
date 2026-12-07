@@ -2,7 +2,7 @@ import {processV10StageAction,processV10PhotoAction,rebuildProcessV10Stage,rebui
 import {rebuildABManifest} from './master-rebuild-ab';
 import {env} from 'cloudflare:workers';
 import {identity,linesFirstUseSessionFence,readSharedStateRow} from './process-state';
-import {isImmutableRecordBody,prepareCatalogReview,prepareProcessMasterWrite} from './state-records';
+import {isImmutableRecordBody,prepareCatalogReview,prepareProcessMasterWrite,preparePrivateProcessDraftWrite} from './state-records';
 import {normalizeMasterSnapshot} from './master-snapshot';
 export {normalizeMasterSnapshot} from './master-snapshot';
 import {approvedMasterPageCatalog,approvedMasterProcessSource,isLinesOnlyMaster,hasIndependentMasterLines} from './master-approved-pages';
@@ -60,6 +60,12 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    ...(options.rebuildOwner?{access,commitFence:()=>root?.rebuildFirstUse===firstUseLayout?firstSession||{predicate:'0=1',params:[]}:undefined}:{}),
    preparedModel:true,permissionOnlyRead:true,
   async prepareWrite(command){
+   if(scope==='PROCESS'&&options.rebuildOwner&&command?.action==='save'&&
+      [processV10StageAction,processV10PhotoAction,processPhotoFenceAction].includes(command.moduleAction||'')&&
+      !command.patches?.length&&!command.guards?.length){
+    const row=await readSharedStateRow();
+    return row&&await preparePrivateProcessDraftWrite(env.STATE_ARCHIVE,row);
+   }
    // Returning a fixed case to its saved draft does not activate a catalog
    // or a linked PROCESS version. The ordinary adapter still owns the command,
    // permissions, receipt, full master projection and revision-checked commit.
@@ -368,7 +374,10 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
     if(original.receipts[command.operationId])return applyDraftCommand(original,command,context);
     if(command.expectedRevision!==original.revision||original.pendingId||original.cases.length||
        command.patches?.length||command.guards?.length)throw new DraftConflict('DRAFT_REVISION_CHANGED_RECONFIRM',409);
-    const photo=command.moduleAction===processV10PhotoAction?await rebuildProcessV10PhotoBatch(command.input,original.working):null;
+    const photo=command.moduleAction===processV10PhotoAction?await rebuildProcessV10PhotoBatch(command.input,original.working,async id=>{
+     const object=await env.STATE_ARCHIVE.head(rebuildProcessPhotoKey(id));
+     return !!object&&object.customMetadata?.contentSha256===id&&object.httpMetadata?.contentType==='image/jpeg'&&object.size>0;
+    }):null;
     const working=photo?.working||rebuildProcessV10Stage(command.input,original.working);
     context.structure(working,original.working);
     const result=applyDraftCommand({...original,working},{...command,source:'PROCESS approved source V10'},context);

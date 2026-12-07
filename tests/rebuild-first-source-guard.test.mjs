@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit,firstABSourceCommit,validateRebuildCDelta,firstCSourceCommit,validateRebuildProcessDelta,validateRebuildProcessIntakeDelta,validateRebuildProcessResumeDelta,processIntakeSourceCommit,validateRebuildProcessSealDelta,processResumeSourceCommit,validateRebuildProcessTransportDelta,processSealSourceCommit,firstProcessSourceCommit} from '../scripts/rebuild-first-source-guard.mjs';
+import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit,firstABSourceCommit,validateRebuildCDelta,firstCSourceCommit,validateRebuildProcessDelta,validateRebuildProcessIntakeDelta,validateRebuildProcessResumeDelta,processIntakeSourceCommit,validateRebuildProcessSealDelta,processResumeSourceCommit,validateRebuildProcessTransportDelta,processSealSourceCommit,validateRebuildProcessCompactDelta,processTransportSourceCommit,firstProcessSourceCommit} from '../scripts/rebuild-first-source-guard.mjs';
 
 test('one pinned bootstrap is accepted only for the exact fresh private site',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'rebuild-source-fixture-'));
@@ -182,4 +182,17 @@ test('Receipt transport fix accepts only exact native V10 and its reviewed file 
  const paths=['SOURCE-PROFILE.json', 'app/api/master/rebuild-process-receipt/route.ts', 'docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md', 'scripts/rebuild-first-source-guard.mjs', 'tests/rebuild-first-source-guard.test.mjs', 'tests/sites-rebuild-master-first-use.test.cjs'];
  assert.doesNotThrow(()=>validateRebuildProcessTransportDelta(paths));
  assert.throws(()=>validateRebuildProcessTransportDelta([...paths,'drizzle/unknown.sql']));
+});
+
+
+test('Compact first-use PROCESS write only releases from exact native V11 to the private audience',()=>{
+ const now=Date.now(),head='8'.repeat(40),tree='9'.repeat(40),previous=processTransportSourceCommit;
+ const profile={format:'PROCESS_OS_FRESH_SITE_SOURCE_V1',project_id:project,migrationProfile:'schema-only-fresh-target',requiresEmptyUnmigratedTarget:false,rebuildReleasePurpose:'process-v10-compact',sourceProgramCommit:'c'.repeat(40),sourceTree:'d'.repeat(40),sourceProjectionSha256:'e'.repeat(64)};
+ const permit={format:'PROCESS_OS_REBUILD_PROCESS_V10_COMPACT_SOURCE_APPROVAL_V1',projectId:project,approvalId:'3'.repeat(32),issuedAt:new Date(now-500).toISOString(),expiresAt:new Date(now+60000).toISOString(),credentialExpiresAt:new Date(now+90000).toISOString(),sourceCommit:head,sourceTree:tree,previousRemoteCommit:previous,reviewedGitHubCommit:profile.sourceProgramCommit,reviewedGitHubTree:profile.sourceTree,projectionSha256:profile.sourceProjectionSha256};
+ const context={head,tree,previous,profile,hosting:{project_id:project,d1:'DB',r2:'STATE_ARCHIVE'},now};
+ assert.doesNotThrow(()=>validate(permit,context));
+ assert.throws(()=>validate(permit,{...context,previous:processSealSourceCommit}));
+ const paths=['SOURCE-PROFILE.json', 'docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md', 'lib/master-rebuild-process.ts', 'lib/master-workflow.ts', 'lib/state-records.ts', 'public/process/rebuild-process-v10-intake.mjs', 'scripts/rebuild-first-source-guard.mjs', 'tests/rebuild-first-source-guard.test.mjs', 'tests/sites-rebuild-master-first-use.test.cjs'];
+ assert.doesNotThrow(()=>validateRebuildProcessCompactDelta(paths));
+ assert.throws(()=>validateRebuildProcessCompactDelta([...paths,'drizzle/unknown.sql']));
 });

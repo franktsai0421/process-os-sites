@@ -523,6 +523,30 @@ export async function prepareProcessMasterWrite(bucket:Bucket,row:{revision:numb
  }};
 }
 
+// Private first-use intake only inserts stage rows, appends photo positions,
+// or fences a known uncommitted write. It must not load unrelated business
+// aggregates (for example a large BOM) or publish a PROCESS mirror.
+export async function preparePrivateProcessDraftWrite(bucket:Bucket,row:{revision:number;values:string}){
+ const original=await canonicalOverlayEnvelope(row.values);
+ if(!original)return null;
+ const key='masterDataControl',manifest=original.__processRecords;
+ if(!manifest.values[key]||manifest.allocations?.[key])return null;
+ const selected=await decodeRecordValues(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],
+   modelKey:key,deferHistory:true,deferDependencyHistory:true});
+ const model=selected.recordStorage.models.get(key);
+ if(!object(model)||model.rebuildFirstUse!=='private-empty-v1'||!object(model.active)||!object(model.active.PROCESS)||
+    Object.keys(model.active.PROCESS).length)return null;
+ let consumed=false;
+ return {state:{revision:row.revision,...selected},async encode(next:unknown){
+   if(consumed||next!==model||!object(model.active)||!object(model.active.PROCESS)||Object.keys(model.active.PROCESS).length)
+    throw Error('Invalid private PROCESS draft write');
+   consumed=true;
+   const encoded:Envelope=JSON.parse(await encodeRecordValuesCore(bucket,{[key]:selected.values[key]??'null'},
+    selected.recordStorage,new Map([[key,next]])));
+   return JSON.stringify({...original,__processRecords:{...manifest,values:{...manifest.values,[key]:encoded.__processRecords.values[key]}}});
+ }};
+}
+
 // AB/C catalog review owns only this manifest entry when the saved target
 // retains every external reference identity and needs no PROCESS transition.
 // Submit/approval retain full master history. Withdraw/return retain the ordinary

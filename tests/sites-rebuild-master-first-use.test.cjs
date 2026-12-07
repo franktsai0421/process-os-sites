@@ -7,7 +7,8 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 for(const records of [false,true])void test(`private AB, C, then PROCESS first drafts after LINES / ${records?'records':'inline'}: A/B/C Begin, Save, reopen, no approvals`,async t=>{
  const f=await fixture(records);t.after(()=>f.close());
  const platformUsers=JSON.stringify([{id:'frank',name:'Synthetic Frank',enabled:true,role:'admin',authEpoch:1}]);
- await f.install({platformUsers});
+ const unrelatedFixture=JSON.stringify({text:'Synthetic unrelated aggregate. '.repeat(10000)});
+ await f.install({platformUsers,unrelatedQa:unrelatedFixture});
  f.db.exec('CREATE TABLE process_owner_bootstrap(id INTEGER PRIMARY KEY,project_id TEXT,target TEXT,manifest_sha TEXT,owner_id TEXT)');
  const row=[rebuildOwnerProject,digest(rebuildOwnerProject+'|'+origin),digest('owner-only-empty-rebuild-v1'),'frank'];
  f.db.prepare('INSERT INTO process_owner_bootstrap VALUES(1,?,?,?,?)').run(...row);
@@ -125,7 +126,20 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  await refuse({...photoInput,width:1248},'REBUILD_PROCESS_V10_INPUT_INVALID');
  await refuse({...photoInput,index:1},'REBUILD_PROCESS_PHOTO_ORDER_CONFLICT');
  await refuse({...photoInput,equipmentId:'WRONG'},'REBUILD_PROCESS_PHOTO_PARENT_MISSING');
+ const storageBeforePhoto=JSON.parse(active().values).__processRecords;
+ const unrelatedRef=storageBeforePhoto?.values?.unrelatedQa;
+ const storageCalls=[],getUnobserved=f.bucket.get.bind(f.bucket);
+ f.bucket.get=async key=>{storageCalls.push(key);return getUnobserved(key);};
  const photoSaved=await callAB({command:photoCommand},'PROCESS');assert.equal(photoSaved.status,200,JSON.stringify(photoSaved));
+ f.bucket.get=getUnobserved;
+ if(records){
+  const after=JSON.parse(active().values).__processRecords;
+  assert(unrelatedRef?.key);
+  assert(!storageCalls.includes(unrelatedRef.key),'an unrelated aggregate must not be read for photo uploads');
+  assert.deepEqual(after.values.unrelatedQa,unrelatedRef);
+  assert.deepEqual(Object.fromEntries(Object.entries(after.values).filter(([k])=>k!=='masterDataControl')),
+    Object.fromEntries(Object.entries(storageBeforePhoto.values).filter(([k])=>k!=='masterDataControl')));
+ }
  const mediaId=createHash('sha256').update(photoBytes).digest('hex'),storageKey='private-rebuild-process/v10/jpeg/'+mediaId;
  assert.deepEqual(Buffer.from(await (await f.bucket.get(storageKey)).arrayBuffer()),photoBytes);
  assert.equal(metadata.get(storageKey).customMetadata.width,'1448');
@@ -149,6 +163,19 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  assert.equal(batchSaved.status,200,JSON.stringify(batchSaved));assert.equal(metadata.size,1);
  const batchSnapshot=batchSaved.body.control.workflow.saved.content['A-QA-01'][3];
  assert.equal(batchSnapshot.mediaItems.length,2);assert.equal(batchSnapshot.equipment[0].mediaItems.length,2);
+ const compactBefore=active();
+ const compactLink={stage:manifest.stage,templateId:templ[3].id,equipmentId:null,name:'原照片.jpg',assetId:mediaId};
+ const compactPayload={format:'process-rebuild-photo-assets-v1',sourceVersion:10,assets:[],
+   photos:Array.from({length:24},(_,i)=>({...compactLink,index:i+2}))};
+ const compactCommand={...photoCommand,operationId:randomUUID(),sequence:5,expectedRevision:batchSaved.body.receipt.revision,input:compactPayload};
+ const absent=await callAB({command:{...compactCommand,input:{...compactPayload,photos:[{...compactLink,index:2,assetId:'e'.repeat(64)}]}}},'PROCESS');
+ assert.equal(absent.body.error,'REBUILD_PROCESS_PHOTO_NOT_PREVIOUSLY_STORED');assert.deepEqual(active(),compactBefore);
+ const wrongAsset=await callAB({command:{...compactCommand,input:{...compactPayload,assets:[{id:'e'.repeat(64),width:1448,height:1086,capture:photoInput.capture}]}}},'PROCESS');
+ assert.equal(wrongAsset.body.error,'REBUILD_PROCESS_V10_INPUT_INVALID');assert.deepEqual(active(),compactBefore);
+ const compact=await callAB({command:compactCommand},'PROCESS');assert.equal(compact.status,200,JSON.stringify(compact));
+ const savedTemplate=compact.body.control.workflow.saved.content['A-QA-01'][3];
+ assert.equal(savedTemplate.mediaItems.length,26);assert.equal(new Set(savedTemplate.mediaItems.map(p=>p.src)).size,1);
+ assert.equal(metadata.size,1);assert.ok(JSON.stringify(compactPayload).length<12000);
  const readProc=await callAB(undefined,'PROCESS');assert.equal(readProc.body.control.activeVersionId,null);
  assert.equal(readProc.body.control.workflow.saved.content['A-QA-01'].length,5);
  assert.deepEqual(link(readProc.body),link(photoSaved.body));
@@ -183,11 +210,11 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  const sealed=await sealViaRoute('?compact=1');assert.equal(sealed.status,200,JSON.stringify(sealed));
  assert.equal(sealed.body.receipt.unchanged,true);assert.deepEqual(sealed.body.control.workflow.saved,view.saved);
  assert.equal(sealed.body.control.workflow.rebuildPhotoFences[priorPhotoId].receiptId,fenceCommand.operationId);
- const sealedState=active(),late=await callAB({command:{...photoCommand,operationId:priorPhotoId,sequence:5,expectedRevision:view.revision,input:{...photoInput,index:2}}},'PROCESS');
+ const sealedState=active(),late=await callAB({command:{...photoCommand,operationId:priorPhotoId,sequence:6,expectedRevision:view.revision,input:{...photoInput,index:2}}},'PROCESS');
  assert.equal(late.body.error,'REBUILD_PROCESS_OPERATION_FENCED');assert.deepEqual(active(),sealedState);
  assert.deepEqual((await callAB(undefined,'PROCESS')).body.control.workflow.saved,view.saved);
  const beforeSubmit=active();
- const procSubmit=await callAB({command:{action:'submit',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:5,generation:prog.generation,
+ const procSubmit=await callAB({command:{action:'submit',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:7,generation:prog.generation,
    expectedRevision:readProc.body.control.workflow.revision,savedId:readProc.body.control.workflow.saved.id,reason:'Test only'}},'PROCESS');
  assert.equal(procSubmit.status,403,JSON.stringify(procSubmit));assert.deepEqual(active(),beforeSubmit);
  assert.deepEqual((await callAB(undefined,'AB')).body.control.workflow.saved,reopen.body.control.workflow.saved);
