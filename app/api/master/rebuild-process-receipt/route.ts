@@ -12,7 +12,8 @@ const origin='https://process-os-rebuild-draft.franktsai0421.chatgpt.site';
 const deny=(error:string,status:number)=>Response.json({error},{status,headers:privateHeaders});
 export async function POST(request:Request){
  const self=new URL(request.url);
- if(hosting.project_id!==rebuildOwnerProject||self.origin!==origin||self.pathname!=='/api/master/rebuild-process-receipt'||self.search||
+ if(hosting.project_id!==rebuildOwnerProject||self.origin!==origin||self.pathname!=='/api/master/rebuild-process-receipt'||
+    self.searchParams.size!==1||self.searchParams.get('compact')!=='1'||
     request.headers.get('Origin')!==origin||request.headers.get('Sec-Fetch-Site')!=='same-origin'||request.headers.get('Content-Type')?.split(';')[0]!=='application/json')return deny('FORBIDDEN',403);
  try{
   const owner=(actor:Awaited<ReturnType<typeof identity>>)=>permitsUnconfiguredRebuildCatalog(env as unknown as Record<string,unknown>,hosting,actor,env.DB);

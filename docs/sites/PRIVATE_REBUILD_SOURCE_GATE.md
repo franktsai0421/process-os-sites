@@ -129,3 +129,9 @@ receipt or is rejected on retry. The server returns evidence of the fence,
 not a manufactured success receipt for the photo. It never removes a saved
 file, draft, audit record or earlier receipt. This scope is not available to
 any other project, employee, workflow, or version approval action.
+
+The native V10 transport correction permits only the shared browser's
+`compact=1` query on the same receipt-fence route. The route-level regression
+uses the real browser request shape, rejects other query parameters and
+unsigned calls, and verifies the same late-operation protection. Its
+private-only successor has purpose `process-v10-transport`.
