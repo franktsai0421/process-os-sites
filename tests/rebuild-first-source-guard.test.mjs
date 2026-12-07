@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit} from '../scripts/rebuild-first-source-guard.mjs';
+import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit,firstABSourceCommit,validateRebuildCDelta} from '../scripts/rebuild-first-source-guard.mjs';
 
 test('one pinned bootstrap is accepted only for the exact fresh private site',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'rebuild-source-fixture-'));
@@ -102,4 +102,17 @@ test('AB release only accepts the exact V4 parent and no production files',()=>{
  assert.doesNotThrow(()=>validateRebuildABDelta(paths));
  assert.throws(()=>validateRebuildABDelta([...paths,'drizzle/new.sql']));
  assert.throws(()=>validateRebuildABDelta([...paths.slice(0,-1),paths[0]]));
+});
+
+test('C release only accepts the exact V5 parent and no production files',()=>{
+ const now=Date.now(),head='8'.repeat(40),tree='9'.repeat(40),previous=firstABSourceCommit;
+ const profile={format:'PROCESS_OS_FRESH_SITE_SOURCE_V1',project_id:project,migrationProfile:'schema-only-fresh-target',requiresEmptyUnmigratedTarget:false,rebuildReleasePurpose:'first-c-draft',sourceProgramCommit:'c'.repeat(40),sourceTree:'d'.repeat(40),sourceProjectionSha256:'e'.repeat(64)};
+ const permit={format:'PROCESS_OS_REBUILD_FIRST_C_DRAFT_SOURCE_APPROVAL_V1',projectId:project,approvalId:'3'.repeat(32),issuedAt:new Date(now-500).toISOString(),expiresAt:new Date(now+60000).toISOString(),credentialExpiresAt:new Date(now+90000).toISOString(),sourceCommit:head,sourceTree:tree,previousRemoteCommit:previous,reviewedGitHubCommit:profile.sourceProgramCommit,reviewedGitHubTree:profile.sourceTree,projectionSha256:profile.sourceProjectionSha256};
+ const context={head,tree,previous,profile,hosting:{project_id:project,d1:'DB',r2:'STATE_ARCHIVE'},now};
+ assert.doesNotThrow(()=>validate(permit,context));
+ assert.throws(()=>validate(permit,{...context,previous:emptyStartupSourceCommit}));
+ const paths=['.github/workflows/private-rebuild-first-c-draft-review.yml','SOURCE-PROFILE.json','app/api/master/workflow/route.ts','docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md','lib/master-rebuild-ab.ts','lib/master-workflow.ts','public/process/master-admin-ui.js','public/process/master-shared-client.js','scripts/rebuild-first-source-guard.mjs','tests/rebuild-first-source-guard.test.mjs','tests/sites-rebuild-master-first-use.test.cjs'];
+ assert.doesNotThrow(()=>validateRebuildCDelta(paths));
+ assert.throws(()=>validateRebuildCDelta([...paths,'drizzle/new.sql']));
+ assert.throws(()=>validateRebuildCDelta([...paths.slice(0,-1),paths[0]]));
 });

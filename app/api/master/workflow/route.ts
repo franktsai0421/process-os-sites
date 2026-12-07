@@ -16,7 +16,7 @@ import {permitsUnconfiguredRebuildCatalog,rebuildOwnerProject} from '@/lib/sites
 
 function routeAdapter(request:Request,scope:string,legacyArchive=false){
  const url=new URL(request.url);
- const rebuild=scope==='AB'&&hosting.project_id===rebuildOwnerProject&&url.origin==='https://process-os-rebuild-draft.franktsai0421.chatgpt.site';
+ const rebuild=['AB','C'].includes(scope)&&hosting.project_id===rebuildOwnerProject&&url.origin==='https://process-os-rebuild-draft.franktsai0421.chatgpt.site';
  return masterWorkflowAdapter(scope,{legacyArchive,...(rebuild?{rebuildOwner:actor=>permitsUnconfiguredRebuildCatalog(env as unknown as Record<string,unknown>,hosting,actor,env.DB)}:{})});
 }
 

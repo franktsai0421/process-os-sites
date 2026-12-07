@@ -1,0 +1,32 @@
+name: Private rebuild first C draft review
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'app/api/master/workflow/route.ts'
+      - 'lib/master-rebuild-ab.ts'
+      - 'lib/master-workflow.ts'
+      - 'public/process/master-admin-ui.js'
+      - 'public/process/master-shared-client.js'
+      - 'tests/sites-rebuild-master-first-use.test.cjs'
+      - '.github/workflows/private-rebuild-first-c-draft-review.yml'
+permissions:
+  contents: read
+jobs:
+  first-c-draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: |
+          mkdir -p .sites-runtime
+          npx --no-install tsc --noEmit --incremental false
+          node --check public/process/master-admin-ui.js
+          node --check public/process/master-shared-client.js
+          node --test tests/sites-rebuild-master-first-use.test.cjs tests/sites-rebuild-lines-first-draft.test.cjs tests/rebuild-first-source-guard.test.mjs
