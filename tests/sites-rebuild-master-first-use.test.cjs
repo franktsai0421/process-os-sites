@@ -4,7 +4,7 @@ const fixture=require('../scripts/test-master-page-runtime.cjs');
 const {permitsUnconfiguredRebuildCatalog,rebuildOwnerProject}=require('../lib/sites-rebuild-owner.mjs');
 const origin='https://process-os-rebuild-draft.franktsai0421.chatgpt.site';
 const digest=value=>createHash('sha256').update(value).digest('hex');
-for(const records of [false,true])void test(`private AB first draft after LINES / ${records?'records':'inline'}: A/B/C Begin, Save, reopen, no approvals`,async t=>{
+for(const records of [false,true])void test(`private AB then C first drafts after LINES / ${records?'records':'inline'}: A/B/C Begin, Save, reopen, no approvals`,async t=>{
  const f=await fixture(records);t.after(()=>f.close());
  const platformUsers=JSON.stringify([{id:'frank',name:'Synthetic Frank',enabled:true,role:'admin',authEpoch:1}]);
  await f.install({platformUsers});
@@ -47,7 +47,7 @@ for(const records of [false,true])void test(`private AB first draft after LINES 
  const {masterWorkflowAdapter}=f.load('lib/master-workflow.ts');
  async function callAB(body,scope='AB',enabled=true,csrf=true){
    const owner=actor=>permitsUnconfiguredRebuildCatalog(f.env,{project_id:rebuildOwnerProject},actor,f.env.DB);
-   const handler=versionedWorkflowRoute(masterWorkflowAdapter(scope,enabled&&scope==='AB'?{rebuildOwner:owner}:{}));
+   const handler=versionedWorkflowRoute(masterWorkflowAdapter(scope,enabled&&['AB','C'].includes(scope)?{rebuildOwner:owner}:{}));
    const r=await handler[body?'POST':'GET'](new Request(origin+'/api/master/workflow?scope='+scope+'&caseMetadata=1',{method:body?'POST':'GET',headers:{cookie,'Content-Type':'application/json',...(csrf?{Origin:origin,'Sec-Fetch-Site':'same-origin'}:{})},...(body?{body:JSON.stringify(body)}:{})}));
    return {status:r.status,body:await r.json()};
  }
@@ -57,7 +57,7 @@ for(const records of [false,true])void test(`private AB first draft after LINES 
  assert.deepEqual(first.body.control.references.lines,frozen.content.AB.lines);
  assert.equal(first.body.control.activeVersionId,null);
  const enabledWrongScope=await callAB(undefined,'C');
- assert.notEqual(enabledWrongScope.status,200);
+ assert.equal(enabledWrongScope.body.error,'REBUILD_SAVED_AB_REQUIRED');
  const open={action:'begin-v1',begin:{operationId:randomUUID(),basis:beginBasis(first.body.control)}};
  assert.equal((await callAB(open,'AB',true,false)).status,409);
  const b=await callAB(open);
@@ -81,7 +81,20 @@ for(const records of [false,true])void test(`private AB first draft after LINES 
  assert.equal((await callAB({command:{...cmd,operationId:randomUUID(),expectedRevision:reopen.body.control.workflow.revision,sequence:2}})).status,409);
  assert.equal((await callAB({command:{...cmd,action:'submit',operationId:randomUUID(),expectedRevision:reopen.body.control.workflow.revision,savedId:reopen.body.control.workflow.saved.id,sequence:2}})).status,403);
  assert.deepEqual(active(),notAllowed);
+ const c=await callAB(undefined,'C');assert.equal(c.status,200,JSON.stringify(c));assert.deepEqual(c.body.control.references.lines,frozen.content.C.lines);
+ const cBegun=await callAB({action:'begin-v1',begin:{operationId:randomUUID(),basis:beginBasis(c.body.control)}},'C');assert.equal(cBegun.status,200,JSON.stringify(cBegun));
+ const cFlow=cBegun.body.control.workflow;
+ const cInput={format:'c-rebuild-v1',sourceVersion:'V7',groups:[{line:'C',name:'QA C'}],products:Array.from({length:140},(_,i)=>({line:'C',category:'QA C',code:'QA-C-'+i,name:'Synthetic C '+i,stages:['C-QA-01'],...(i%2===0?{routeMode:'exception'}:{})}))};
+ const cCmd={action:'save',operationId:randomUUID(),clientId:'QA-c-synthetic',sequence:1,generation:cFlow.generation,expectedRevision:cFlow.revision,moduleAction:'rebuild-c-v1',input:cInput};
+ const rejectPrior=active();
+ const duplicate=await callAB({command:{...cCmd,input:{...cInput,products:[{...cInput.products[0],code:input.products[0].code}]}}},'C');
+ assert.equal(duplicate.body.error,'PRODUCT_CODE_USED_IN_OTHER_SCOPE');assert.deepEqual(active(),rejectPrior);
+ const savedC=await callAB({command:cCmd},'C');assert.equal(savedC.status,200,JSON.stringify(savedC));
+ const reopenC=await callAB(undefined,'C');assert.equal(reopenC.body.control.workflow.saved.content.products.length,140);
+ assert.equal(reopenC.body.control.activeVersionId,null);
+ assert.deepEqual((await callAB()).body.control.workflow.saved,reopen.body.control.workflow.saved);
+ assert.deepEqual((await call()).body.control.workflow.saved,frozen);
  const merged=JSON.parse((await f.core.readState()).values.masterDataControl);
- assert.equal(merged.workflowScopes.C,undefined);assert.equal(merged.workflowScopes.PROCESS,undefined);
+ assert.equal(merged.workflowScopes.C.active.id,null);assert.equal(merged.workflowScopes.PROCESS,undefined);
  assert(merged.versions.every(v=>v.status==='draft'));
 });

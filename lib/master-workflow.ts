@@ -106,7 +106,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
   parse(raw,prepared){if(!['AB','C','PROCESS'].includes(scope))throw new DraftConflict('SCOPE_INVALID',422);
    if(raw===undefined){
     if(!mayReadFirst)throw new DraftConflict('MASTER_INITIALIZATION_REQUIRED',422);
-    if(scope==='AB')throw new DraftConflict('REBUILD_SAVED_LINES_REQUIRED',409);
+    if(scope==='AB'||scope==='C')throw new DraftConflict('REBUILD_SAVED_LINES_REQUIRED',409);
     root={rebuildFirstUse:firstUseLayout,active:Object.fromEntries(['AB','C','PROCESS'].map(part=>[part,blankMaster(part)])),versions:[]};
     return{activeVersionId:null,versions:[],rebuildFirstUse:true};
    }
@@ -149,11 +149,17 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
       (!flow&&versions.length)||(flow&&(flow.scope!=='master:'+scope||flow.active.id!==null||flow.baseId!==null||!sameDraftValue(flow.active.content,base))))
       throw new DraftConflict('MASTER_EFFECTIVE_BASELINE_CONFLICT',409);
     const topology=root.workflowScopes?.LINES;
-    if(scope==='AB'&&(!topology||topology.scope!=='master:LINES'||topology.active.id!==null||topology.baseId!==null||topology.pendingId!==null||
+    if((scope==='AB'||scope==='C')&&(!topology||topology.scope!=='master:LINES'||topology.active.id!==null||topology.baseId!==null||topology.pendingId!==null||
         !topology.saved||!sameDraftValue(topology.saved.content,topology.working)))
       throw new DraftConflict('REBUILD_SAVED_LINES_REQUIRED',409);
+    if(scope==='C'){
+      const ab=root.workflowScopes?.AB;
+      if(!ab||ab.scope!=='master:AB'||ab.active.id!==null||ab.baseId!==null||ab.pendingId!==null||
+          !ab.saved||!sameDraftValue(ab.saved.content,ab.working)||!rows(ab.saved.content.products).length)
+        throw new DraftConflict('REBUILD_SAVED_AB_REQUIRED',409);
+    }
     return{activeVersionId:null,versions,workflow:flow,rebuildFirstUse:true,
-      ...(scope==='AB'?{references:{lines:rows((topology!.saved!.content.AB as Snapshot).lines)}}:{})};
+      ...(scope==='AB'||scope==='C'?{references:{lines:rows((topology!.saved!.content[scope] as Snapshot).lines)}}:{})};
    }
    if(!active)throw new DraftConflict('MASTER_EFFECTIVE_BASELINE_CONFLICT',409);
    return{...(linesOnly && (scope==='AB'||scope==='C') ? {references:{lines:approvedMasterPageCatalog(root,scope,'full').content.lines}} : {}),activeVersionId:active.id,versions:versions.map(v=>({...v,snapshot:v.id===active.id||['draft','pending'].includes(v.status)?normalizeMasterSnapshot(v.snapshot,scope):v.snapshot})),workflow:root.workflowScopes?.[scope]};
@@ -169,7 +175,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    if(root.rebuildFirstUse===firstUseLayout&&(!mayBeginFirst||!control.rebuildFirstUse||
      !['save','apply'].includes(command.action)))throw new DraftConflict('FORBIDDEN',403);
   },
-  requiresCreate(control,command){return scope==='AB'&&control.rebuildFirstUse===true&&command.moduleAction==='rebuild-ab-v1'||scope==='PROCESS'&&!!command.patches?.some(patch=>patch.op==='set'&&patch.path.length===1&&typeof patch.path[0]==='string'&&!Object.hasOwn(control.workflow?.working||{},patch.path[0]));},
+  requiresCreate(control,command){return (scope==='AB'||scope==='C')&&control.rebuildFirstUse===true&&command.moduleAction==='rebuild-'+scope.toLowerCase()+'-v1'||scope==='PROCESS'&&!!command.patches?.some(patch=>patch.op==='set'&&patch.path.length===1&&typeof patch.path[0]==='string'&&!Object.hasOwn(control.workflow?.working||{},patch.path[0]));},
   requiresDelete(control,command){
    if(command.action==='restore')return true;
    if(command.moduleAction==='save-local-v1'&&Array.isArray(command.input?.batches))for(const batch of command.input.batches as {patches:DraftPatch[];guards:{path:DraftPath;value:unknown}[]}[]){
@@ -193,9 +199,9 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
     throw new DraftConflict('CATALOG_IN_USE',409,visibleCatalogReferences(impact,cells));
    };
    const independent=hasIndependentMasterLines(master);
-   const rebuildAB=scope==='AB'&&control.rebuildFirstUse===true;
+   const rebuildAB=(scope==='AB'||scope==='C')&&control.rebuildFirstUse===true;
    const catalogOnly=rebuildAB||isLinesOnlyMaster(master)&&(scope==='AB'||scope==='C');
-   const linesForValidation=(part:'AB'|'C')=>rebuildAB&&part==='AB'?control.references!.lines:independent?approvedMasterPageCatalog(master,part,'full').content.lines:master.active[part]?.lines;
+   const linesForValidation=(part:'AB'|'C')=>rebuildAB&&part===scope?control.references!.lines:independent?approvedMasterPageCatalog(master,part,'full').content.lines:master.active[part]?.lines;
    const liveLines={AB:linesForValidation('AB'),C:linesForValidation('C')};
    const inactive=independent||rebuildAB?inactiveMasterStages([...rows(liveLines.AB),...rows(liveLines.C)]):new Set<string>();
    const stageBindings=(before:Snapshot,after:Snapshot)=>checkNewStageReferences(scope,before,after,inactive);
@@ -316,17 +322,17 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    // Route authorization precedes this module invariant; old committed receipts remain replayable.
    if(scope==='PROCESS'&&command.action==='restore'&&!control.workflow?.receipts[command.operationId])throw new DraftConflict('APPROVED_HISTORY_READ_ONLY',409);
    const original=control.workflow!;
-   if(command.moduleAction==='rebuild-ab-v1'){
-    if(scope!=='AB'||!control.rebuildFirstUse||!mayBeginFirst||command.action!=='save'||
+   if(command.moduleAction==='rebuild-ab-v1'||command.moduleAction==='rebuild-c-v1'){
+    if((scope!=='AB'&&scope!=='C')||command.moduleAction!=='rebuild-'+scope.toLowerCase()+'-v1'||!control.rebuildFirstUse||!mayBeginFirst||command.action!=='save'||
        !context.allowed('edit')||!context.allowed('save'))
       throw new DraftConflict('FORBIDDEN',403);
     if(original.receipts[command.operationId])return applyDraftCommand(original,command,context);
     if(command.expectedRevision!==original.revision||!Number.isSafeInteger(command.expectedRevision)||
        original.saved||original.pendingId||original.cases.length||
-       !sameDraftValue(original.working,blankMaster('AB'))||
+       !sameDraftValue(original.working,blankMaster(scope))||
        command.patches?.length||command.guards?.length)
       throw new DraftConflict('REBUILD_AB_EMPTY_DRAFT_REQUIRED',409);
-    const {products,categoryGroups,source}=rebuildABManifest(command.input,context.id);
+    const {products,categoryGroups,source}=rebuildABManifest(command.input,context.id,scope);
     const working={...original.working,products,categoryGroups};
     context.structure(working,original.working);
     return applyDraftCommand({...original,working},{...command,source},context);
@@ -355,7 +361,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    if(command.moduleAction&&(scope!=='PROCESS'||command.moduleAction==='save-local-v1'))throw new DraftConflict('INVALID_MODULE_ACTION',422);
    checkEnteredFields=command.action==='apply';if(command.action==='apply')for(const p of command.patches||[]){
    const path=p.path,first=path[0],field=path.at(-1);
-   if(scope!=='PROCESS'&&first==='lines'&&(control.rebuildFirstUse&&scope==='AB'||isLinesOnlyMaster(root))&&!original.receipts[command.operationId])throw new DraftConflict('MASTER_LINES_OWNER_REQUIRED',409);
+   if(scope!=='PROCESS'&&first==='lines'&&(control.rebuildFirstUse&&(scope==='AB'||scope==='C')||isLinesOnlyMaster(root))&&!original.receipts[command.operationId])throw new DraftConflict('MASTER_LINES_OWNER_REQUIRED',409);
    if(typeof first!=='string'||scope!=='PROCESS'&&!['products','lines','categoryGroups'].includes(first))throw new DraftConflict('INVALID_COLLECTION',422);
    const newStage=scope==='PROCESS'&&p.op==='set'&&path.length===1&&!Object.hasOwn(control.workflow!.working,first)&&Array.isArray(p.value);
    if(p.op==='set'&&!newStage&&(path.length<3||typeof path[1]!=='object'))throw new DraftConflict('COLLECTION_REPLACEMENT_FORBIDDEN',422);

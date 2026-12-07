@@ -15,11 +15,11 @@ function array(value:unknown,max:number): unknown[]{
   if(!Array.isArray(value)||value.length>max)throw new DraftConflict('REBUILD_AB_FORMAT',422);
   return value;
 }
-export function rebuildABManifest(value:unknown, id:()=>string) {
+export function rebuildABManifest(value:unknown, id:()=>string, scope:'AB'|'C'='AB') {
   const input=object(value,['format','sourceVersion','groups','products']);
-  if(input.format!=='ab-rebuild-v1'||!/^V[1-9][0-9]{0,6}$/.test(string(input.sourceVersion,8)))
+  if(input.format!==scope.toLowerCase()+'-rebuild-v1'||!/^V[1-9][0-9]{0,6}$/.test(string(input.sourceVersion,8)))
     throw new DraftConflict('REBUILD_AB_FORMAT',422);
-  const lineOf=(value:unknown)=>{if(value!=='A'&&value!=='B')throw new DraftConflict('REBUILD_AB_SCOPE',422);return value;};
+  const lineOf=(value:unknown)=>{if(scope==='AB'?value!=='A'&&value!=='B':value!=='C')throw new DraftConflict('REBUILD_AB_SCOPE',422);return value;};
   const routeOf=(value:unknown)=>array(value,80).map(x=>string(x,100));
   const groupKeys=new Set<string>(),codes=new Set<string>();
   const categoryGroups=array(input.groups,200).map(value=>{

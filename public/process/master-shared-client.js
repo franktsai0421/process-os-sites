@@ -271,10 +271,10 @@
       readOwners.delete(scope);
       readTokens.delete(host.ProcessSync?.identity?.id+':'+scope);
       try{const c=client(scope);if(localScopes.has(scope)&&action==='submit'&&(unsavedLocal(scope)||document.querySelector(scope==='PROCESS'?'#equipment-editor-dialog[open]':'#master-edit-dialog[open]')))throw Error('UNSAVED_CHANGES_SAVE_REQUIRED');if(localScopes.has(scope)&&action==='apply')return stageLocal(scope);if(c.hasUnknown())throw Error('UNKNOWN_OPERATION_CHECK_REQUIRED');
-        if(detail.moduleAction==='rebuild-ab-v1'){
+        if(detail.moduleAction==='rebuild-ab-v1'||detail.moduleAction==='rebuild-c-v1'){
           const current=flow(scope);
-          if(scope!=='AB'||!firstUse.has(scope)||action!=='save'||!current||current.saved||unsavedLocal(scope))throw Error('REBUILD_AB_EMPTY_DRAFT_REQUIRED');
-          const command=c.prepare(current.generation,'save',{expectedRevision:current.revision,moduleAction:'rebuild-ab-v1',input:detail.input});
+          if(!['AB','C'].includes(scope)||!firstUse.has(scope)||action!=='save'||detail.moduleAction!=='rebuild-'+scope.toLowerCase()+'-v1'||!current||current.saved||unsavedLocal(scope))throw Error('REBUILD_AB_EMPTY_DRAFT_REQUIRED');
+          const command=c.prepare(current.generation,'save',{expectedRevision:current.revision,moduleAction:detail.moduleAction,input:detail.input});
           const result=await c.sendPrepared(command);
           if(!owned())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');
           adopt(scope,result);return result;

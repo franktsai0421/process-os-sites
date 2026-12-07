@@ -84,3 +84,9 @@ exact reviewed private rebuild Site. The AB seed operation may write only to a
 fresh draft by a site owner with create, edit, and save rights. It validates
 references against a saved LINES draft without editing or publishing it. Do
 not put source catalogs in this repository or in a deployment archive.
+
+### First C catalog draft
+The next source release is limited to the same catalog boundary and requires
+the exact V5 native parent and distinct first-C receipt. C first-use checks
+that both LINES and AB are already saved, never writes either scope, and
+rejects any C product code already used by AB.
