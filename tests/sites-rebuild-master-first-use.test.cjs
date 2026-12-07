@@ -162,7 +162,25 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  const alreadyPresent=await callAB({command:{...fenceCommand,input:{...fenceCommand.input,priorOperationId:batchCommand.operationId}}},'PROCESS');
  assert.equal(alreadyPresent.body.error,'REBUILD_PROCESS_ORIGINAL_RECEIPT_AVAILABLE');assert.deepEqual(active(),beforeFence);
  assert.equal((await callAB({command:fenceCommand},'PROCESS',true,false)).status,403);assert.deepEqual(active(),beforeFence);
- const sealed=await callAB({command:fenceCommand},'PROCESS');assert.equal(sealed.status,200,JSON.stringify(sealed));
+ const {action:_action,moduleAction:_moduleAction,...seal}=fenceCommand;
+ const vm=require('node:vm'),fs=require('node:fs'),ts=require('typescript'),mod={exports:{}};
+ const program=ts.transpileModule(fs.readFileSync('app/api/master/rebuild-process-receipt/route.ts','utf8'),
+   {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
+ vm.runInNewContext(program,{module:mod,exports:mod.exports,Request,Response,Headers,URL,TextDecoder,JSON,require(name){
+   if(name==='cloudflare:workers')return {env:f.env};
+   if(name.endsWith('/hosting.json'))return {project_id:rebuildOwnerProject};
+   if(name.endsWith('.mjs'))return require('../'+name.slice(2));
+   return f.load(name.slice(2)+'.ts');
+ }});
+ async function sealViaRoute(query,jar=cookie){
+  const res=await mod.exports.POST(new Request(origin+'/api/master/rebuild-process-receipt'+query,{method:'POST',
+    headers:{cookie:jar,'Content-Type':'application/json',Origin:origin,'Sec-Fetch-Site':'same-origin'},body:JSON.stringify({seal})}));
+  return {status:res.status,body:await res.json()};
+ }
+ assert.equal((await sealViaRoute('?compact=1','')).status,403);assert.deepEqual(active(),beforeFence);
+ assert.equal((await sealViaRoute('?compact=0')).status,403);assert.deepEqual(active(),beforeFence);
+ assert.equal((await sealViaRoute('?compact=1&scope=C')).status,403);assert.deepEqual(active(),beforeFence);
+ const sealed=await sealViaRoute('?compact=1');assert.equal(sealed.status,200,JSON.stringify(sealed));
  assert.equal(sealed.body.receipt.unchanged,true);assert.deepEqual(sealed.body.control.workflow.saved,view.saved);
  assert.equal(sealed.body.control.workflow.rebuildPhotoFences[priorPhotoId].receiptId,fenceCommand.operationId);
  const sealedState=active(),late=await callAB({command:{...photoCommand,operationId:priorPhotoId,sequence:5,expectedRevision:view.revision,input:{...photoInput,index:2}}},'PROCESS');
