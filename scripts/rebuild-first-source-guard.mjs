@@ -81,6 +81,7 @@ export function validateRebuildProcessReceiptOnlyDelta(changes){
 const ownPath='scripts/rebuild-first-source-guard.mjs';
 const launcher='#!/bin/sh\ngit_dir=$(git rev-parse --absolute-git-dir) || exit 1\nexec node "$git_dir/hooks/process-rebuild-first-source-guard.mjs" "$@"\n';
 const zero='0'.repeat(40), sha=/^[0-9a-f]{40}$/, hash=/^[0-9a-f]{64}$/;
+export const isReviewedRebuildParent=previous=>[zero,initialSourceCommit,ownerSetupSourceCommit,emptyStartupSourceCommit,firstLinesSourceCommit,firstABSourceCommit,firstCSourceCommit,firstProcessSourceCommit,processIntakeSourceCommit,processResumeSourceCommit,processSealSourceCommit,processTransportSourceCommit,processCompactSourceCommit].includes(previous);
 const fail=(ok,code)=>{if(!ok)throw Error(code);};
 const get=(args)=>spawnSync('git',args,{encoding:'utf8',maxBuffer:4*1024*1024,windowsHide:true});
 const git=(args)=>{const r=get(args);fail(r.status===0,'REBUILD_GIT');return r.stdout.trim();};
@@ -91,7 +92,7 @@ const same=(a,b)=>a.replace(/\r\n/g,'\n').trim()===b.replace(/\r\n/g,'\n').trim(
 export function validate(permit,{head,tree,previous,profile,hosting,now=Date.now()}){
  const keys='approvalId,credentialExpiresAt,expiresAt,format,issuedAt,previousRemoteCommit,projectId,projectionSha256,reviewedGitHubCommit,reviewedGitHubTree,sourceCommit,sourceTree';
  const first=previous===zero, startup=previous===ownerSetupSourceCommit, lines=previous===emptyStartupSourceCommit, ab=previous===firstLinesSourceCommit, c=previous===firstABSourceCommit, proc=previous===firstCSourceCommit, intake=previous===firstProcessSourceCommit, resume=previous===processIntakeSourceCommit, seal=previous===processResumeSourceCommit, transport=previous===processSealSourceCommit, compact=previous===processTransportSourceCommit, receiptOnly=previous===processCompactSourceCommit;
- fail(first||startup||lines||ab||c||proc||intake||resume||seal||transport||compact||receiptOnly||previous===initialSourceCommit,'REBUILD_PREVIOUS_RELEASE');
+ fail(isReviewedRebuildParent(previous),'REBUILD_PREVIOUS_RELEASE');
  fail(permit&&Object.keys(permit).sort().join()===keys&&permit.format===(first?firstFormat:startup?startupFormat:lines?linesFormat:ab?abFormat:c?cFormat:proc?processFormat:intake?processIntakeFormat:resume?processResumeFormat:seal?processSealFormat:transport?processTransportFormat:compact?processCompactFormat:receiptOnly?processReceiptOnlyFormat:setupFormat)&&permit.projectId===project&&/^[a-f0-9]{32}$/.test(permit.approvalId),'REBUILD_APPROVAL');
  fail(permit.previousRemoteCommit===previous&&sha.test(head)&&head!==zero&&sha.test(tree)&&permit.sourceCommit===head&&permit.sourceTree===tree,'REBUILD_PIN');
  const [issued,expires,credential]=[permit.issuedAt,permit.expiresAt,permit.credentialExpiresAt].map(Date.parse);
@@ -139,7 +140,7 @@ function run(){
  fail([0,1].includes(rewrites.status)&&!rewrites.stdout.split(/\r?\n/).some(line=>{const prefix=line.match(/^\S+\s+(.+)$/)?.[1];return prefix&&remote.startsWith(prefix); }),'REBUILD_REMOTE_REWRITE');
  const refs=fs.readFileSync(0,'utf8').trim().split(/\r?\n/);
  const [localRef,local,target,previous,...extra]=refs[0].trim().split(/\s+/);
- fail(refs.length===1&&extra.length===0&&(localRef==='refs/heads/main'||localRef===head)&&local===head&&target==='refs/heads/main'&&(previous===zero||previous===initialSourceCommit||previous===ownerSetupSourceCommit||previous===emptyStartupSourceCommit||previous===firstLinesSourceCommit||previous===firstABSourceCommit||previous===firstCSourceCommit||previous===firstProcessSourceCommit||previous===processIntakeSourceCommit||previous===processResumeSourceCommit||previous===processSealSourceCommit||previous===processTransportSourceCommit),'REBUILD_PIN');
+ fail(refs.length===1&&extra.length===0&&(localRef==='refs/heads/main'||localRef===head)&&local===head&&target==='refs/heads/main'&&isReviewedRebuildParent(previous),'REBUILD_PIN');
  if(previous===initialSourceCommit){
    fail(git(['rev-parse',head+'^'])===initialSourceCommit,'REBUILD_SETUP_PARENT');
    validateOwnerSetupDelta(git(['diff','--no-renames','--name-only',previous,head]).split(/\r?\n/));
