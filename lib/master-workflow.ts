@@ -18,6 +18,9 @@ import {stageProcessLink,assertProcessLinkAvailable,checkPinnedStageProcessLink,
 type Entity=Record<string,unknown>&{id:string};
 type Snapshot=Record<string,unknown>;
 type Version=NumericVersion<Snapshot>&{scope:string;parentVersionId?:string|null};
+const processPhotoFenceAction='rebuild-process-v10-seal-uncommitted';
+type ProcessPhotoFence={actorId:string;generation:string;receiptId:string;beforeRevision:number};
+type ProcessPhotoWorkflow=SharedDraft<Snapshot>&{rebuildPhotoFences?:Record<string,ProcessPhotoFence>};
 type Library={activeVersionId:string|null;versions:Version[];workflow?:SharedDraft<Snapshot>;references?:{lines:unknown};rebuildFirstUse?:true};
 type Root={pageDraftLayout?:string;linesDraftLayout?:string;rebuildFirstUse?:string;active:Record<string,Snapshot>;versions:Version[];workflowScopes?:Record<string,SharedDraft<Snapshot>>};
 type WorkflowAccess = NonNullable<WorkflowAdapter<Snapshot,Library>['access']>;
@@ -180,6 +183,9 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    if(scope==='PROCESS')assertProcessLinkAvailable(root);
   },
   beforeCommand(control,command){
+   const photoFlow=control.workflow as ProcessPhotoWorkflow|undefined;
+   if(scope==='PROCESS'&&control.rebuildFirstUse&&photoFlow?.rebuildPhotoFences&&
+      Object.hasOwn(photoFlow.rebuildPhotoFences,command.operationId))throw new DraftConflict('REBUILD_PROCESS_OPERATION_FENCED',409);
    if(root.rebuildFirstUse===firstUseLayout&&(!mayBeginFirst||!control.rebuildFirstUse||
      !['save','apply'].includes(command.action)))throw new DraftConflict('FORBIDDEN',403);
   },
@@ -332,6 +338,30 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    // Route authorization precedes this module invariant; old committed receipts remain replayable.
    if(scope==='PROCESS'&&command.action==='restore'&&!control.workflow?.receipts[command.operationId])throw new DraftConflict('APPROVED_HISTORY_READ_ONLY',409);
    const original=control.workflow!;
+   if(command.moduleAction===processPhotoFenceAction){
+    if(scope!=='PROCESS'||!control.rebuildFirstUse||!mayBeginFirst||command.action!=='save'||
+       !context.allowed('view')||!context.allowed('edit')||!context.allowed('save'))throw new DraftConflict('FORBIDDEN',403);
+    const input=command.input,photoFlow=original as ProcessPhotoWorkflow,originId=input?.priorOperationId,before=input?.beforeRevision;
+    if(!input||Object.keys(input).sort().join()!=='beforeRevision,priorOperationId'||
+       typeof originId!=='string'||!/^[a-zA-Z0-9_-]{8,100}$/.test(originId)||originId===command.operationId||
+       typeof before!=='number'||!Number.isSafeInteger(before)||before<0||before>original.revision||
+       command.patches?.length||command.guards?.length)throw new DraftConflict('REBUILD_PROCESS_FENCE_INPUT_INVALID',422);
+    if(original.receipts[originId])throw new DraftConflict('REBUILD_PROCESS_ORIGINAL_RECEIPT_AVAILABLE',409);
+    const map=photoFlow.rebuildPhotoFences||{};
+    if(Object.hasOwn(map,originId)){
+     if(map[originId].actorId!==context.actor.id||map[originId].generation!==original.generation)throw new DraftConflict('FORBIDDEN',403);
+     if(map[originId].receiptId===command.operationId&&original.receipts[command.operationId])return applyDraftCommand(original,command,context);
+     throw new DraftConflict('REBUILD_PROCESS_FENCE_ALREADY_EXISTS',409);
+    }
+    if(command.expectedRevision!==original.revision||original.pendingId||original.cases.length||!original.saved||
+       !sameDraftValue(original.saved.content,original.working)||Object.keys(map).length>=64)
+      throw new DraftConflict('REBUILD_PROCESS_FENCE_BASIS_CHANGED',409);
+    const result=applyDraftCommand(original,command,context);
+    if(!result.receipt.unchanged||result.receipt.savedId!==original.saved.id)throw new DraftConflict('REBUILD_PROCESS_FENCE_BASIS_CHANGED',409);
+    const fence:ProcessPhotoFence={actorId:context.actor.id,generation:original.generation,receiptId:result.receipt.operationId,beforeRevision:before};
+    (result.state as ProcessPhotoWorkflow).rebuildPhotoFences={...map,[originId]:fence};
+    return result;
+   }
    if(command.moduleAction===processV10StageAction||command.moduleAction===processV10PhotoAction){
     if(scope!=='PROCESS'||!control.rebuildFirstUse||!mayBeginFirst||command.action!=='save'||
        !context.allowed('view')||!context.allowed('edit')||!context.allowed('save'))throw new DraftConflict('FORBIDDEN',403);

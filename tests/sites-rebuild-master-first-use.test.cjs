@@ -156,6 +156,18 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  assert.equal(readProc.body.control.workflow.saved.content['A-QA-01'][3].equipment[0].source.cells.A,'文字');
  const disabledMedia=await f.load('app/api/master/rebuild-process-photo/route.ts').GET(new Request(origin+link(readProc.body).src,{headers:{cookie}}));
  assert.equal(disabledMedia.status,404);
+ const beforeFence=active(),priorPhotoId=randomUUID(),view=readProc.body.control.workflow;
+ const fenceCommand={action:'save',operationId:randomUUID(),clientId:'QA-proc-fence',sequence:1,generation:prog.generation,
+   expectedRevision:view.revision,moduleAction:'rebuild-process-v10-seal-uncommitted',input:{priorOperationId:priorPhotoId,beforeRevision:view.revision}};
+ const alreadyPresent=await callAB({command:{...fenceCommand,input:{...fenceCommand.input,priorOperationId:batchCommand.operationId}}},'PROCESS');
+ assert.equal(alreadyPresent.body.error,'REBUILD_PROCESS_ORIGINAL_RECEIPT_AVAILABLE');assert.deepEqual(active(),beforeFence);
+ assert.equal((await callAB({command:fenceCommand},'PROCESS',true,false)).status,403);assert.deepEqual(active(),beforeFence);
+ const sealed=await callAB({command:fenceCommand},'PROCESS');assert.equal(sealed.status,200,JSON.stringify(sealed));
+ assert.equal(sealed.body.receipt.unchanged,true);assert.deepEqual(sealed.body.control.workflow.saved,view.saved);
+ assert.equal(sealed.body.control.workflow.rebuildPhotoFences[priorPhotoId].receiptId,fenceCommand.operationId);
+ const sealedState=active(),late=await callAB({command:{...photoCommand,operationId:priorPhotoId,sequence:5,expectedRevision:view.revision,input:{...photoInput,index:2}}},'PROCESS');
+ assert.equal(late.body.error,'REBUILD_PROCESS_OPERATION_FENCED');assert.deepEqual(active(),sealedState);
+ assert.deepEqual((await callAB(undefined,'PROCESS')).body.control.workflow.saved,view.saved);
  const beforeSubmit=active();
  const procSubmit=await callAB({command:{action:'submit',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:5,generation:prog.generation,
    expectedRevision:readProc.body.control.workflow.revision,savedId:readProc.body.control.workflow.saved.id,reason:'Test only'}},'PROCESS');
