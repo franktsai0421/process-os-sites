@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {project,remote,validate} from '../scripts/rebuild-first-source-guard.mjs';
+import {initialSourceCommit,project,remote,validate,validateOwnerSetupDelta} from '../scripts/rebuild-first-source-guard.mjs';
 
 test('one pinned bootstrap is accepted only for the exact fresh private site',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'rebuild-source-fixture-'));
@@ -42,4 +42,19 @@ test('one pinned bootstrap is accepted only for the exact fresh private site',t=
  fs.appendFileSync(p(script),'\n// dirty');assert.notEqual(invoke().status,0);git('restore',script);
  const installedCopy=p('.git/hooks/process-rebuild-first-source-guard.mjs'),before=fs.readFileSync(installedCopy);fs.appendFileSync(installedCopy,'\n// changed');assert.notEqual(invoke().status,0);fs.writeFileSync(installedCopy,before);
  const first=invoke();assert.equal(first.status,0,first.stderr);assert.notEqual(invoke().status,0);
+});
+
+
+test('owner setup successor is separate from first-push approval and fixed to V1',()=>{
+ const now=Date.now(),head='a'.repeat(40),tree='b'.repeat(40),previous=initialSourceCommit;
+ const profile={format:'PROCESS_OS_FRESH_SITE_SOURCE_V1',project_id:project,migrationProfile:'schema-only-fresh-target',requiresEmptyUnmigratedTarget:false,rebuildReleasePurpose:'owner-setup',sourceProgramCommit:'c'.repeat(40),sourceTree:'d'.repeat(40),sourceProjectionSha256:'e'.repeat(64)};
+ const hosting={project_id:project,d1:'DB',r2:'STATE_ARCHIVE'};
+ const permit={format:'PROCESS_OS_REBUILD_OWNER_SETUP_SOURCE_APPROVAL_V1',projectId:project,approvalId:'1'.repeat(32),issuedAt:new Date(now-500).toISOString(),expiresAt:new Date(now+60000).toISOString(),credentialExpiresAt:new Date(now+90000).toISOString(),sourceCommit:head,sourceTree:tree,previousRemoteCommit:previous,reviewedGitHubCommit:profile.sourceProgramCommit,reviewedGitHubTree:profile.sourceTree,projectionSha256:profile.sourceProjectionSha256};
+ assert.doesNotThrow(()=>validate(permit,{head,tree,previous,profile,hosting,now}));
+ assert.throws(()=>validate(permit,{head,tree,previous:'f'.repeat(40),profile,hosting,now}));
+ assert.throws(()=>validate({...permit,format:'PROCESS_OS_REBUILD_FIRST_SOURCE_APPROVAL_V1'},{head,tree,previous,profile,hosting,now}));
+ const paths=['.github/workflows/private-rebuild-owner-setup-review.yml','SOURCE-PROFILE.json','scripts/rebuild-first-source-guard.mjs','tests/rebuild-first-source-guard.test.mjs','app/api/setup/rebuild-owner/route.ts','app/setup/rebuild-owner/page.tsx','app/setup/rebuild-owner/setup-form.tsx','docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md','lib/sites-rebuild-owner.mjs','tests/sites-rebuild-owner.test.mjs'];
+ assert.doesNotThrow(()=>validateOwnerSetupDelta(paths));
+ assert.throws(()=>validateOwnerSetupDelta([...paths,'drizzle/forbidden.sql']));
+ assert.throws(()=>validateOwnerSetupDelta([...paths.slice(0,-1),paths[0]]));
 });
