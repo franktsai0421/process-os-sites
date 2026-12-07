@@ -135,3 +135,11 @@ The native V10 transport correction permits only the shared browser's
 uses the real browser request shape, rejects other query parameters and
 unsigned calls, and verifies the same late-operation protection. Its
 private-only successor has purpose `process-v10-transport`.
+
+The exact native V11 successor uses profile `process-v10-compact`. Private
+first-use command handling reads only the authenticated master root and
+updates its single records-manifest reference. The scope never updates the
+published PROCESS mirror or loads unrelated aggregates; older non-recorded
+states retain the compatibility path. Each compact request links up to 24
+verified positions and uploads distinct bytes once while retaining the
+original order, dimensions, and existing two-megabyte request limit.
