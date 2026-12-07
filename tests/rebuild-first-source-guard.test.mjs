@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit,firstABSourceCommit,validateRebuildCDelta,firstCSourceCommit,validateRebuildProcessDelta,validateRebuildProcessIntakeDelta,validateRebuildProcessResumeDelta,processIntakeSourceCommit,validateRebuildProcessSealDelta,processResumeSourceCommit,validateRebuildProcessTransportDelta,processSealSourceCommit,validateRebuildProcessCompactDelta,processTransportSourceCommit,validateRebuildProcessReceiptOnlyDelta,processCompactSourceCommit,firstProcessSourceCommit} from '../scripts/rebuild-first-source-guard.mjs';
+import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit,firstABSourceCommit,validateRebuildCDelta,firstCSourceCommit,validateRebuildProcessDelta,validateRebuildProcessIntakeDelta,validateRebuildProcessResumeDelta,processIntakeSourceCommit,validateRebuildProcessSealDelta,processResumeSourceCommit,validateRebuildProcessTransportDelta,processSealSourceCommit,validateRebuildProcessCompactDelta,processTransportSourceCommit,validateRebuildProcessReceiptOnlyDelta,isReviewedRebuildParent,processCompactSourceCommit,firstProcessSourceCommit} from '../scripts/rebuild-first-source-guard.mjs';
 
 test('one pinned bootstrap is accepted only for the exact fresh private site',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'rebuild-source-fixture-'));
@@ -202,6 +202,8 @@ test('Low-memory receipt recovery only releases from exact native V12 to the pri
  const profile={format:'PROCESS_OS_FRESH_SITE_SOURCE_V1',project_id:project,migrationProfile:'schema-only-fresh-target',requiresEmptyUnmigratedTarget:false,rebuildReleasePurpose:'process-v10-receipt-only',sourceProgramCommit:'c'.repeat(40),sourceTree:'d'.repeat(40),sourceProjectionSha256:'e'.repeat(64)};
  const permit={format:'PROCESS_OS_REBUILD_PROCESS_V10_RECEIPT_ONLY_SOURCE_APPROVAL_V1',projectId:project,approvalId:'3'.repeat(32),issuedAt:new Date(now-500).toISOString(),expiresAt:new Date(now+60000).toISOString(),credentialExpiresAt:new Date(now+90000).toISOString(),sourceCommit:head,sourceTree:tree,previousRemoteCommit:previous,reviewedGitHubCommit:profile.sourceProgramCommit,reviewedGitHubTree:profile.sourceTree,projectionSha256:profile.sourceProjectionSha256};
  const context={head,tree,previous,profile,hosting:{project_id:project,d1:'DB',r2:'STATE_ARCHIVE'},now};
+ assert.equal(isReviewedRebuildParent(processCompactSourceCommit),true);
+ assert.equal(isReviewedRebuildParent('a'.repeat(40)),false);
  assert.doesNotThrow(()=>validate(permit,context));
  assert.throws(()=>validate(permit,{...context,previous:processTransportSourceCommit}));
  const paths=['SOURCE-PROFILE.json', 'docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md', 'app/api/master/workflow/route.ts', 'lib/master-workflow.ts', 'lib/state-records.ts', 'lib/versioned-shared-workflow.ts', 'scripts/rebuild-first-source-guard.mjs', 'tests/rebuild-first-source-guard.test.mjs', 'tests/sites-rebuild-master-first-use.test.cjs'];
