@@ -10,6 +10,8 @@ on:
       - 'scripts/site-backup-staged-receive.mjs'
       - 'tests/site-backup-private-stage.test.mjs'
       - 'scripts/site-backup-dot-job.mjs'
+      - 'scripts/site-backup-direct-disk.mjs'
+      - 'tests/site-backup-direct.test.mjs'
       - 'tests/site-backup-batch-lifetime.test.mjs'
       - 'tests/site-backup-private-browser.test.mjs'
       - 'tests/observation-authenticated-fixture.mjs'
@@ -42,7 +44,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
       - run: npx --no-install tsc --noEmit --incremental false
-      - run: node --test tests/site-backup-batch-lifetime.test.mjs
+      - run: node --test tests/site-backup-batch-lifetime.test.mjs tests/site-backup-direct.test.mjs
       - run: node --test tests/site-backup-native.test.mjs
       - run: npm run test:sites-security
       - name: Install native Linux picker test tools
