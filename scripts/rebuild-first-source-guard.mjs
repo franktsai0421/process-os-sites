@@ -7,10 +7,16 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 export const project='appgprj_6b16816098548191bf5668048ff40a69';
 export const remote='https://git.chatgpt-team.site/40678213-b558-4c8e-ac51-cedecb775cec/'+project+'.git';
 export const initialSourceCommit='3bfeb909eef1b4e7bf74437c68a165fa553cef10';
+export const ownerSetupSourceCommit='4446e244dd45f50f942e1d0cc4b2b3e6faed2ce8';
+const startupFormat='PROCESS_OS_REBUILD_EMPTY_STARTUP_SOURCE_APPROVAL_V1';
 const firstFormat='PROCESS_OS_REBUILD_FIRST_SOURCE_APPROVAL_V1', setupFormat='PROCESS_OS_REBUILD_OWNER_SETUP_SOURCE_APPROVAL_V1';
 const setupChanges=new Set(['.github/workflows/private-rebuild-owner-setup-review.yml','SOURCE-PROFILE.json','scripts/rebuild-first-source-guard.mjs','tests/rebuild-first-source-guard.test.mjs','app/api/setup/rebuild-owner/route.ts','app/setup/rebuild-owner/page.tsx','app/setup/rebuild-owner/setup-form.tsx','docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md','lib/sites-rebuild-owner.mjs','tests/sites-rebuild-owner.test.mjs']);
 export function validateOwnerSetupDelta(changes){
  fail(changes.length===setupChanges.size&&new Set(changes).size===changes.length&&changes.every(name=>setupChanges.has(name)),'REBUILD_SETUP_PATHS');
+}
+const startupChanges=new Set(['.github/workflows/private-rebuild-owner-setup-review.yml','SOURCE-PROFILE.json','app/api/process-bootstrap/route.ts','docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md','lib/process-bootstrap.mjs','lib/sites-rebuild-owner.mjs','scripts/rebuild-first-source-guard.mjs','tests/rebuild-first-source-guard.test.mjs','tests/sites-rebuild-empty-catalog.test.mjs']);
+export function validateEmptyStartupDelta(changes){
+ fail(changes.length===startupChanges.size&&new Set(changes).size===changes.length&&changes.every(name=>startupChanges.has(name)),'REBUILD_STARTUP_PATHS');
 }
 const ownPath='scripts/rebuild-first-source-guard.mjs';
 const launcher='#!/bin/sh\ngit_dir=$(git rev-parse --absolute-git-dir) || exit 1\nexec node "$git_dir/hooks/process-rebuild-first-source-guard.mjs" "$@"\n';
@@ -24,16 +30,16 @@ const same=(a,b)=>a.replace(/\r\n/g,'\n').trim()===b.replace(/\r\n/g,'\n').trim(
 
 export function validate(permit,{head,tree,previous,profile,hosting,now=Date.now()}){
  const keys='approvalId,credentialExpiresAt,expiresAt,format,issuedAt,previousRemoteCommit,projectId,projectionSha256,reviewedGitHubCommit,reviewedGitHubTree,sourceCommit,sourceTree';
- const first=previous===zero;
- fail(first||previous===initialSourceCommit,'REBUILD_PREVIOUS_RELEASE');
- fail(permit&&Object.keys(permit).sort().join()===keys&&permit.format===(first?firstFormat:setupFormat)&&permit.projectId===project&&/^[a-f0-9]{32}$/.test(permit.approvalId),'REBUILD_APPROVAL');
+ const first=previous===zero, startup=previous===ownerSetupSourceCommit;
+ fail(first||startup||previous===initialSourceCommit,'REBUILD_PREVIOUS_RELEASE');
+ fail(permit&&Object.keys(permit).sort().join()===keys&&permit.format===(first?firstFormat:startup?startupFormat:setupFormat)&&permit.projectId===project&&/^[a-f0-9]{32}$/.test(permit.approvalId),'REBUILD_APPROVAL');
  fail(permit.previousRemoteCommit===previous&&sha.test(head)&&head!==zero&&sha.test(tree)&&permit.sourceCommit===head&&permit.sourceTree===tree,'REBUILD_PIN');
  const [issued,expires,credential]=[permit.issuedAt,permit.expiresAt,permit.credentialExpiresAt].map(Date.parse);
  fail([issued,expires,credential].every(Number.isFinite)&&issued<=now&&now<expires&&expires<=credential,'REBUILD_EXPIRY');
  fail(hosting?.project_id===project&&hosting.d1==='DB'&&hosting.r2==='STATE_ARCHIVE'&&!hosting.static,'REBUILD_HOSTING');
  const pins=[permit.reviewedGitHubCommit,permit.reviewedGitHubTree,permit.projectionSha256];
  fail(sha.test(pins[0])&&sha.test(pins[1])&&hash.test(pins[2])&&pins.every(x=>!/^0+$/.test(x)),'REBUILD_PROVENANCE');
- fail(profile?.format==='PROCESS_OS_FRESH_SITE_SOURCE_V1'&&profile.project_id===project&&(first?profile.requiresEmptyUnmigratedTarget===true&&!profile.rebuildReleasePurpose:profile.requiresEmptyUnmigratedTarget===false&&profile.rebuildReleasePurpose==='owner-setup')&&profile.migrationProfile==='schema-only-fresh-target'&&profile.sourceProgramCommit===pins[0]&&profile.sourceTree===pins[1]&&profile.sourceProjectionSha256===pins[2],'REBUILD_PROVENANCE');
+ fail(profile?.format==='PROCESS_OS_FRESH_SITE_SOURCE_V1'&&profile.project_id===project&&(first?profile.requiresEmptyUnmigratedTarget===true&&!profile.rebuildReleasePurpose:profile.requiresEmptyUnmigratedTarget===false&&profile.rebuildReleasePurpose===(startup?'empty-startup':'owner-setup'))&&profile.migrationProfile==='schema-only-fresh-target'&&profile.sourceProgramCommit===pins[0]&&profile.sourceTree===pins[1]&&profile.sourceProjectionSha256===pins[2],'REBUILD_PROVENANCE');
 }
 
 function location(){
@@ -55,7 +61,7 @@ function run(){
  const installedGuard=path.join(hooks,'process-rebuild-first-source-guard.mjs');
  const profile=JSON.parse(git(['show',head+':SOURCE-PROFILE.json']));
  const hosting=JSON.parse(git(['show',head+':.openai/hosting.json']));
- fail(profile.project_id===project&&(profile.requiresEmptyUnmigratedTarget===true||profile.rebuildReleasePurpose==='owner-setup')&&hosting.project_id===project,'REBUILD_HOSTING');
+ fail(profile.project_id===project&&(profile.requiresEmptyUnmigratedTarget===true||['owner-setup','empty-startup'].includes(profile.rebuildReleasePurpose))&&hosting.project_id===project,'REBUILD_HOSTING');
  if(process.argv.length===3&&process.argv[2]==='--install'){
    fail(config.status===1||(config.status===0&&configLocal.status===0&&config.stdout.trim()==='.git/hooks'&&configLocal.stdout.trim()==='.git/hooks'),'REBUILD_HOOK_CONFIG');
    if(!fs.existsSync(hooks))fs.mkdirSync(hooks);
@@ -73,12 +79,16 @@ function run(){
  fail([0,1].includes(rewrites.status)&&!rewrites.stdout.split(/\r?\n/).some(line=>{const prefix=line.match(/^\S+\s+(.+)$/)?.[1];return prefix&&remote.startsWith(prefix); }),'REBUILD_REMOTE_REWRITE');
  const refs=fs.readFileSync(0,'utf8').trim().split(/\r?\n/);
  const [localRef,local,target,previous,...extra]=refs[0].trim().split(/\s+/);
- fail(refs.length===1&&extra.length===0&&(localRef==='refs/heads/main'||localRef===head)&&local===head&&target==='refs/heads/main'&&(previous===zero||previous===initialSourceCommit),'REBUILD_PIN');
+ fail(refs.length===1&&extra.length===0&&(localRef==='refs/heads/main'||localRef===head)&&local===head&&target==='refs/heads/main'&&(previous===zero||previous===initialSourceCommit||previous===ownerSetupSourceCommit),'REBUILD_PIN');
  if(previous===initialSourceCommit){
    fail(git(['rev-parse',head+'^'])===initialSourceCommit,'REBUILD_SETUP_PARENT');
    validateOwnerSetupDelta(git(['diff','--no-renames','--name-only',previous,head]).split(/\r?\n/));
  }
- const runtime=path.resolve('.sites-runtime'),permitPath=path.join(runtime,previous===zero?'rebuild-first-source-approval.json':'rebuild-owner-setup-source-approval.json');
+ if(previous===ownerSetupSourceCommit){
+   fail(git(['rev-parse',head+'^'])===ownerSetupSourceCommit,'REBUILD_STARTUP_PARENT');
+   validateEmptyStartupDelta(git(['diff','--no-renames','--name-only',previous,head]).split(/\r?\n/));
+ }
+ const runtime=path.resolve('.sites-runtime'),permitPath=path.join(runtime,previous===zero?'rebuild-first-source-approval.json':previous===ownerSetupSourceCommit?'rebuild-empty-startup-source-approval.json':'rebuild-owner-setup-source-approval.json');
  fail(directory(runtime)&&regular(permitPath)&&fs.statSync(permitPath).size<=16384,'REBUILD_APPROVAL_PATH');
  const permit=JSON.parse(fs.readFileSync(permitPath,'utf8')),tree=git(['rev-parse','HEAD^{tree}']);
  validate(permit,{head,tree,previous,profile,hosting});

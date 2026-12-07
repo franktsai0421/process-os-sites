@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {initialSourceCommit,project,remote,validate,validateOwnerSetupDelta} from '../scripts/rebuild-first-source-guard.mjs';
+import {initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta} from '../scripts/rebuild-first-source-guard.mjs';
 
 test('one pinned bootstrap is accepted only for the exact fresh private site',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'rebuild-source-fixture-'));
@@ -57,4 +57,21 @@ test('owner setup successor is separate from first-push approval and fixed to V1
  assert.doesNotThrow(()=>validateOwnerSetupDelta(paths));
  assert.throws(()=>validateOwnerSetupDelta([...paths,'drizzle/forbidden.sql']));
  assert.throws(()=>validateOwnerSetupDelta([...paths.slice(0,-1),paths[0]]));
+});
+
+
+test('empty-startup successor accepts only the exact V2 base and a different scoped receipt',()=>{
+ const now=Date.now(),head='f'.repeat(40),tree='8'.repeat(40),previous=ownerSetupSourceCommit;
+ const profile={format:'PROCESS_OS_FRESH_SITE_SOURCE_V1',project_id:project,migrationProfile:'schema-only-fresh-target',requiresEmptyUnmigratedTarget:false,rebuildReleasePurpose:'empty-startup',sourceProgramCommit:'c'.repeat(40),sourceTree:'d'.repeat(40),sourceProjectionSha256:'e'.repeat(64)};
+ const hosting={project_id:project,d1:'DB',r2:'STATE_ARCHIVE'};
+ const permit={format:'PROCESS_OS_REBUILD_EMPTY_STARTUP_SOURCE_APPROVAL_V1',projectId:project,approvalId:'1'.repeat(32),issuedAt:new Date(now-500).toISOString(),expiresAt:new Date(now+60000).toISOString(),credentialExpiresAt:new Date(now+90000).toISOString(),sourceCommit:head,sourceTree:tree,previousRemoteCommit:previous,reviewedGitHubCommit:profile.sourceProgramCommit,reviewedGitHubTree:profile.sourceTree,projectionSha256:profile.sourceProjectionSha256};
+ const context={head,tree,previous,profile,hosting,now};
+ assert.doesNotThrow(()=>validate(permit,context));
+ assert.throws(()=>validate(permit,{...context,previous:initialSourceCommit}));
+ assert.throws(()=>validate({...permit,format:'PROCESS_OS_REBUILD_OWNER_SETUP_SOURCE_APPROVAL_V1'},context));
+ assert.throws(()=>validate(permit,{...context,profile:{...profile,rebuildReleasePurpose:'owner-setup'}}));
+ const paths=['.github/workflows/private-rebuild-owner-setup-review.yml','SOURCE-PROFILE.json','app/api/process-bootstrap/route.ts','docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md','lib/process-bootstrap.mjs','lib/sites-rebuild-owner.mjs','scripts/rebuild-first-source-guard.mjs','tests/rebuild-first-source-guard.test.mjs','tests/sites-rebuild-empty-catalog.test.mjs'];
+ assert.doesNotThrow(()=>validateEmptyStartupDelta(paths));
+ assert.throws(()=>validateEmptyStartupDelta([...paths,'app/api/platform-login/route.ts']));
+ assert.throws(()=>validateEmptyStartupDelta([...paths.slice(0,-1),paths[0]]));
 });

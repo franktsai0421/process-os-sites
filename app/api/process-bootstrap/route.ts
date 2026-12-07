@@ -1,3 +1,5 @@
+import hosting from '../../../.openai/hosting.json';
+import {permitsUnconfiguredRebuildCatalog} from '@/lib/sites-rebuild-owner.mjs';
 import {backupOwner} from '@/lib/site-backup-owner.mjs';
 import {moldInspectionAvailable,moldInspectionResetAvailable} from '@/lib/mold-inspection-access';
 import {readState,companyReader,companyState,identity,responseHeaders,demoEnabled} from '@/lib/process-state';
@@ -40,7 +42,9 @@ export async function GET(request:Request){
     const reader=await companyReader(request,state);
     if(!reader||reader.actor.id!==before.actor.id)return Response.json({error:'LOGIN_REQUIRED'},{status:401,headers:responseHeaders});
     if(state.revision!==auth.revision)return Response.json({error:'BOOTSTRAP_REVISION_CHANGED'},{status:409,headers:responseHeaders});
-    const catalog=await runtimeCatalog(state.values,reader.canRead,()=>legacyBom(env.STATE_ARCHIVE,startupCase.files.find(file=>file.name==='imported-data.js')!),plan.catalog,approvedMasterPageCatalog),projected=destinationValues(await companyState(request,state),plan);
+    const unconfiguredRebuild=(plan.catalog.scopes.length>0||plan.catalog.includeBom)&&await permitsUnconfiguredRebuildCatalog(env as unknown as Record<string,unknown>,hosting,reader.actor,env.DB);
+    const allowAbsentBom=unconfiguredRebuild&&!Object.hasOwn(state.values,'bomOverrides');
+    const catalog=await runtimeCatalog(state.values,reader.canRead,()=>legacyBom(env.STATE_ARCHIVE,startupCase.files.find(file=>file.name==='imported-data.js')!,{allowAbsent:allowAbsentBom}),plan.catalog,approvedMasterPageCatalog,{unconfiguredRebuild}),projected=destinationValues(await companyState(request,state),plan);
     // Ordinary reads never create or prune backups; deferred media may still cache.
     const delivered=request.headers.get('X-Process-Media')==='deferred-v1'?await mediaState(state,reader.actor.id,projected):projected;
     // Optional collection is admitted only for this verified delivery. Keep

@@ -4,7 +4,7 @@ The guard recognizes the exact new Process OS rebuild Site project
 `appgprj_6b16816098548191bf5668048ff40a69` and its exact native Sites Git URL.
 This exception is separate from GitHub main, original TEST and formal deployment
 targets. The initial lane does not permit follow-up writes; the specific owner
-setup update below uses a separate lane and receipt.
+setup and empty-startup updates below use separate lanes and receipts.
 
 Before publishing, verify the reviewed GitHub commit and tree, the owner-only
 Sites audience, the unused target and that the source projection uses only fresh
@@ -35,7 +35,7 @@ already-published V1 source commit. The guard checks the exact source path
 allowlist, rejects any authentication-stack replacement or migration-file
 change, and consumes `.sites-runtime/rebuild-owner-setup-source-approval.json`
 with format `PROCESS_OS_REBUILD_OWNER_SETUP_SOURCE_APPROVAL_V1`. It does not
-authorize arbitrary updates or a third release. The source profile must identify
+authorize arbitrary updates. The source profile must identify
 `rebuildReleasePurpose: "owner-setup"` and set
 `requiresEmptyUnmigratedTarget: false`; the original schema is already deployed.
 
@@ -46,3 +46,18 @@ revocation enabled, demo and legacy release disabled. Frank enters a new passwor
 directly on the Site, not into Dot. Reruns and occupied targets are refused; no
 data, old passwords, or sessions are copied. The route writes only the Frank
 account, its setup receipt and existing rate-limit metadata to the new Site.
+
+## One empty-startup correction from the exact V2 source
+
+This distinct lane is pinned to V2 native source
+`4446e244dd45f50f942e1d0cc4b2b3e6faed2ce8`, requires that exact parent and its
+own exact file allowlist, and consumes
+`.sites-runtime/rebuild-empty-startup-source-approval.json` in format
+`PROCESS_OS_REBUILD_EMPTY_STARTUP_SOURCE_APPROVAL_V1`. The profile's
+`rebuildReleasePurpose` is `empty-startup`. Check the private audience as usual.
+
+The correction permits only an authenticated Frank on this Site with the real
+rebuild-owner receipt and with import mode off to see an empty catalog when no
+master data exists. Absent BOM may be empty only under the same restrictions;
+existing invalid data or objects remain errors. No records are seeded or copied,
+no authorization is expanded, and existing Site behavior is unchanged.

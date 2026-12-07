@@ -4,6 +4,9 @@ on:
     branches: ['review/v68-reset-base-20261123']
     paths:
       - 'lib/sites-rebuild-owner.mjs'
+      - 'lib/process-bootstrap.mjs'
+      - 'app/api/process-bootstrap/route.ts'
+      - 'tests/sites-rebuild-empty-catalog.test.mjs'
       - 'app/api/setup/rebuild-owner/**'
       - 'app/setup/rebuild-owner/**'
       - 'tests/sites-rebuild-owner.test.mjs'
@@ -25,4 +28,4 @@ jobs:
       - run: |
           mkdir -p .sites-runtime
           npx --no-install tsc --noEmit --incremental false
-          node --test tests/sites-rebuild-owner.test.mjs tests/sites-owner-bootstrap.test.mjs tests/rebuild-first-source-guard.test.mjs
+          node --test tests/sites-rebuild-owner.test.mjs tests/sites-owner-bootstrap.test.mjs tests/rebuild-first-source-guard.test.mjs tests/sites-rebuild-empty-catalog.test.mjs tests/process-bootstrap.test.mjs tests/destination-delivery.test.mjs
