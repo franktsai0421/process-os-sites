@@ -19,7 +19,8 @@
   const history=host.ProcessMasterPageHistory?.create({page,client,owner,control:()=>control,busy:()=>busy,dirty:()=>dirty(),dialog:()=>choiceDialog,permissions:value=>{permissions={...permissions,...value};},render:()=>render()});
   const displayCurrent=()=>history?.mutable()!==false;
   const flow=()=>control?.workflow,dirty=()=>mine!==undefined&&(!same(mine,base)||!!pendingImportFile);
-  const current=()=>flow()?.working||control?.versions.find(version=>version.id===control.activeVersionId)?.snapshot;
+  const current=()=>flow()?.working||control?.versions.find(version=>version.id===control.activeVersionId)?.snapshot||
+    (page==='LINES'&&control?.rebuildFirstUse===true?{AB:{lines:[]},C:{lines:[]}}:undefined);
   const assertOwner=()=>{if(actionEpoch!==viewEpoch||!owner()||!container?.isConnected||container.dataset.activeTab!==(page==='LINES'?'line-admin':page))throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');};
   function adopt(result,reset=false){assertOwner();history?.assertMutable();if(!result.control||result.control.page!==page)throw Error('MASTER_PAGE_OWNER_MISMATCH');history?.retire();if(page==='LINES'){resetUsage();lineRevision=result.revision;}control=result.control;permissions=result.permissions||permissions;
    if(reset||mine===undefined){base=copy(current());mine=copy(base);generation=flow()?.generation;pendingImportFile=undefined;importApplied=false;}}
@@ -229,7 +230,20 @@
    select.value=selectedLine;
    select.onchange=()=>{if(busy||!owner()||!['A','B','C'].includes(select.value))return;resetUsage();selectedLine=select.value;try{host.sessionStorage?.setItem('processLinesSelected',selectedLine);}catch{}part=selectedLine==='C'?'C':'AB';render();container.querySelector('[data-lines-select]')?.focus();};
    const line=mine[part].lines.find(row=>row.code===selectedLine);
-   if(!line){node('p',t('目前版本沒有此線別。','Phiên bản hiện tại không có chuyền này.'),parent);return;}
+   if(!line){
+    node('p',t('目前版本沒有此線別。','Phiên bản hiện tại không có chuyền này.'),parent);
+    if(control.rebuildFirstUse===true&&flow()){
+     const partAtOpen=part,code=selectedLine,caption=node('label',t('線別名稱','Tên chuyền'),parent);
+     const name=node('input',undefined,caption);name.maxLength=120;name.disabled=!canEdit();name.placeholder=t('輸入原站顯示的名稱','Nhập tên hiển thị trên trang gốc');
+     button(parent,t('新增此線別','Thêm chuyền này'),()=>{
+      const value=name.value.trim();
+      if(!value)throw Error(t('請輸入線別名稱。','Vui lòng nhập tên chuyền.'));
+      if(!owner()||permissions.edit!==true||permissions.create!==true||part!==partAtOpen||selectedLine!==code||mine[partAtOpen].lines.some(row=>row.code===code))throw Error('FORBIDDEN');
+      mine[partAtOpen].lines.push({id:crypto.randomUUID(),code,name:value,stages:[]});
+     },canEdit()&&permissions.create===true).dataset.linesAction='first-line';
+    }
+    return;
+   }
    const active=control.versions.find(v=>v.id===control.activeVersionId)?.snapshot;
    const approved=active?.[part]?.lines.find(row=>row.id===line.id)?.stages||[];
    const prior=base?.[part]?.lines.find(row=>row.id===line.id)?.stages||[];
@@ -416,6 +430,7 @@
    }
    const isLines=page==='LINES';
    const panel=node('section',undefined,container);panel.className=isLines?'panel lines-management':'panel';panel.dataset.i18nSkip='true';const heading=node('h2',page==='LINES'?t('線別與工段管理','Chuyền và công đoạn'):page+t(' 產線與類別',' · Sản phẩm và nhóm'),panel);
+   if(isLines&&control?.rebuildFirstUse===true){const notice=node('p',t('目前只儲存重建草稿，尚無已核准版本。此處不會送審或變更原測試站。','Hiện chỉ lưu bản nháp dựng lại, chưa có phiên bản được duyệt. Không gửi duyệt hoặc thay đổi trang thử nghiệm gốc.'),panel);notice.setAttribute('role','status');}
    const status=node('p','',panel);status.dataset.pageDirty='';showDirty();const activity=node('p',progress,panel);activity.dataset.pageProgress='';activity.setAttribute('role','status');activity.setAttribute('aria-live','polite');if(error){
     const inUse=page==='LINES'&&error==='STAGE_IN_USE';
     const message=node(inUse?'div':'p',inUse?t('工段仍有引用，未刪除。請先核對相關紀錄，再調整引用或保留工段。','Công đoạn vẫn được sử dụng nên chưa bị xóa. Hãy kiểm tra bản ghi liên quan rồi điều chỉnh tham chiếu hoặc giữ công đoạn.'):error,panel);

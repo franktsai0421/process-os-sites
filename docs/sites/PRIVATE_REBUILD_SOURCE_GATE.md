@@ -4,7 +4,7 @@ The guard recognizes the exact new Process OS rebuild Site project
 `appgprj_6b16816098548191bf5668048ff40a69` and its exact native Sites Git URL.
 This exception is separate from GitHub main, original TEST and formal deployment
 targets. The initial lane does not permit follow-up writes; the specific owner
-setup and empty-startup updates below use separate lanes and receipts.
+setup empty-startup, and first-LINES draft updates below use separate lanes and receipts.
 
 Before publishing, verify the reviewed GitHub commit and tree, the owner-only
 Sites audience, the unused target and that the source projection uses only fresh
@@ -61,3 +61,17 @@ rebuild-owner receipt and with import mode off to see an empty catalog when no
 master data exists. Absent BOM may be empty only under the same restrictions;
 existing invalid data or objects remain errors. No records are seeded or copied,
 no authorization is expanded, and existing Site behavior is unchanged.
+
+## First LINES draft correction from the exact V3 source
+
+The data-backend rebuild begins at LINES. This lane accepts only native V3
+`55d2df36114270fd7c7039491b16ad8b5a83fddd` as the exact direct parent and the
+specific reviewed file set. It consumes
+`.sites-runtime/rebuild-first-lines-draft-source-approval.json` using
+`PROCESS_OS_REBUILD_FIRST_LINES_DRAFT_SOURCE_APPROVAL_V1` and source profile
+purpose `first-lines-draft`.
+
+The existing initial Frank private receipt authorizes this capability to
+prepare the first shared draft, not create an approved baseline. This rollout
+does not enable approval or publication of an initial draft, alter the
+original TEST or add real data. Verification uses only disposable fake rows.

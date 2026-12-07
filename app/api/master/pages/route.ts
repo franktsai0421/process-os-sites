@@ -4,10 +4,15 @@ import {allowsLinesFirstUse} from '@/lib/master-lines-first-use-site';
 import {masterPageWorkflowAdapter} from '@/lib/master-page-workflow';
 import {versionedWorkflowRoute} from '@/lib/versioned-shared-workflow';
 import {responseHeaders} from '@/lib/process-state';
+import {env} from 'cloudflare:workers';
+import hosting from '../../../../.openai/hosting.json';
+import {permitsUnconfiguredRebuildCatalog,rebuildOwnerProject} from '@/lib/sites-rebuild-owner.mjs';
 function route(request:Request) {
-  const query=new URL(request.url).searchParams,scope=query.get('scope');
+  const url=new URL(request.url),query=url.searchParams,scope=query.get('scope');
   if(query.getAll('scope').length!==1||!['AB','C','LINES'].includes(scope||''))return null;
-  return versionedWorkflowRoute(masterPageWorkflowAdapter(scope as 'AB'|'C'|'LINES',scope==='LINES'&&allowsLinesFirstUse(request)));
+  const rebuild=scope==='LINES'&&hosting.project_id===rebuildOwnerProject&&url.origin==='https://process-os-rebuild-draft.franktsai0421.chatgpt.site';
+  return versionedWorkflowRoute(masterPageWorkflowAdapter(scope as 'AB'|'C'|'LINES',scope==='LINES'&&allowsLinesFirstUse(request),
+    rebuild?actor=>permitsUnconfiguredRebuildCatalog(env as unknown as Record<string,unknown>,hosting,actor,env.DB):undefined));
 }
 const invalid=()=>Response.json({error:'SCOPE_INVALID'},{status:422,headers:responseHeaders});
 export const GET=(request:Request)=>route(request)?.GET(request)||invalid();

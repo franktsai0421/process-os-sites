@@ -348,7 +348,7 @@
       content.dataset.activeTab=tab;dataError=null;dataReady=Promise.resolve();
       try{
         approvedLinesOnly(content);
-        if(window.location?.origin==='https://process-os-test.franktsai0421.chatgpt.site'&&
+        if(['https://process-os-test.franktsai0421.chatgpt.site','https://process-os-rebuild-draft.franktsai0421.chatgpt.site'].includes(window.location?.origin)&&
            control.pageDraftLayout===undefined&&control.linesDraftLayout===undefined){
           const url=new URL(location.href);
           if(push&&url.searchParams.get('dataTab')!==tab){url.searchParams.set('dataTab',tab);history.pushState({...history.state,dataTab:tab},'',url);}
