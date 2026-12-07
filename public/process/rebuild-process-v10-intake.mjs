@@ -1,5 +1,5 @@
 /** Optional, owner-private control; the server independently gates every write. */
-export function observeProcessV10Intake({eligible,save,repaint,message}){
+export function observeProcessV10Intake({eligible,save,recover,pending,repaint,message}){
  const id='process-v10-stage-intake';
  const tr=(zh,vi)=>document.documentElement.lang==='vi'?vi:zh;
  const element=(tag,words)=>{const n=document.createElement(tag);if(words)n.textContent=words;return n;};
@@ -12,29 +12,55 @@ export function observeProcessV10Intake({eligible,save,repaint,message}){
   const box=element('details');
   box.id=id;box.setAttribute('data-i18n-skip','true');
   const label=element('label');label.className='field';
-  const input=element('textarea');input.maxLength=1770000;input.id='process-v10-stage-json';
-  label.append(element('span',tr('單一工段或單張照片的資料','Dữ liệu của một công đoạn hoặc một ảnh')),input);
+  const input=element('textarea');input.maxLength=1750000;input.id='process-v10-stage-json';
+  label.append(element('span',tr('工段或照片資料（每批最多六張）','Dữ liệu công đoạn hoặc ảnh (tối đa sáu ảnh mỗi lần)')),input);
   const button=element('button',tr('儲存至草稿','Lưu vào bản nháp'));
   button.type='button';button.className='button signal';button.id='process-v10-stage-save';
+  const review=element('button',tr('查看上次儲存結果','Kiểm tra kết quả lần lưu trước'));
+  review.type='button';review.className='button ghost';review.id='process-v10-save-recover';
   const notice=element('p',last);notice.id='process-v10-stage-status';notice.setAttribute('role','status');
-  if(last)box.open=true;
+  if(last||pending())box.open=true;
+  let busy=false;
+  function render(){
+   const unknown=pending();
+   button.disabled=busy||unknown;
+   review.disabled=busy;
+   review.hidden=!unknown;
+  }
   box.append(element('summary',tr('重建 V10 工段資料','Khôi phục dữ liệu công đoạn V10')),
    element('p',tr('只寫入此站的共用草稿，不會送審。','Chỉ lưu vào bản nháp chung của trang này, không gửi duyệt.')),
-   label,button,notice);
-  button.onclick=async()=>{
-   if(!eligible()||!input.value||button.disabled)return;
-   button.disabled=true;
+   label,button,review,notice);
+  review.onclick=async()=>{
+   if(!eligible()||busy||!pending())return;
+   busy=true;render();
    try{
-    const value=JSON.parse(input.value),photo=value?.format==='process-rebuild-photo-v1';
-    const result=await save(value,photo);
-    if(!result?.receipt?.savedId||!Object.hasOwn(result.control?.workflow?.saved?.content||{},value.stage))throw Error('SAVE_READBACK_REQUIRED');
+    const result=await recover();
+    if(!result?.receipt||pending())throw Error('SAVE_READBACK_REQUIRED');
     if(!box.isConnected||!eligible())return;
-    last=(photo?tr('已儲存照片：','Đã lưu ảnh: '):tr('已儲存工段：','Đã lưu công đoạn: '))+value.stage;
+    last=tr('已核對上次儲存結果。','Đã kiểm tra kết quả lần lưu trước.');
     input.value='';notice.textContent=last;repaint();sync();
    }catch(error){if(box.isConnected)notice.textContent=message(error);}
-   finally{button.disabled=false;}
+   finally{busy=false;if(box.isConnected&&eligible())render();}
   };
-  footer.after(box);
+  button.onclick=async()=>{
+   if(!eligible()||!input.value||busy||pending())return;
+   busy=true;render();
+   try{
+    const value=JSON.parse(input.value),batch=value?.format==='process-rebuild-photos-v1';
+    const photo=batch||value?.format==='process-rebuild-photo-v1';
+    const placed=batch?value.photos:photo?[value]:[];
+    const staged=batch?placed.map(p=>p.stage):[value.stage];
+    const result=await save(value,photo);
+    const saved=result?.control?.workflow?.saved?.content;
+    if(!result?.receipt?.savedId||!staged.every(code=>Object.hasOwn(saved||{},code)))throw Error('SAVE_READBACK_REQUIRED');
+    if(!box.isConnected||!eligible())return;
+    last=batch?tr('已儲存照片：','Đã lưu ảnh: ')+placed.length:
+     (photo?tr('已儲存照片：','Đã lưu ảnh: '):tr('已儲存工段：','Đã lưu công đoạn: '))+value.stage;
+    input.value='';notice.textContent=last;repaint();sync();
+   }catch(error){if(box.isConnected)notice.textContent=message(error);}
+   finally{busy=false;if(box.isConnected&&eligible())render();}
+  };
+  render();footer.after(box);
  }
  const observer=new MutationObserver(sync);
  observer.observe(document.body,{childList:true,subtree:true});
