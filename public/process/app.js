@@ -306,7 +306,8 @@ function normalizeProcessMasterPresetCatalog(snapshot) {
   return next;
 }
 function processMasterReferenceStage() {
-  return routing.lines.flatMap((line) => line.stages)[0];
+  const lines=window.MasterDataWorkflow?.shared.rebuildFirstUse?.('PROCESS')?processMasterAssignmentLines():routing.lines;
+  return lines.flatMap((line) => line.stages)[0];
 }
 function processMasterTemplateKey(template) {
   return template?.presetKey || template?.catalogKey || template?.id || '';
@@ -337,6 +338,8 @@ function processMasterTemplateCards(snapshot) {
   });
 }
 function processMasterAssignmentLines() {
+  const shared=window.MasterDataWorkflow?.shared;
+  if(shared?.rebuildFirstUse?.('PROCESS'))return shared.routeLines('PROCESS');
   const sync = window.ProcessSync;
   return sync?.deliveryProjection ? sync.catalog?.routing?.lines || [] : routing.lines;
 }
@@ -1652,7 +1655,7 @@ function selectedProcessMasterVersion() {
   );
 }
 function currentProcessMasterData() {
-  return selectedProcessMasterVersion()?.snapshot || processMaster;
+  return selectedProcessMasterVersion()?.snapshot || (window.MasterDataWorkflow?.shared.rebuildFirstUse?.('PROCESS')?{}:processMaster);
 }
 function editableProcessMasterData() {
   const selected = selectedProcessMasterVersion();
@@ -2011,6 +2014,14 @@ function processMasterVersionBar() {
       approved: '已核准',
       superseded: '歷史核准',
     };
+  const rebuild=window.MasterDataWorkflow?.shared.rebuildFirstUse?.('PROCESS');
+  if(rebuild){
+    const canEdit=window.MasterDataWorkflow?.shared.permissions('PROCESS')?.edit===true;
+    const action=selected?.status==='draft'?
+      `<button type="button" id="save-master-data" class="button ghost">${processMasterText('儲存草稿','Lưu bản nháp')}</button>`:
+      `<button type="button" id="process-master-new-draft" class="button signal">${processMasterText('建立第一份流程草稿','Tạo bản nháp quy trình đầu tiên')}</button>`;
+    return `<section class="master-version-bar"><div><h3>${processMasterText('流程資料 · 私有重建','Dữ liệu quy trình · Bản khôi phục riêng tư')}</h3><p>${processMasterText('尚無已核准版本。只儲存共用草稿，不會送審。','Chưa có phiên bản được duyệt. Chỉ lưu bản nháp chung; không gửi duyệt.')}</p></div><div class="master-version-actions">${canEdit?action:''}</div></section>`;
+  }
   if (!selected) return '';
   return `<section class="master-version-bar process-master-version"><div><small>PROCESS MASTER VERSION</small><h3>流程資料 · V${selected.number} <span class="master-status ${selected.status}">${status[selected.status] || selected.status}</span></h3><p>${selected.status === 'draft' ? '先儲存草稿，再送主管審核；核准前不會影響製程編輯台。' : '唯讀查閱；製程編輯台目前使用已核准版本。'} 目前生效：V${active?.number || 1}</p></div><label class="master-version-select">選擇版本／草稿<select id="process-master-version-choice">${versions.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === selected.id ? 'selected' : ''}>V${item.number} · ${status[item.status] || item.status} · ${new Date(item.updatedAt).toLocaleString('zh-TW')}</option>`).join('')}</select></label><div class="master-version-actions">${!draft && !pending ? '<button class="button signal" id="process-master-new-draft">建立新版本草稿</button>' : ''}${selected.status === 'draft' ? '<button class="button ghost" id="save-master-data">儲存草稿</button><button class="button signal" id="process-master-submit">送出主管審核</button>' : ''}${selected.status === 'pending' && (selected.creatorId === currentUser?.id || currentUser?.role === 'admin' || canExchangeProcessMaster('approval.withdraw')) ? '<button class="button ghost" id="process-master-withdraw">解除送審，繼續修改</button>' : ''}${selected.status === 'pending' ? '<button class="button ghost" id="process-master-review">查看送審案件</button>' : ''}</div></section><details class="master-history process-master-history"><summary>版本紀錄與操作歷程 · ${versions.length}</summary><div>${versions.map((item) => `<button type="button" data-process-master-history="${escapeHtml(item.id)}"><b>V${item.number} · ${status[item.status] || item.status}</b><small>${escapeHtml(item.creatorName)} · ${new Date(item.updatedAt).toLocaleString('zh-TW')}</small></button>`).join('')}</div></details>`;
 }

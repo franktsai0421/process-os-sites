@@ -4,7 +4,7 @@ const fixture=require('../scripts/test-master-page-runtime.cjs');
 const {permitsUnconfiguredRebuildCatalog,rebuildOwnerProject}=require('../lib/sites-rebuild-owner.mjs');
 const origin='https://process-os-rebuild-draft.franktsai0421.chatgpt.site';
 const digest=value=>createHash('sha256').update(value).digest('hex');
-for(const records of [false,true])void test(`private AB then C first drafts after LINES / ${records?'records':'inline'}: A/B/C Begin, Save, reopen, no approvals`,async t=>{
+for(const records of [false,true])void test(`private AB, C, then PROCESS first drafts after LINES / ${records?'records':'inline'}: A/B/C Begin, Save, reopen, no approvals`,async t=>{
  const f=await fixture(records);t.after(()=>f.close());
  const platformUsers=JSON.stringify([{id:'frank',name:'Synthetic Frank',enabled:true,role:'admin',authEpoch:1}]);
  await f.install({platformUsers});
@@ -47,7 +47,7 @@ for(const records of [false,true])void test(`private AB then C first drafts afte
  const {masterWorkflowAdapter}=f.load('lib/master-workflow.ts');
  async function callAB(body,scope='AB',enabled=true,csrf=true){
    const owner=actor=>permitsUnconfiguredRebuildCatalog(f.env,{project_id:rebuildOwnerProject},actor,f.env.DB);
-   const handler=versionedWorkflowRoute(masterWorkflowAdapter(scope,enabled&&['AB','C'].includes(scope)?{rebuildOwner:owner}:{}));
+   const handler=versionedWorkflowRoute(masterWorkflowAdapter(scope,enabled&&['AB','C','PROCESS'].includes(scope)?{rebuildOwner:owner}:{}));
    const r=await handler[body?'POST':'GET'](new Request(origin+'/api/master/workflow?scope='+scope+'&caseMetadata=1',{method:body?'POST':'GET',headers:{cookie,'Content-Type':'application/json',...(csrf?{Origin:origin,'Sec-Fetch-Site':'same-origin'}:{})},...(body?{body:JSON.stringify(body)}:{})}));
    return {status:r.status,body:await r.json()};
  }
@@ -81,6 +81,7 @@ for(const records of [false,true])void test(`private AB then C first drafts afte
  assert.equal((await callAB({command:{...cmd,operationId:randomUUID(),expectedRevision:reopen.body.control.workflow.revision,sequence:2}})).status,409);
  assert.equal((await callAB({command:{...cmd,action:'submit',operationId:randomUUID(),expectedRevision:reopen.body.control.workflow.revision,savedId:reopen.body.control.workflow.saved.id,sequence:2}})).status,403);
  assert.deepEqual(active(),notAllowed);
+ const procNotYet=await callAB(undefined,'PROCESS');assert.equal(procNotYet.body.error,'REBUILD_SAVED_CATALOG_REQUIRED');
  const c=await callAB(undefined,'C');assert.equal(c.status,200,JSON.stringify(c));assert.deepEqual(c.body.control.references.lines,frozen.content.C.lines);
  const cBegun=await callAB({action:'begin-v1',begin:{operationId:randomUUID(),basis:beginBasis(c.body.control)}},'C');assert.equal(cBegun.status,200,JSON.stringify(cBegun));
  const cFlow=cBegun.body.control.workflow;
@@ -94,7 +95,34 @@ for(const records of [false,true])void test(`private AB then C first drafts afte
  assert.equal(reopenC.body.control.activeVersionId,null);
  assert.deepEqual((await callAB()).body.control.workflow.saved,reopen.body.control.workflow.saved);
  assert.deepEqual((await call()).body.control.workflow.saved,frozen);
+ const firstProcess=await callAB(undefined,'PROCESS');
+ assert.equal(firstProcess.status,200,JSON.stringify(firstProcess));
+ assert.equal(firstProcess.body.permissions.submit,false);
+ assert.deepEqual(firstProcess.body.control.references.lines.map(x=>x.code),['A','B','C']);
+ const pBegin={action:'begin-v1',begin:{operationId:randomUUID(),basis:beginBasis(firstProcess.body.control)}};
+ const pOpened=await callAB(pBegin,'PROCESS');assert.equal(pOpened.status,200,JSON.stringify(pOpened));
+ const prog=pOpened.body.control.workflow,presets=['entry','manual','manual-inspection','machine-assembly','exit'];
+ const templ=presets.map((key,i)=>({id:'SYN-QAPROC-'+i,name:'Synthetic item '+i,presetKey:key,presetVersion:1,mode:'human',people:1,machineIds:[],mediaItems:[]}));
+ const draftPatch={action:'apply',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:1,generation:prog.generation,expectedRevision:prog.revision,
+   patches:[{op:'set',path:['A-QA-01'],value:templ}],guards:[{path:[],value:{}}]};
+ const procBefore=active();
+ const invalidStage=await callAB({command:{...draftPatch,operationId:randomUUID(),patches:[{op:'set',path:['X-NOT-A-STAGE'],value:templ}]}},'PROCESS');
+ assert.equal(invalidStage.body.error,'STAGE_INVALID');assert.deepEqual(active(),procBefore);
+ const procChanged=await callAB({command:draftPatch},'PROCESS');assert.equal(procChanged.status,200,JSON.stringify(procChanged));
+ const procSave=await callAB({command:{action:'save',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:2,generation:prog.generation,
+   expectedRevision:procChanged.body.control.workflow.revision}},'PROCESS');
+ assert.equal(procSave.status,200,JSON.stringify(procSave));
+ const readProc=await callAB(undefined,'PROCESS');assert.equal(readProc.body.control.activeVersionId,null);
+ assert.deepEqual(readProc.body.control.workflow.saved.content['A-QA-01'],templ);
+ const beforeSubmit=active();
+ const procSubmit=await callAB({command:{action:'submit',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:3,generation:prog.generation,
+   expectedRevision:readProc.body.control.workflow.revision,savedId:readProc.body.control.workflow.saved.id,reason:'Test only'}},'PROCESS');
+ assert.equal(procSubmit.status,403,JSON.stringify(procSubmit));assert.deepEqual(active(),beforeSubmit);
+ assert.deepEqual((await callAB(undefined,'AB')).body.control.workflow.saved,reopen.body.control.workflow.saved);
+ assert.deepEqual((await callAB(undefined,'C')).body.control.workflow.saved,reopenC.body.control.workflow.saved);
+ assert.deepEqual((await call()).body.control.workflow.saved,frozen);
+ assert.equal((await f.core.readState()).values.processMasterData,undefined);
  const merged=JSON.parse((await f.core.readState()).values.masterDataControl);
- assert.equal(merged.workflowScopes.C.active.id,null);assert.equal(merged.workflowScopes.PROCESS,undefined);
+ assert.equal(merged.workflowScopes.C.active.id,null);assert.equal(merged.workflowScopes.PROCESS.active.id,null);
  assert(merged.versions.every(v=>v.status==='draft'));
 });

@@ -90,3 +90,9 @@ The next source release is limited to the same catalog boundary and requires
 the exact V5 native parent and distinct first-C receipt. C first-use checks
 that both LINES and AB are already saved, never writes either scope, and
 rejects any C product code already used by AB.
+
+### First private PROCESS draft
+Only the exact V6 native child contains the scoped PROCESS entry. The path stays
+draft-only, requires saved LINES, AB and C and uses the saved topology for
+validation and editing without exposing or changing the live catalog. It does
+not transfer historical attachments and must never claim to have moved them.
