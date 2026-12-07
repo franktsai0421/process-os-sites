@@ -5,7 +5,7 @@ import {observeProcessV10Intake} from '../public/process/rebuild-process-v10-int
 test('private intake retrieves the original receipt before unlocking new saves',async()=>{
  const saved={receipt:{savedId:'qa-saved'},control:{workflow:{saved:{content:{'A-QA':[]}}}}};
  const previous={document:globalThis.document,MutationObserver:globalThis.MutationObserver};
- let permitted=true,unknown=true,receiptConfirmed=false,tries=0,saves=0,removed=0,repaints=0;
+ let permitted=true,unknown=true,receiptMissing=false,receiptConfirmed=false,tries=0,saves=0,removed=0,repaints=0,seals=0;
  const html=new Map();class Element{
   constructor(tag){this.tag=tag;this.children=[];this.value='';this.isConnected=true;this.textContent='';}
   append(...children){this.children.push(...children);}
@@ -18,15 +18,20 @@ test('private intake retrieves the original receipt before unlocking new saves',
  globalThis.MutationObserver=class{constructor(fn){this.fn=fn;}observe(){}disconnect(){removed++;}};
  try{
   const ui=observeProcessV10Intake({eligible:()=>permitted,pending:()=>unknown,save:async()=>{saves++;return saved;},
-   recover:async()=>{tries++;if(receiptConfirmed){unknown=false;return saved;}return null;},
+   recover:async()=>{tries++;if(receiptMissing)throw Object.assign(Error('OPERATION_NOT_FOUND'),{status:404});if(receiptConfirmed){unknown=false;return saved;}return null;},
+   seal:async()=>{seals++;unknown=false;return {abandoned:true};},
    repaint:()=>{repaints++;html.get('process-v10-stage-intake')?.remove();},message:e=>e.message});
   assert.equal(html.get('process-v10-stage-save').disabled,true);assert.equal(html.get('process-v10-save-recover').hidden,false);
   const next=html.get('process-v10-stage-json');next.value='{}';
   await html.get('process-v10-stage-save').onclick();assert.equal(saves,0);
   await html.get('process-v10-save-recover').onclick();assert.equal(tries,1);assert.equal(html.get('process-v10-stage-save').disabled,true);
   assert.equal(next.value,'{}');assert.equal(repaints,0);
-  receiptConfirmed=true;
-  await html.get('process-v10-save-recover').onclick();assert.equal(tries,2);assert.equal(html.get('process-v10-stage-save').disabled,false);
+  assert.equal(html.get('process-v10-seal-uncommitted').hidden,true);
+  await html.get('process-v10-seal-uncommitted').onclick();assert.equal(seals,0);
+  receiptMissing=true;
+  await html.get('process-v10-save-recover').onclick();assert.equal(tries,2);
+  assert.equal(html.get('process-v10-seal-uncommitted').hidden,false);
+  await html.get('process-v10-seal-uncommitted').onclick();assert.equal(seals,1);assert.equal(html.get('process-v10-stage-save').disabled,false);
   assert.equal(html.get('process-v10-save-recover').hidden,true);assert.equal(repaints,1);assert.equal(html.get('process-v10-stage-json').value,'');
   html.get('process-v10-stage-json').value=JSON.stringify({format:'process-rebuild-photos-v1',photos:[{stage:'A-QA'},{stage:'A-QA'}]});
   await html.get('process-v10-stage-save').onclick();

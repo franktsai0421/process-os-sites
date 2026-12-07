@@ -1276,6 +1276,39 @@
       if(masterExplicitIO&&!externalBounded&&sessionStorage.getItem(key)!==JSON.stringify(packCommand(command)))throw Error('RECOVERY_RECORD_CHANGED');
       transferMasterProjection();syncFailures.delete(command.operationId);if(unknown?.operationId===command.operationId)retain(null);return result;
     }
+    async function sealPrivateProcessPhotoUnknown(){
+      assertOwner();
+      if(location.origin!=='https://process-os-rebuild-draft.franktsai0421.chatgpt.site'||
+         endpoint!=='/api/master/workflow?scope=PROCESS&caseMetadata=1'||boundedScope!=='master:PROCESS'||actorId!=='frank'||
+         !externalBounded||beginOutstanding()||!boundedRecord||unknown?.action!=='save'||queued||beginPending||retryPending||preparedFlights.size)
+        throw Error('REBUILD_PROCESS_FENCE_NOT_AVAILABLE');
+      const record=boundedRecord;
+      try{return await resolveUnknown();}catch(error){
+        if(error.status!==404||error.message!=='OPERATION_NOT_FOUND'||boundedRecord!==record)throw error;
+      }
+      assertMutationAdmission();
+      const current=await request(endpoint,undefined,{requireAcceptedAccess:true});
+      assertOwner();
+      const flow=current.control?.workflow,proofKey=record.operationId;
+      const valid=(proof,basis)=>proof?.actorId===actorId&&proof.generation===record.generation&&
+        proof.beforeRevision===record.beforeRevision&&boundedText(proof.receiptId)&&basis?.pendingId===null&&basis?.scope===boundedScope&&
+        basis?.generation===record.generation&&basis.revision>=record.beforeRevision;
+      if(current.control?.rebuildFirstUse!==true||!current.permissions?.view||!current.permissions.edit||!current.permissions.save||
+         flow?.scope!==boundedScope||flow.generation!==record.generation||flow.pendingId!==null||boundedRecord!==record)throw Error('REBUILD_PROCESS_FENCE_BASIS_CHANGED');
+      if(valid(flow.rebuildPhotoFences?.[proofKey],flow)){boundedClear(record);syncFailures.delete(proofKey);return {...current,abandoned:true};}
+      const c=client.prepare(flow.generation,'save',{expectedRevision:flow.revision,input:{priorOperationId:proofKey,beforeRevision:record.beforeRevision}});
+      const seal={clientId:c.clientId,expectedRevision:c.expectedRevision,generation:c.generation,input:c.input,operationId:c.operationId,sequence:c.sequence};
+      assertMutationAdmission();if(boundedRecord!==record)throw Error('RECOVERY_RECORD_CHANGED');
+      let settled;
+      try{settled=await request('/api/master/rebuild-process-receipt',{seal});}
+      catch(error){if(error.status===409&&error.message==='REBUILD_PROCESS_ORIGINAL_RECEIPT_AVAILABLE')return resolveUnknown();throw error;}
+      confirmedReceipt(settled,seal.operationId,record.generation,'save');
+      const after=await request(endpoint,undefined,{requireAcceptedAccess:true}),next=after.control?.workflow,proof=next?.rebuildPhotoFences?.[proofKey];
+      if(after.control?.rebuildFirstUse!==true||after.permissions?.view!==true||!valid(proof,next)||
+         proof.receiptId!==seal.operationId||!settled.receipt.unchanged||settled.receipt.savedId!==next.saved?.id||record!==boundedRecord)
+        throw Error('REBUILD_PROCESS_FENCE_READBACK_REQUIRED');
+      boundedClear(record);syncFailures.delete(proofKey);return {...after,receipt:settled.receipt,abandoned:true};
+    }
     async function post(command, retry = false,owner) {
       if(beginPending)throw Error('OPERATION_IN_PROGRESS');
       assertMutationAdmission();
@@ -1458,6 +1491,7 @@
       },
       verifiedReadback:(result,operationId)=>boundedText(operationId)?verifiedBoundedReadback(result,operationId):null,
       verifiedApplyAuthority:(result,operationId)=>boundedText(operationId)?verifiedBomApplyAuthority(result,operationId):null,
+      sealPrivateProcessPhotoUnknown,
       hasSyncFailures:()=>!!syncFailures.size,
       hasConfirmedMatrixConflict,canDiscardMatrixConflicts,
       discardMatrixConflicts(rejections){assertOwner();if(!canDiscardMatrixConflicts(rejections))throw Error('CONFIRMED_MATRIX_CONFLICT_REQUIRED');for(const {command}of rejections)syncFailures.delete(command.operationId);return true;},

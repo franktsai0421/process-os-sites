@@ -1,5 +1,5 @@
 /** Optional, owner-private control; the server independently gates every write. */
-export function observeProcessV10Intake({eligible,save,recover,pending,repaint,message}){
+export function observeProcessV10Intake({eligible,save,recover,seal,pending,repaint,message}){
  const id='process-v10-stage-intake';
  const tr=(zh,vi)=>document.documentElement.lang==='vi'?vi:zh;
  const element=(tag,words)=>{const n=document.createElement(tag);if(words)n.textContent=words;return n;};
@@ -18,18 +18,21 @@ export function observeProcessV10Intake({eligible,save,recover,pending,repaint,m
   button.type='button';button.className='button signal';button.id='process-v10-stage-save';
   const review=element('button',tr('查看上次儲存結果','Kiểm tra kết quả lần lưu trước'));
   review.type='button';review.className='button ghost';review.id='process-v10-save-recover';
+  const settle=element('button',tr('確認沒有寫入，再繼續','Xác nhận chưa lưu rồi tiếp tục'));
+  settle.type='button';settle.className='button ghost';settle.id='process-v10-seal-uncommitted';settle.hidden=true;
   const notice=element('p',last);notice.id='process-v10-stage-status';notice.setAttribute('role','status');
   if(last||pending())box.open=true;
   let busy=false;
   function render(){
    const unknown=pending();
    button.disabled=busy||unknown;
-   review.disabled=busy;
+   review.disabled=busy;settle.disabled=busy;
+   if(!unknown)settle.hidden=true;
    review.hidden=!unknown;
   }
   box.append(element('summary',tr('重建 V10 工段資料','Khôi phục dữ liệu công đoạn V10')),
    element('p',tr('只寫入此站的共用草稿，不會送審。','Chỉ lưu vào bản nháp chung của trang này, không gửi duyệt.')),
-   label,button,review,notice);
+   label,button,review,settle,notice);
   review.onclick=async()=>{
    if(!eligible()||busy||!pending())return;
    busy=true;render();
@@ -38,6 +41,21 @@ export function observeProcessV10Intake({eligible,save,recover,pending,repaint,m
     if(!result?.receipt||pending())throw Error('SAVE_READBACK_REQUIRED');
     if(!box.isConnected||!eligible())return;
     last=tr('已核對上次儲存結果。','Đã kiểm tra kết quả lần lưu trước.');
+    input.value='';notice.textContent=last;repaint();sync();
+   }catch(error){if(box.isConnected){notice.textContent=message(error);
+    if(error.status===404&&error.message==='OPERATION_NOT_FOUND')settle.hidden=false;
+   }}
+   finally{busy=false;if(box.isConnected&&eligible())render();}
+  };
+  settle.onclick=async()=>{
+   if(!eligible()||busy||!pending()||settle.hidden)return;
+   busy=true;render();
+   try{
+    const result=await seal();
+    if((!result?.receipt&&!result?.abandoned)||pending())throw Error('SAVE_READBACK_REQUIRED');
+    if(!box.isConnected||!eligible())return;
+    last=result.abandoned?tr('未寫入的批次已封存，可以繼續。','Chưa ghi dữ liệu; có thể tiếp tục.')
+     :tr('已核對上次儲存結果。','Đã kiểm tra kết quả lần lưu trước.');
     input.value='';notice.textContent=last;repaint();sync();
    }catch(error){if(box.isConnected)notice.textContent=message(error);}
    finally{busy=false;if(box.isConnected&&eligible())render();}

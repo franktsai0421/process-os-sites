@@ -118,3 +118,14 @@ form now displays the existing verified-receipt recovery action on a pending
 operation, never a blind retry. Up to six images may be saved atomically in one
 bounded command; invalid placement rejects the entire draft change. No audience,
 credentials, source data, active catalogs, or approval capabilities change.
+
+### Settlement when a receipt is absent
+
+Only the exact native V9 successor may expose the receipt fence on the same
+owner-private origin. A missing receipt does not clear the saved browser
+marker. The original operation must first be fenced in the same shared-state
+CAS that owns normal saves; a concurrent original commit either already has a
+receipt or is rejected on retry. The server returns evidence of the fence,
+not a manufactured success receipt for the photo. It never removes a saved
+file, draft, audit record or earlier receipt. This scope is not available to
+any other project, employee, workflow, or version approval action.

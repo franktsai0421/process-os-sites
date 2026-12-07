@@ -5,6 +5,8 @@ on:
     paths:
       - 'app/api/master/workflow/route.ts'
       - 'app/api/master/rebuild-process-photo/route.ts'
+      - 'app/api/master/rebuild-process-receipt/route.ts'
+      - 'public/process/shared-draft-client.js'
       - 'lib/master-rebuild-process.ts'
       - 'public/process/master-shared-client.js'
       - 'public/process/rebuild-process-v10-intake.mjs'
@@ -32,5 +34,6 @@ jobs:
           npx --no-install tsc --noEmit --incremental false
           node --check public/process/app.js
           node --check public/process/master-shared-client.js
+          node --check public/process/shared-draft-client.js
           node --check public/process/rebuild-process-v10-intake.mjs
           node --test tests/master-rebuild-process-intake-ui.test.mjs tests/sites-rebuild-master-first-use.test.cjs tests/sites-rebuild-lines-first-draft.test.cjs tests/rebuild-first-source-guard.test.mjs

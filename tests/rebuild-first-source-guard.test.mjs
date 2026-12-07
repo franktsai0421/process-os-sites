@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit,firstABSourceCommit,validateRebuildCDelta,firstCSourceCommit,validateRebuildProcessDelta,validateRebuildProcessIntakeDelta,validateRebuildProcessResumeDelta,processIntakeSourceCommit,firstProcessSourceCommit} from '../scripts/rebuild-first-source-guard.mjs';
+import {emptyStartupSourceCommit,initialSourceCommit,ownerSetupSourceCommit,project,remote,validate,validateOwnerSetupDelta,validateEmptyStartupDelta,validateRebuildLinesDelta,validateRebuildABDelta,firstLinesSourceCommit,firstABSourceCommit,validateRebuildCDelta,firstCSourceCommit,validateRebuildProcessDelta,validateRebuildProcessIntakeDelta,validateRebuildProcessResumeDelta,processIntakeSourceCommit,validateRebuildProcessSealDelta,processResumeSourceCommit,firstProcessSourceCommit} from '../scripts/rebuild-first-source-guard.mjs';
 
 test('one pinned bootstrap is accepted only for the exact fresh private site',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'rebuild-source-fixture-'));
@@ -156,4 +156,17 @@ test('PROCESS photo resume does not weaken native V8 release boundaries',()=>{
  const paths=['.github/workflows/private-rebuild-first-process-draft-review.yml','SOURCE-PROFILE.json','docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md','lib/master-rebuild-process.ts','lib/master-workflow.ts','public/process/rebuild-process-v10-intake.mjs','public/process/master-shared-client.js','scripts/rebuild-first-source-guard.mjs','tests/master-rebuild-process-intake-ui.test.mjs','tests/rebuild-first-source-guard.test.mjs','tests/sites-rebuild-master-first-use.test.cjs'];
  assert.doesNotThrow(()=>validateRebuildProcessResumeDelta(paths));
  assert.throws(()=>validateRebuildProcessResumeDelta([...paths.slice(0,-1),'app/api/elsewhere/route.ts']));
+});
+
+
+test('PROCESS receipt fencing release permits only the exact native V9 parent and private target',()=>{
+ const now=Date.now(),head='8'.repeat(40),tree='9'.repeat(40),previous=processResumeSourceCommit;
+ const profile={format:'PROCESS_OS_FRESH_SITE_SOURCE_V1',project_id:project,migrationProfile:'schema-only-fresh-target',requiresEmptyUnmigratedTarget:false,rebuildReleasePurpose:'process-v10-seal',sourceProgramCommit:'c'.repeat(40),sourceTree:'d'.repeat(40),sourceProjectionSha256:'e'.repeat(64)};
+ const permit={format:'PROCESS_OS_REBUILD_PROCESS_V10_SEAL_SOURCE_APPROVAL_V1',projectId:project,approvalId:'3'.repeat(32),issuedAt:new Date(now-500).toISOString(),expiresAt:new Date(now+60000).toISOString(),credentialExpiresAt:new Date(now+90000).toISOString(),sourceCommit:head,sourceTree:tree,previousRemoteCommit:previous,reviewedGitHubCommit:profile.sourceProgramCommit,reviewedGitHubTree:profile.sourceTree,projectionSha256:profile.sourceProjectionSha256};
+ const context={head,tree,previous,profile,hosting:{project_id:project,d1:'DB',r2:'STATE_ARCHIVE'},now};
+ assert.doesNotThrow(()=>validate(permit,context));
+ assert.throws(()=>validate(permit,{...context,previous:processIntakeSourceCommit}));
+ const paths=['.github/workflows/private-rebuild-first-process-draft-review.yml', 'SOURCE-PROFILE.json', 'app/api/master/rebuild-process-receipt/route.ts', 'docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md', 'lib/master-workflow.ts', 'public/process/rebuild-process-v10-intake.mjs', 'public/process/master-shared-client.js', 'public/process/shared-draft-client.js', 'scripts/rebuild-first-source-guard.mjs', 'tests/master-rebuild-process-intake-ui.test.mjs', 'tests/rebuild-first-source-guard.test.mjs', 'tests/sites-rebuild-master-first-use.test.cjs'];
+ assert.doesNotThrow(()=>validateRebuildProcessSealDelta(paths));
+ assert.throws(()=>validateRebuildProcessSealDelta([...paths,'drizzle/unknown.sql']));
 });
