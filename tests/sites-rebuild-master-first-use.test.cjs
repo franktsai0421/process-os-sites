@@ -102,18 +102,47 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  const pBegin={action:'begin-v1',begin:{operationId:randomUUID(),basis:beginBasis(firstProcess.body.control)}};
  const pOpened=await callAB(pBegin,'PROCESS');assert.equal(pOpened.status,200,JSON.stringify(pOpened));
  const prog=pOpened.body.control.workflow,presets=['entry','manual','manual-inspection','machine-assembly','exit'];
- const templ=presets.map((key,i)=>({id:'SYN-QAPROC-'+i,name:'Synthetic item '+i,presetKey:key,presetVersion:1,mode:'human',people:1,machineIds:[],mediaItems:[]}));
- const draftPatch={action:'apply',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:1,generation:prog.generation,expectedRevision:prog.revision,
-   patches:[{op:'set',path:['A-QA-01'],value:templ}],guards:[{path:[],value:{}}]};
+ const equipment={id:'QA-EQUIPMENT',stageCode:'A-QA-01',line:'A',kind:'machine-assembly',name:'合成設備',nameVi:'Máy thử',number:'',machineType:'',purpose:'',purposeVi:'',note:'',source:{sheet:'QA',row:6,photoCode:'',stage:'A-QA-01',number:'',cells:{A:'文字'},duplicateRows:[12]}};
+ const templ=presets.map((key,i)=>({id:'SYN-QAPROC-'+i,name:'Synthetic item '+i,presetKey:key,presetVersion:'20260911-5900',mode:'human',people:1,machineIds:[],...(key==='machine-assembly'?{equipment:[equipment]}:{})}));
+ const manifest={format:'process-rebuild-stage-v1',sourceVersion:10,stage:'A-QA-01',templates:templ};
+ const cmdStage={action:'save',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:1,generation:prog.generation,expectedRevision:prog.revision,moduleAction:'rebuild-process-v10-stage',input:manifest};
  const procBefore=active();
- const invalidStage=await callAB({command:{...draftPatch,operationId:randomUUID(),patches:[{op:'set',path:['X-NOT-A-STAGE'],value:templ}]}},'PROCESS');
+ const invalidStage=await callAB({command:{...cmdStage,input:{...manifest,stage:'B-NOT-A-STAGE',templates:templ.map(t=>({...t,...(t.equipment?{equipment:[]}:{})}))}}},'PROCESS');
  assert.equal(invalidStage.body.error,'STAGE_INVALID');assert.deepEqual(active(),procBefore);
- const procChanged=await callAB({command:draftPatch},'PROCESS');assert.equal(procChanged.status,200,JSON.stringify(procChanged));
- const procSave=await callAB({command:{action:'save',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:2,generation:prog.generation,
-   expectedRevision:procChanged.body.control.workflow.revision}},'PROCESS');
- assert.equal(procSave.status,200,JSON.stringify(procSave));
+ assert.equal((await callAB({command:cmdStage},'PROCESS',true,false)).status,403);assert.deepEqual(active(),procBefore);
+ assert.notEqual((await callAB({command:cmdStage},'PROCESS',false)).status,200);assert.deepEqual(active(),procBefore);
+ const procSave=await callAB({command:cmdStage},'PROCESS');assert.equal(procSave.status,200,JSON.stringify(procSave));
+ const procSaved=active();const replayStage=await callAB({command:cmdStage},'PROCESS');assert.equal(replayStage.body.unchanged,true);assert.deepEqual(active(),procSaved);
+ const overwrite=await callAB({command:{...cmdStage,expectedRevision:procSave.body.receipt.revision,operationId:randomUUID(),sequence:2,input:{...manifest,templates:templ.map(t=>({...t,name:'Unintended replacement'}))}}},'PROCESS');
+ assert.equal(overwrite.body.error,'REBUILD_PROCESS_STAGE_ALREADY_EXISTS');assert.deepEqual(active(),procSaved);
+ const photoBytes=await require('sharp')({create:{width:1448,height:1086,channels:3,background:'#3e6582'}}).jpeg().toBuffer();
+ const metadata=new Map(),put=f.bucket.put.bind(f.bucket),head=f.bucket.head.bind(f.bucket);
+ f.bucket.put=async(key,value,options)=>{if(key.startsWith('private-rebuild-process/'))metadata.set(key,{...options,size:value.length});return put(key,value);};
+ f.bucket.head=async key=>metadata.get(key)||head(key);
+ const photoInput={format:'process-rebuild-photo-v1',sourceVersion:10,stage:manifest.stage,templateId:templ[3].id,equipmentId:equipment.id,index:0,name:'原照片.jpg',width:1448,height:1086,capture:photoBytes.toString('base64')};
+ const photoCommand={...cmdStage,moduleAction:'rebuild-process-v10-photo',operationId:randomUUID(),sequence:2,expectedRevision:procSave.body.receipt.revision,input:photoInput};
+ async function refuse(input,error){const denied=await callAB({command:{...photoCommand,operationId:randomUUID(),input}},'PROCESS');assert.equal(denied.body.error,error);assert.deepEqual(active(),procSaved);assert.equal(metadata.size,0);}
+ await refuse({...photoInput,width:1248},'REBUILD_PROCESS_V10_INPUT_INVALID');
+ await refuse({...photoInput,index:1},'REBUILD_PROCESS_PHOTO_ORDER_CONFLICT');
+ await refuse({...photoInput,equipmentId:'WRONG'},'REBUILD_PROCESS_PHOTO_PARENT_MISSING');
+ const photoSaved=await callAB({command:photoCommand},'PROCESS');assert.equal(photoSaved.status,200,JSON.stringify(photoSaved));
+ const mediaId=createHash('sha256').update(photoBytes).digest('hex'),storageKey='private-rebuild-process/v10/jpeg/'+mediaId;
+ assert.deepEqual(Buffer.from(await (await f.bucket.get(storageKey)).arrayBuffer()),photoBytes);
+ assert.equal(metadata.get(storageKey).customMetadata.width,'1448');
+ const link=(body)=>body.control.workflow.saved.content['A-QA-01'][3].equipment[0].mediaItems[0];
+ assert.deepEqual(link(photoSaved.body),{src:'/api/master/rebuild-process-photo?id='+mediaId,name:'原照片.jpg',type:'image/jpeg'});
+ const photoRevision=active(),photoReplay=await callAB({command:photoCommand},'PROCESS');
+ assert.equal(photoReplay.body.unchanged,true);assert.deepEqual(active(),photoRevision);
+ const linkTemplate=await callAB({command:{...photoCommand,operationId:randomUUID(),sequence:3,expectedRevision:photoSaved.body.receipt.revision,
+   input:{...photoInput,equipmentId:null}}},'PROCESS');assert.equal(linkTemplate.status,200,JSON.stringify(linkTemplate));
+ assert.equal(metadata.size,1);
  const readProc=await callAB(undefined,'PROCESS');assert.equal(readProc.body.control.activeVersionId,null);
- assert.deepEqual(readProc.body.control.workflow.saved.content['A-QA-01'],templ);
+ assert.equal(readProc.body.control.workflow.saved.content['A-QA-01'].length,5);
+ assert.deepEqual(link(readProc.body),link(photoSaved.body));
+ assert.equal(readProc.body.control.workflow.saved.content['A-QA-01'][3].media,'/api/master/rebuild-process-photo?id='+mediaId);
+ assert.equal(readProc.body.control.workflow.saved.content['A-QA-01'][3].equipment[0].source.cells.A,'文字');
+ const disabledMedia=await f.load('app/api/master/rebuild-process-photo/route.ts').GET(new Request(origin+link(readProc.body).src,{headers:{cookie}}));
+ assert.equal(disabledMedia.status,404);
  const beforeSubmit=active();
  const procSubmit=await callAB({command:{action:'submit',operationId:randomUUID(),clientId:'QA-proc-synthetic',sequence:3,generation:prog.generation,
    expectedRevision:readProc.body.control.workflow.revision,savedId:readProc.body.control.workflow.saved.id,reason:'Test only'}},'PROCESS');
