@@ -1,0 +1,26 @@
+name: Private rebuild first source review
+on:
+  pull_request:
+    branches: ['review/v68-reset-base-20261123']
+    paths:
+      - 'scripts/rebuild-first-source-guard.mjs'
+      - 'tests/rebuild-first-source-guard.test.mjs'
+      - 'docs/sites/PRIVATE_REBUILD_SOURCE_GATE.md'
+      - '.github/workflows/private-rebuild-first-source-review.yml'
+permissions:
+  contents: read
+jobs:
+  private-rebuild-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: |
+          mkdir -p .sites-runtime
+          node --test tests/rebuild-first-source-guard.test.mjs tests/sites-main-guard.test.mjs tests/mold-preview-main-guard.test.mjs
+          npm run test:collaboration
