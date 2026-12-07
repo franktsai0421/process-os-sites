@@ -189,6 +189,34 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  const alreadyPresent=await callAB({command:{...fenceCommand,input:{...fenceCommand.input,priorOperationId:batchCommand.operationId}}},'PROCESS');
  assert.equal(alreadyPresent.body.error,'REBUILD_PROCESS_ORIGINAL_RECEIPT_AVAILABLE');assert.deepEqual(active(),beforeFence);
  assert.equal((await callAB({command:fenceCommand},'PROCESS',true,false)).status,403);assert.deepEqual(active(),beforeFence);
+ if(records){
+  const vm=require('node:vm'),fs=require('node:fs'),ts=require('typescript'),mod={exports:{}};
+  const code=ts.transpileModule(fs.readFileSync('app/api/master/workflow/route.ts','utf8'),
+    {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
+  const reads=[],get=f.env.STATE_ARCHIVE.get.bind(f.env.STATE_ARCHIVE);
+  vm.runInNewContext(code,{module:mod,exports:mod.exports,Request,Response,Headers,URL,JSON,require(name){
+    if(name==='cloudflare:workers')return {env:f.env};
+    if(name.endsWith('/hosting.json'))return {project_id:rebuildOwnerProject};
+    if(name.endsWith('.mjs'))return require('../'+name.slice(2));
+    return f.load(name.slice(2)+'.ts');
+  }});
+  async function receipt(id,jar=cookie){
+   const r=await mod.exports.GET(new Request(origin+'/api/master/workflow?scope=PROCESS&caseMetadata=1&operationId='+id+'&compact=1',{headers:{cookie:jar}}));
+   return {status:r.status,body:await r.json()};
+  }
+  f.env.STATE_ARCHIVE.get=async key=>{reads.push(key);return get(key);};
+  try{
+   assert.deepEqual(await receipt(priorPhotoId),{status:404,body:{error:'OPERATION_NOT_FOUND'}});
+   const got=await receipt(batchCommand.operationId);
+   assert.equal(got.status,200,JSON.stringify(got));
+   assert.deepEqual(got.body,{receipt:batchSaved.body.receipt});
+   assert.equal((await receipt(batchCommand.operationId,'')).status,403);
+   const refs=JSON.parse(beforeFence.values).__processRecords.values;
+   const permitted=new Set(['masterDataControl','platformUsers','processCustomRoles','processRoleTemplateOverrides','processAccessControl','maintenanceMode'].map(key=>refs[key]?.key).filter(Boolean));
+   assert(reads.length>0&&reads.every(key=>permitted.has(key)),reads.join(','));
+   assert.deepEqual(active(),beforeFence);
+  }finally{f.env.STATE_ARCHIVE.get=get;}
+ }
  const {action:_action,moduleAction:_moduleAction,...seal}=fenceCommand;
  const vm=require('node:vm'),fs=require('node:fs'),ts=require('typescript'),mod={exports:{}};
  const program=ts.transpileModule(fs.readFileSync('app/api/master/rebuild-process-receipt/route.ts','utf8'),
@@ -208,8 +236,10 @@ for(const records of [false,true])void test(`private AB, C, then PROCESS first d
  assert.equal((await sealViaRoute('?compact=0')).status,403);assert.deepEqual(active(),beforeFence);
  assert.equal((await sealViaRoute('?compact=1&scope=C')).status,403);assert.deepEqual(active(),beforeFence);
  const sealed=await sealViaRoute('?compact=1');assert.equal(sealed.status,200,JSON.stringify(sealed));
- assert.equal(sealed.body.receipt.unchanged,true);assert.deepEqual(sealed.body.control.workflow.saved,view.saved);
- assert.equal(sealed.body.control.workflow.rebuildPhotoFences[priorPhotoId].receiptId,fenceCommand.operationId);
+ assert.equal(sealed.body.receipt.unchanged,true);assert.equal(sealed.body.control,undefined);
+ const sealedReadback=await callAB(undefined,'PROCESS');
+ assert.deepEqual(sealedReadback.body.control.workflow.saved,view.saved);
+ assert.equal(sealedReadback.body.control.workflow.rebuildPhotoFences[priorPhotoId].receiptId,fenceCommand.operationId);
  const sealedState=active(),late=await callAB({command:{...photoCommand,operationId:priorPhotoId,sequence:6,expectedRevision:view.revision,input:{...photoInput,index:2}}},'PROCESS');
  assert.equal(late.body.error,'REBUILD_PROCESS_OPERATION_FENCED');assert.deepEqual(active(),sealedState);
  assert.deepEqual((await callAB(undefined,'PROCESS')).body.control.workflow.saved,view.saved);

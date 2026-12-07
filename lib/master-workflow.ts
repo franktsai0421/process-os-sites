@@ -59,12 +59,13 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
  return{key:'masterDataControl',scope:'master:'+scope,empty:()=>blankMaster(scope),photoIds:()=>[],photoPrefix:'master/photos/',
    ...(options.rebuildOwner?{access,commitFence:()=>root?.rebuildFirstUse===firstUseLayout?firstSession||{predicate:'0=1',params:[]}:undefined}:{}),
    preparedModel:true,permissionOnlyRead:true,
+  receiptOnlyWrite:command=>scope==='PROCESS'&&!!options.rebuildOwner&&command?.action==='save'&&command.moduleAction===processPhotoFenceAction,
   async prepareWrite(command){
    if(scope==='PROCESS'&&options.rebuildOwner&&command?.action==='save'&&
       [processV10StageAction,processV10PhotoAction,processPhotoFenceAction].includes(command.moduleAction||'')&&
       !command.patches?.length&&!command.guards?.length){
     const row=await readSharedStateRow();
-    return row&&await preparePrivateProcessDraftWrite(env.STATE_ARCHIVE,row);
+    return row&&await preparePrivateProcessDraftWrite(env.STATE_ARCHIVE,row,command.moduleAction===processPhotoFenceAction);
    }
    // Returning a fixed case to its saved draft does not activate a catalog
    // or a linked PROCESS version. The ordinary adapter still owns the command,

@@ -526,13 +526,13 @@ export async function prepareProcessMasterWrite(bucket:Bucket,row:{revision:numb
 // Private first-use intake only inserts stage rows, appends photo positions,
 // or fences a known uncommitted write. It must not load unrelated business
 // aggregates (for example a large BOM) or publish a PROCESS mirror.
-export async function preparePrivateProcessDraftWrite(bucket:Bucket,row:{revision:number;values:string}){
+export async function preparePrivateProcessDraftWrite(bucket:Bucket,row:{revision:number;values:string},metadataOnly=false){
  const original=await canonicalOverlayEnvelope(row.values);
  if(!original)return null;
  const key='masterDataControl',manifest=original.__processRecords;
  if(!manifest.values[key]||manifest.allocations?.[key])return null;
  const selected=await decodeRecordValues(bucket,original,{keys:[...identityReadKeys,'processAccessControl',key],
-   modelKey:key,deferHistory:true,deferDependencyHistory:true});
+   modelKey:key,deferHistory:true,deferDependencyHistory:true,metadataOnlyModel:metadataOnly});
  const model=selected.recordStorage.models.get(key);
  if(!object(model)||model.rebuildFirstUse!=='private-empty-v1'||!object(model.active)||!object(model.active.PROCESS)||
     Object.keys(model.active.PROCESS).length)return null;

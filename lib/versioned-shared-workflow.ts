@@ -54,6 +54,7 @@ export type WorkflowAdapter<T,C extends VersionedControl<T>>={
   key:string;scope:string;parse:(raw:string|undefined,prepared?:unknown,firstUse?:boolean)=>C;empty:()=>T;preparedModel?:boolean;
   commitFence?:(state:State)=>{predicate:string;params:(string|number)[]}|undefined;
   prepareFirstUse?:()=>Promise<{state:State;encode:(model:unknown)=>Promise<string>;expectedStoredValues:string}|null>;
+  receiptOnlyWrite?:(command:ModuleDraftCommand|undefined)=>boolean;
   prepareWrite?:(command:ModuleDraftCommand|undefined)=>Promise<{state:State;encode:(model:unknown)=>Promise<string>}|null>;
   // Opt in only when access reads identity/role state, never domain content.
   permissionOnlyRead?:boolean;
@@ -428,7 +429,7 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
           if(transferProof)control.workflow.receipts[command.operationId].equipmentTransfer=transferProof;
           if(requiredState&&!already)captureFqcRequiredResult(state,command,result.state,result.receipt);
           if(already){if(phase&&!await phase.current())return reply({error:'LOGIN_REQUIRED'},401);
-            if(transferSave&&equipmentTransferView(request))return reply({revision:state.revision,receipt,unchanged:true});
+            if(adapter.receiptOnlyWrite?.(body.command)||transferSave&&equipmentTransferView(request))return reply({revision:state.revision,receipt,unchanged:true});
             return reply({revision:state.revision,control:visibleSharedControl(control,permissions.history,caseMetadata,adapter.draftMissing),receipt,unchanged:true});}
           timing.mark('photo-validation');
           for(const photo of adapter.photoIds(control.workflow.working))if(!knownPhotos.has(photo)&&!await env.STATE_ARCHIVE.head(adapter.photoPrefix+photo))throw new DraftConflict('PHOTO_NOT_UPLOADED',422);
@@ -459,7 +460,7 @@ export function versionedWorkflowRoute<T,C extends VersionedControl<T>>(adapter:
           .bind(state.revision+1,encoded,at,state.revision,...(fence?.params||[]),...(firstUse&&firstSession?[firstUse.expectedStoredValues,...firstSession.params]:[])).run();
         if(changed.meta.changes!==1){if(firstUse)lostFirstUse=true;continue;}
         stage('response');
-        if(transferSave&&equipmentTransferView(request))return reply({revision:state.revision+1,requestId,receipt});
+        if(adapter.receiptOnlyWrite?.(body.command)||transferSave&&equipmentTransferView(request))return reply({revision:state.revision+1,requestId,receipt});
         return reply({revision:state.revision+1,control:visibleSharedControl(control,permissions.history,caseMetadata,adapter.draftMissing),receipt,requestId,...(begin?{operationKind:'begin-v1'}:{})});
       }return reply({error:'CONCURRENT_CHANGE_RETRY',requestId},409);
     }catch(error){if(admissionReply&&error===admissionReply)return admissionReply;if(error instanceof DraftConflict)return reply({error:error.code,details:error.details,requestId},error.status);if(error instanceof SyntaxError)return reply({error:'INVALID_JSON',requestId},422);
