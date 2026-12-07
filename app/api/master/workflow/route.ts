@@ -4,7 +4,7 @@ import type {stageReferences} from '@/lib/master-stage-references';
 import {restoreAllowed} from '@/lib/draft-restore-access';
 import {masterWorkflowAdapter} from '@/lib/master-workflow';
 import {versionedWorkflowRoute,workflowAccess} from '@/lib/versioned-shared-workflow';
-import {readState,identity,can,responseHeaders} from '@/lib/process-state';
+import {readState,identity,can,responseHeaders,stateRevisionIsCurrent} from '@/lib/process-state';
 import {DraftConflict} from '@/lib/shared-draft';
 import {masterCatalog,projectMasterCatalog,MasterCatalogLegacyFallback} from '@/lib/master-catalog';
 import {catalogReferences,visibleCatalogReferences} from '@/lib/master-product-references';
@@ -72,8 +72,35 @@ async function productReferences(request:Request){
   return reply({revision:state.revision,...visibleCatalogReferences(catalogReferences(state.values,[code]),user?effectiveAccess(user,state.values).cells:{})});
  }catch{return reply({error:'REFERENCE_CHECK_UNAVAILABLE'},503);}
 }
-export const GET=async(request:Request)=>documentBoundary(request)||(new URL(request.url).searchParams.has('approvedOnly')?versionedWorkflowRoute(routeAdapter(request,new URL(request.url).searchParams.get('scope')||'',true)).GET(request):new URL(request.url).searchParams.has('references')?productReferences(request):new URL(request.url).searchParams.get('catalog')==='effective'
- ?effectiveABCatalog(request):versionedWorkflowRoute(routeAdapter(request,new URL(request.url).searchParams.get('scope')||'', ['operationId','history','caseId','legacyHistory','legacyVersionId','versionId','uiHistory','reviewMetadata'].some(key=>new URL(request.url).searchParams.has(key)))).GET(request));
+// Exact owner-private receipt shape. Preserve the ordinary historical read
+// everywhere else. Inspect the same immutable envelope without hydrating any
+// product, workflow body or image merely to verify a tiny operation receipt.
+function isPrivatePhotoReceipt(request:Request){
+ const u=new URL(request.url),q=u.searchParams;
+ return hosting.project_id===rebuildOwnerProject&&u.origin==='https://process-os-rebuild-draft.franktsai0421.chatgpt.site'&&
+  u.pathname==='/api/master/workflow'&&q.size===4&&q.get('scope')==='PROCESS'&&
+  q.get('caseMetadata')==='1'&&q.get('compact')==='1'&&/^[a-zA-Z0-9_-]{8,100}$/.test(q.get('operationId')||'');
+}
+async function privatePhotoReceipt(request:Request){
+ const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:responseHeaders});
+ try{
+  const key='masterDataControl',scope='master:PROCESS',id=new URL(request.url).searchParams.get('operationId')!;
+  const state=await readState({keys:[...authKeys,key],modelKey:key,metadataOnlyModel:true});
+  const actor=await identity(request,state),permissions=await workflowAccess(request,state);
+  if(!actor||!permissions.view||!(permissions.save||permissions.edit)||
+     !await permitsUnconfiguredRebuildCatalog(env as unknown as Record<string,unknown>,hosting,actor,env.DB))return reply({error:'FORBIDDEN'},403);
+  const root=state.recordStorage?.models.get(key) as {rebuildFirstUse?:string;workflowScopes?:Record<string,import('@/lib/shared-draft').SharedDraft<unknown>>}|undefined;
+  const flow=root?.workflowScopes?.PROCESS;
+  if(root?.rebuildFirstUse!=='private-empty-v1'||flow?.scope!==scope)return reply({error:'REBUILD_PROCESS_RECEIPT_UNAVAILABLE'},503);
+  if(!await stateRevisionIsCurrent(state)||(await identity(request,state))?.id!==actor.id)return reply({error:'REBUILD_PROCESS_RECEIPT_BASIS_CHANGED'},409);
+  const entry=Object.hasOwn(flow.receipts,id)?flow.receipts[id]:undefined;
+  if(!entry)return reply({error:'OPERATION_NOT_FOUND'},404);
+  if(entry.actorId!==actor.id||JSON.parse(entry.fingerprint).action!=='save'||entry.result.operationId!==id)return reply({error:'FORBIDDEN'},403);
+  return reply({receipt:entry.result});
+ }catch{return reply({error:'REBUILD_PROCESS_RECEIPT_UNAVAILABLE'},503);}
+}
+export const GET=async(request:Request)=>documentBoundary(request)||(isPrivatePhotoReceipt(request)?privatePhotoReceipt(request):(new URL(request.url).searchParams.has('approvedOnly')?versionedWorkflowRoute(routeAdapter(request,new URL(request.url).searchParams.get('scope')||'',true)).GET(request):new URL(request.url).searchParams.has('references')?productReferences(request):new URL(request.url).searchParams.get('catalog')==='effective'
+ ?effectiveABCatalog(request):versionedWorkflowRoute(routeAdapter(request,new URL(request.url).searchParams.get('scope')||'', ['operationId','history','caseId','legacyHistory','legacyVersionId','versionId','uiHistory','reviewMetadata'].some(key=>new URL(request.url).searchParams.has(key)))).GET(request)));
 export const POST=async(request:Request)=>{
  const boundary=documentBoundary(request);if(boundary)return boundary;
  const scope=new URL(request.url).searchParams.get('scope')||'';

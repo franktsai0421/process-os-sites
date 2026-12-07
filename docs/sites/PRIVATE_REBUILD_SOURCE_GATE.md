@@ -143,3 +143,7 @@ published PROCESS mirror or loads unrelated aggregates; older non-recorded
 states retain the compatibility path. Each compact request links up to 24
 verified positions and uploads distinct bytes once while retaining the
 original order, dimensions, and existing two-megabyte request limit.
+
+### Private PROCESS receipt-only recovery
+
+The exact V12 successor may reduce the already owner-gated PROCESS receipt lookup and cancellation fence to verified record metadata. A missing receipt is not authorization to retry until the same operation is fenced, committed by the normal session and revision CAS, and verified from a separate read of the same generation. Acknowledgements never include draft bodies; the normal authorized follow-up verifies the saved draft did not change. All other sites, modules, workflow actions and history queries retain their existing path.
