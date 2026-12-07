@@ -80,7 +80,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
        !keepsCatalogTargets(active,target)||removedMasterStages(active,target).length||removedMasterStages(target,active).length)return null;
     return prepared;
    }
-   if(scope!=='PROCESS'||!command)return null;
+   if(scope!=='PROCESS'||!command||options.rebuildOwner)return null;
    // Inserting, reordering and editing descriptive fields preserve target IDs.
    // For review transitions prove that property from the server-owned case.
    const equipmentSave=command.action==='save'&&command.moduleAction==='save-local-v1'&&
@@ -106,9 +106,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
   parse(raw,prepared){if(!['AB','C','PROCESS'].includes(scope))throw new DraftConflict('SCOPE_INVALID',422);
    if(raw===undefined){
     if(!mayReadFirst)throw new DraftConflict('MASTER_INITIALIZATION_REQUIRED',422);
-    if(scope==='AB'||scope==='C')throw new DraftConflict('REBUILD_SAVED_LINES_REQUIRED',409);
-    root={rebuildFirstUse:firstUseLayout,active:Object.fromEntries(['AB','C','PROCESS'].map(part=>[part,blankMaster(part)])),versions:[]};
-    return{activeVersionId:null,versions:[],rebuildFirstUse:true};
+    throw new DraftConflict('REBUILD_SAVED_LINES_REQUIRED',409);
    }
    // Empty strings, malformed or partly imported records are not first-use.
    if(!raw)throw new DraftConflict('MASTER_INITIALIZATION_REQUIRED',422);
@@ -149,8 +147,8 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
       (!flow&&versions.length)||(flow&&(flow.scope!=='master:'+scope||flow.active.id!==null||flow.baseId!==null||!sameDraftValue(flow.active.content,base))))
       throw new DraftConflict('MASTER_EFFECTIVE_BASELINE_CONFLICT',409);
     const topology=root.workflowScopes?.LINES;
-    if((scope==='AB'||scope==='C')&&(!topology||topology.scope!=='master:LINES'||topology.active.id!==null||topology.baseId!==null||topology.pendingId!==null||
-        !topology.saved||!sameDraftValue(topology.saved.content,topology.working)))
+    if(!topology||topology.scope!=='master:LINES'||topology.active.id!==null||topology.baseId!==null||topology.pendingId!==null||
+        !topology.saved||!sameDraftValue(topology.saved.content,topology.working))
       throw new DraftConflict('REBUILD_SAVED_LINES_REQUIRED',409);
     if(scope==='C'){
       const ab=root.workflowScopes?.AB;
@@ -158,8 +156,17 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
           !ab.saved||!sameDraftValue(ab.saved.content,ab.working)||!rows(ab.saved.content.products).length)
         throw new DraftConflict('REBUILD_SAVED_AB_REQUIRED',409);
     }
-    return{activeVersionId:null,versions,workflow:flow,rebuildFirstUse:true,
-      ...(scope==='AB'||scope==='C'?{references:{lines:rows((topology!.saved!.content[scope] as Snapshot).lines)}}:{})};
+    if(scope==='PROCESS'){
+      for(const part of ['AB','C']){
+        const catalog=root.workflowScopes?.[part];
+        if(!catalog||catalog.scope!=='master:'+part||catalog.active.id!==null||catalog.baseId!==null||catalog.pendingId!==null||
+            !catalog.saved||!sameDraftValue(catalog.saved.content,catalog.working)||!rows(catalog.saved.content.products).length)
+          throw new DraftConflict('REBUILD_SAVED_CATALOG_REQUIRED',409);
+      }
+    }
+    const topologyParts=scope==='PROCESS'?['AB','C']:[scope];
+    const lines=topologyParts.flatMap(part=>rows((topology.saved!.content[part] as Snapshot)?.lines));
+    return{activeVersionId:null,versions,workflow:flow,rebuildFirstUse:true,references:{lines}};
    }
    if(!active)throw new DraftConflict('MASTER_EFFECTIVE_BASELINE_CONFLICT',409);
    return{...(linesOnly && (scope==='AB'||scope==='C') ? {references:{lines:approvedMasterPageCatalog(root,scope,'full').content.lines}} : {}),activeVersionId:active.id,versions:versions.map(v=>({...v,snapshot:v.id===active.id||['draft','pending'].includes(v.status)?normalizeMasterSnapshot(v.snapshot,scope):v.snapshot})),workflow:root.workflowScopes?.[scope]};
@@ -201,9 +208,11 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    const independent=hasIndependentMasterLines(master);
    const rebuildAB=(scope==='AB'||scope==='C')&&control.rebuildFirstUse===true;
    const catalogOnly=rebuildAB||isLinesOnlyMaster(master)&&(scope==='AB'||scope==='C');
-   const linesForValidation=(part:'AB'|'C')=>rebuildAB&&part===scope?control.references!.lines:independent?approvedMasterPageCatalog(master,part,'full').content.lines:master.active[part]?.lines;
+   const rebuildProcess=scope==='PROCESS'&&control.rebuildFirstUse===true;
+   const linesForValidation=(part:'AB'|'C')=>rebuildAB&&part===scope?control.references!.lines:rebuildProcess?
+      rows(control.references!.lines).filter(line=>part==='C'?line.code==='C':line.code==='A'||line.code==='B'):independent?approvedMasterPageCatalog(master,part,'full').content.lines:master.active[part]?.lines;
    const liveLines={AB:linesForValidation('AB'),C:linesForValidation('C')};
-   const inactive=independent||rebuildAB?inactiveMasterStages([...rows(liveLines.AB),...rows(liveLines.C)]):new Set<string>();
+   const inactive=independent||rebuildAB||rebuildProcess?inactiveMasterStages([...rows(liveLines.AB),...rows(liveLines.C)]):new Set<string>();
    const stageBindings=(before:Snapshot,after:Snapshot)=>checkNewStageReferences(scope,before,after,inactive);
    const stages=new Set((['AB','C'] as const).flatMap(s=>rows(liveLines[s]||[]).flatMap(l=>rows(l.stages).map(s=>str(s.code)))));
    const validateCatalogOwner=(content:Snapshot)=>{
@@ -301,7 +310,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
     validate(content){const issues:DraftIssue[]=[];
      stageBindings(control.workflow?.active.content??master.active[scope],content);
      if(scope==='PROCESS'){
-      for(const stage of stages){if(inactive.has(stage)||independent&&!Object.hasOwn(content,stage))continue;const templates=rows(content[stage]||[]);if(presets.some(key=>!templates.some(t=>t.presetKey===key)))issues.push({kind:'missing',path:[stage],message:'REQUIRED_PROCESS_PRESETS_MISSING'});for(const template of templates){if(!str(template.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'name'],message:'NAME_REQUIRED'});for(const e of rows(template.equipment||[]))if(!str(e.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'equipment',{id:e.id},'name'],message:'NAME_REQUIRED'});}}
+      for(const stage of stages){if(inactive.has(stage)||(independent||rebuildProcess)&&!Object.hasOwn(content,stage))continue;const templates=rows(content[stage]||[]);if(presets.some(key=>!templates.some(t=>t.presetKey===key)))issues.push({kind:'missing',path:[stage],message:'REQUIRED_PROCESS_PRESETS_MISSING'});for(const template of templates){if(!str(template.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'name'],message:'NAME_REQUIRED'});for(const e of rows(template.equipment||[]))if(!str(e.name).trim())issues.push({kind:'missing',path:[stage,{id:template.id},'equipment',{id:e.id},'name'],message:'NAME_REQUIRED'});}}
      }else{
       if(catalogOnly){
        context.structure(content,master.active[scope]);
