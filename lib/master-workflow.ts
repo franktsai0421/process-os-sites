@@ -1,3 +1,4 @@
+import {processV10StageAction,processV10PhotoAction,rebuildProcessV10Stage,rebuildProcessV10Photo,rebuildProcessPhotoKey} from './master-rebuild-process';
 import {rebuildABManifest} from './master-rebuild-ab';
 import {env} from 'cloudflare:workers';
 import {identity,linesFirstUseSessionFence,readSharedStateRow} from './process-state';
@@ -182,7 +183,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    if(root.rebuildFirstUse===firstUseLayout&&(!mayBeginFirst||!control.rebuildFirstUse||
      !['save','apply'].includes(command.action)))throw new DraftConflict('FORBIDDEN',403);
   },
-  requiresCreate(control,command){return (scope==='AB'||scope==='C')&&control.rebuildFirstUse===true&&command.moduleAction==='rebuild-'+scope.toLowerCase()+'-v1'||scope==='PROCESS'&&!!command.patches?.some(patch=>patch.op==='set'&&patch.path.length===1&&typeof patch.path[0]==='string'&&!Object.hasOwn(control.workflow?.working||{},patch.path[0]));},
+  requiresCreate(control,command){return scope==='PROCESS'&&command.moduleAction===processV10StageAction||(scope==='AB'||scope==='C')&&control.rebuildFirstUse===true&&command.moduleAction==='rebuild-'+scope.toLowerCase()+'-v1'||scope==='PROCESS'&&!!command.patches?.some(patch=>patch.op==='set'&&patch.path.length===1&&typeof patch.path[0]==='string'&&!Object.hasOwn(control.workflow?.working||{},patch.path[0]));},
   requiresDelete(control,command){
    if(command.action==='restore')return true;
    if(command.moduleAction==='save-local-v1'&&Array.isArray(command.input?.batches))for(const batch of command.input.batches as {patches:DraftPatch[];guards:{path:DraftPath;value:unknown}[]}[]){
@@ -327,10 +328,29 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
    };
    return context;
   },
-  apply:function applyMaster(control,command,context){
+  apply:async function applyMaster(control,command,context){
    // Route authorization precedes this module invariant; old committed receipts remain replayable.
    if(scope==='PROCESS'&&command.action==='restore'&&!control.workflow?.receipts[command.operationId])throw new DraftConflict('APPROVED_HISTORY_READ_ONLY',409);
    const original=control.workflow!;
+   if(command.moduleAction===processV10StageAction||command.moduleAction===processV10PhotoAction){
+    if(scope!=='PROCESS'||!control.rebuildFirstUse||!mayBeginFirst||command.action!=='save'||
+       !context.allowed('view')||!context.allowed('edit')||!context.allowed('save'))throw new DraftConflict('FORBIDDEN',403);
+    if(original.receipts[command.operationId])return applyDraftCommand(original,command,context);
+    if(command.expectedRevision!==original.revision||original.pendingId||original.cases.length||
+       command.patches?.length||command.guards?.length)throw new DraftConflict('DRAFT_REVISION_CHANGED_RECONFIRM',409);
+    const photo=command.moduleAction===processV10PhotoAction?await rebuildProcessV10Photo(command.input,original.working):null;
+    const working=photo?.working||rebuildProcessV10Stage(command.input,original.working);
+    context.structure(working,original.working);
+    const result=applyDraftCommand({...original,working},{...command,source:'PROCESS approved source V10'},context);
+    if(photo){
+     const key=rebuildProcessPhotoKey(photo.id),bucket=env.STATE_ARCHIVE;
+     const existing=await bucket.head(key);
+     if(existing){
+      if(existing.customMetadata?.contentSha256!==photo.id||existing.size!==photo.bytes.length)throw new DraftConflict('REBUILD_PROCESS_PHOTO_INTEGRITY',409);
+     }else await bucket.put(key,photo.bytes,{httpMetadata:{contentType:'image/jpeg'},customMetadata:{contentSha256:photo.id,width:String(photo.size.width),height:String(photo.size.height)}});
+    }
+    return result;
+   }
    if(command.moduleAction==='rebuild-ab-v1'||command.moduleAction==='rebuild-c-v1'){
     if((scope!=='AB'&&scope!=='C')||command.moduleAction!=='rebuild-'+scope.toLowerCase()+'-v1'||!control.rebuildFirstUse||!mayBeginFirst||command.action!=='save'||
        !context.allowed('edit')||!context.allowed('save'))
@@ -355,7 +375,7 @@ export function masterWorkflowAdapter(scope:string,options:{legacyArchive?:boole
     let next=original;
     for(const batch of batches){
      if(batch.patches.some(p=>p.path[0]==='categoryGroups'&&(p.path.at(-1)==='defaultStages'||p.op==='insert'))&&!['products','lines'].every(key=>batch.guards.some(g=>g.path.length===1&&g.path[0]===key)))throw new DraftConflict('DEPENDENCY_GUARD_REQUIRED',422);
-     next=applyMaster({...control,workflow:next},{...command,action:'apply',moduleAction:undefined,input:undefined,patches:batch.patches,guards:batch.guards},internal).state;
+     next=(await applyMaster({...control,workflow:next},{...command,action:'apply',moduleAction:undefined,input:undefined,patches:batch.patches,guards:batch.guards},internal)).state;
      // Intermediate Apply exists only in this request; one outer Save owns the
      // sequence, revision and immutable receipt persisted by the route's CAS.
      next={...next,revision:original.revision,receipts:original.receipts,sequences:original.sequences};

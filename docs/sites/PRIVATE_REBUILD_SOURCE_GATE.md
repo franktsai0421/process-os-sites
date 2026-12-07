@@ -96,3 +96,16 @@ Only the exact V6 native child contains the scoped PROCESS entry. The path stays
 draft-only, requires saved LINES, AB and C and uses the saved topology for
 validation and editing without exposing or changing the live catalog. It does
 not transfer historical attachments and must never claim to have moved them.
+
+### Approved V10 photos and working draft
+
+The exact native V7 parent can accept the reviewed PROCESS intake, profile
+purpose `process-v10-intake`, with a distinct one-use
+`.sites-runtime/rebuild-process-v10-intake-source-approval.json` receipt. The
+controlled successor adds no data or schema. Only the authenticated private
+rebuild owner can accept stages or caption-free JPEGs obtained at their source
+display dimensions, into this target's existing shared draft. The ordinary
+workflow revision, session and immutable save validation still apply.
+Content-addressed JPEGs are stored in the target's private archive, not inline
+in each version or in the program repository. This route is not available in
+original TEST/production, and does not enable submission or approval.

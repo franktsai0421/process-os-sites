@@ -4,6 +4,10 @@ on:
     branches: ['review/v68-reset-base-20261123']
     paths:
       - 'app/api/master/workflow/route.ts'
+      - 'app/api/master/rebuild-process-photo/route.ts'
+      - 'lib/master-rebuild-process.ts'
+      - 'public/process/master-shared-client.js'
+      - 'public/process/rebuild-process-v10-intake.mjs'
       - 'lib/master-workflow.ts'
       - 'public/process/app.js'
       - 'tests/sites-rebuild-master-first-use.test.cjs'
@@ -26,4 +30,6 @@ jobs:
           mkdir -p .sites-runtime
           npx --no-install tsc --noEmit --incremental false
           node --check public/process/app.js
+          node --check public/process/master-shared-client.js
+          node --check public/process/rebuild-process-v10-intake.mjs
           node --test tests/sites-rebuild-master-first-use.test.cjs tests/sites-rebuild-lines-first-draft.test.cjs tests/rebuild-first-source-guard.test.mjs
