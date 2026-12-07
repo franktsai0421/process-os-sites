@@ -1,5 +1,5 @@
 import { directAdmission } from '../lib/site-backup-direct-rate.mjs';
-import { directBudget } from '../lib/site-backup-direct-budget.mjs';
+import { directBudget, directBudgetCode } from '../lib/site-backup-direct-budget.mjs';
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
@@ -43,6 +43,7 @@ test('Owner attachment through normal login, two isolates, repeat separate seale
     {
       PROCESS_BACKUP_PRIVATE_FILE_ENABLED: '1',
       PROCESS_BACKUP_DIRECT_DOWNLOAD: '1',
+      OBS_TEST_DIRECTORY_SHUFFLE: '1',
     },
     undefined,
     false,
@@ -53,6 +54,24 @@ test('Owner attachment through normal login, two isolates, repeat separate seale
   await src.bucket.put('routine-equipment/photos/' + hash(photo), photo, {
     httpMetadata: { contentType: 'image/jpeg' },
   });
+  // A current records-v1 slot can contain many content-addressed business bodies.
+  // Keep the first D1 row small while the complete graph exceeds one request.
+  const publication = JSON.parse(sample.values.publishedProcess);
+  const nested = [];
+  for (let i = 0; i < 48; i++) {
+    const snapshot = { id: 'history-' + i, report: 'inspection '.repeat(4096) };
+    const text = JSON.stringify(snapshot);
+    const digest = hash(text), key = 'state-records/v1/' + digest + '.json';
+    publication.history.push({ snapshot });
+    nested.push({ key, digest });
+  }
+  // Native short pages advance for several UI cycles before the first frame.
+  for (let i = 0; i < 160; i++) {
+    const text = JSON.stringify({ old: i });
+    await src.bucket.put('state-records/v1/' + hash(text) + '.json', text);
+  }
+  sample.values.publishedProcess = JSON.stringify(publication);
+  sample.nested = nested;
   const raw = await (
     await ok(
       await src.send('/synthetic/encode', {
@@ -184,7 +203,7 @@ test('Owner attachment through normal login, two isolates, repeat separate seale
   const files = [];
   let base = bind.base,
     terminal,
-    firstStats,
+    firstStats, firstReady, firstPageMaxR2 = 0, firstPageDirectoryLists = 0,
     wire = 0;
   const advance = async (data, c, w) => json(await control('ack', data, c, w));
   async function measuredGET(ticket, w) {
@@ -246,7 +265,11 @@ test('Owner attachment through normal login, two isolates, repeat separate seale
   while (steps++ < 320) {
     let plan = await control('plan', { base });
     let p = await json(plan);
-    await stats(1);
+    const source = await stats(1);
+    if (!files.length) {
+      firstPageMaxR2 = Math.max(firstPageMaxR2, source.get + source.list + (source.head || 0));
+      firstPageDirectoryLists += source.list;
+    }
     if (p.advance) {
       base = p.advance;
       continue;
@@ -256,6 +279,8 @@ test('Owner attachment through normal login, two isolates, repeat separate seale
     assert.equal(p.ordinal, n);
     let part, sub, frozen;
     if (n === 0) {
+      firstReady = steps;
+      assert(firstPageDirectoryLists > 16 && firstPageMaxR2 < 64);
       const denied = await file(session + '; ' + ticket, 1, {
         'Sec-Fetch-Site': 'cross-site',
       });
@@ -554,7 +579,8 @@ test('Owner attachment through normal login, two isolates, repeat separate seale
     JSON.stringify({
       restored,
       files: files.length,
-      logicalSteps: steps,
+      logicalSteps: steps, firstReady, firstPageMaxR2, firstPageDirectoryLists,
+      restoredNestedBodies: nested.length,
       cipherBytes: wire,
       firstGetStats: firstStats,
       peakObservedSourceOps: peak,
@@ -728,6 +754,16 @@ async function restore({
       k.split('/').at(-1),
     );
   }
+  const current = await dst.db.prepare('SELECT "values" AS payload FROM shared_state WHERE id=1').first();
+  const processRef = JSON.parse(current.payload).__processRecords.values.publishedProcess;
+  const restoredProcess = JSON.parse(await (await dst.bucket.get(processRef.key)).text());
+  assert.deepEqual(restoredProcess.history.slice(1).map(entry => entry.snapshot.__immutableBody.key),
+    sample.nested.map(entry => entry.key));
+  for (const { key, digest } of sample.nested) {
+    const obj = await dst.bucket.get(key);
+    assert(obj);
+    assert.equal(sha(Buffer.from(await obj.arrayBuffer())), digest);
+  }
   const history = (
     await dst.db
       .prepare('SELECT id,revision FROM state_backups ORDER BY id')
@@ -814,16 +850,43 @@ test('enforced source wrapper counts native statements, R2 calls and bounded con
   };
   let b = directBudget(raw),
     db = b.env.DB;
+  b.stage('SCHEMA');
   await db.batch(Array.from({ length: 27 }, () => db.prepare('SELECT 1')));
-  await assert.rejects(db.prepare('SELECT 1').first(), /DIRECT_BUDGET/);
+  await assert.rejects(db.prepare('SELECT 1').first(), { message: 'DIRECT_BUDGET_SCHEMA_SQL_CALLS' });
   assert.equal(sql, 27);
   b = directBudget(raw);
+  b.stage('ROW');
   for (let i = 0; i < 64; i++) await b.env.STATE_ARCHIVE.head('x');
-  await assert.rejects(b.env.STATE_ARCHIVE.head('x'), /DIRECT_BUDGET/);
+  await assert.rejects(b.env.STATE_ARCHIVE.head('x'), { message: 'DIRECT_BUDGET_ROW_R2_CALLS' });
   assert.equal(r2, 64);
   b = directBudget(raw);
-  await assert.rejects(b.env.STATE_ARCHIVE.get('x'), /DIRECT_BUDGET/);
+  b.stage('MEMBERS');
+  await assert.rejects(b.env.STATE_ARCHIVE.get('x'), { message: 'DIRECT_BUDGET_MEMBERS_R2_BYTES' });
   assert.equal(cancel, 1);
   assert.throws(() => db.prepare('UPDATE x'), /DIRECT_BUDGET/);
   assert.equal(b.env.STATE_ARCHIVE.put, undefined);
+  b = directBudget(raw);
+  b.stage('SLOT');
+  for (let i = 0; i < 4; i++) await b.env.STATE_ARCHIVE.list();
+  await assert.rejects(b.env.STATE_ARCHIVE.list(), {message: 'DIRECT_BUDGET_SLOT_LIST_CALLS'});
+  b = directBudget(raw);
+  b.stage('AUTH');
+  for (let i = 0; i < 64; i++) await b.env.STATE_ARCHIVE.head('x');
+  for (let i = 0; i < 7; i++) b.auth();
+  assert.throws(() => b.auth(), {message: 'DIRECT_BUDGET_AUTH_TOTAL_CALLS'});
+  const oversized = 'x'.repeat(12 * 1048576 + 1);
+  b = directBudget({
+    DB: { prepare: () => ({ first: async () => oversized }) },
+    STATE_ARCHIVE: { head: async () => ({ customMetadata: oversized }) },
+  });
+  b.stage('ROW');
+  await assert.rejects(b.env.DB.prepare('SELECT 1').first(), {message: 'DIRECT_BUDGET_ROW_SQL_BYTES'});
+  await assert.rejects(b.env.STATE_ARCHIVE.head('x'), {message: 'DIRECT_BUDGET_ROW_META_BYTES'});
+  assert(directBudgetCode('DIRECT_BUDGET_ROW_R2_CALLS'));
+  assert(!directBudgetCode('DIRECT_BUDGET_private_R2_CALLS'));
+  assert(!directBudgetCode('DIRECT_BUDGET_ROW_object_name'));
+  b = directBudget(raw);
+  b.stage('untrusted-stage');
+  for (let i = 0; i < 4; i++) await b.env.STATE_ARCHIVE.list();
+  await assert.rejects(b.env.STATE_ARCHIVE.list(), {message:'DIRECT_BUDGET'});
 });
