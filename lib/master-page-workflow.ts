@@ -1,5 +1,5 @@
 import {env} from 'cloudflare:workers';
-import {can,readSharedStateRow} from './process-state';
+import {can,identity,linesFirstUseSessionFence,readSharedStateRow} from './process-state';
 import {currentLinesFirstUse} from './master-current-lines';
 import {stageCodeHistory,stageIdentity} from './master-stage-code-history';
 import {prepareLinesOwnerWrite,prepareCurrentLinesFirstUse} from './state-records';
@@ -18,7 +18,11 @@ type Snapshot = Record<string, unknown>;
 type Page = 'AB' | 'C' | 'LINES';
 type Version = NumericVersion<Snapshot> & {scope:string;legacyTopologyHistory?:unknown;linesHistoryMode?:string;sourceVersions?:unknown;sourceTopologyDigest?:string};
 type Root = {pageDraftLayout?:string;linesDraftLayout?:string;active:Record<string,Snapshot>;versions:Version[];workflowScopes?:Record<string,SharedDraft<Snapshot>>;[key:string]:unknown};
-type Control = VersionedControl<Snapshot> & {page:Page;references:Snapshot};
+type Control = VersionedControl<Snapshot> & {page:Page;references:Snapshot;rebuildFirstUse?:true};
+type RebuildActor=Awaited<ReturnType<typeof identity>>;
+const rebuildLayout='private-empty-v1';
+const emptyLines=()=>({AB:{lines:[]},C:{lines:[]}});
+const emptyCatalog=()=>({products:[],categoryGroups:[],lines:[]});
 const owner = (page:Page) => page === 'LINES' ? 'LINES' : page + '.catalog';
 const scopes = ['AB', 'C'] as const;
 const array = (value:unknown):Record<string,unknown>[] => {
@@ -120,8 +124,9 @@ function atomicSave(page:Page,flow:SharedDraft<Snapshot>, command:Parameters<typ
 
 // Existing page owners retain their stored layout. Only the permitted native
 // LINES Begin can persist the request-local baseline derived from current approvals.
-export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):WorkflowAdapter<Snapshot,Control> {
+export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false,rebuildOwner?:(actor:RebuildActor)=>Promise<boolean>):WorkflowAdapter<Snapshot,Control> {
   let root:Root,firstUse=false,firstOperation:string|undefined;
+  let rebuildRead=false,rebuildDraft=false,rebuildFence:Awaited<ReturnType<typeof linesFirstUseSessionFence>>=null;
   const scope=owner(page);
   let histories:ReturnType<typeof stageCodeHistory>|undefined;
   function originalIdentityExists(id:string){
@@ -130,6 +135,13 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
       Object.values(flow.receipts).some(({result})=>[result.operationId,result.savedId,result.caseId,result.generation].includes(id)));
   }
   function serializeModel(control:Control) {
+    if(rebuildDraft){
+      if(control.activeVersionId!==null||control.workflow?.active.id!==null||control.versions.some(version=>version.status!=='draft'))
+        throw new DraftConflict('REBUILD_LINES_APPROVAL_NOT_CONFIGURED',409);
+      root.versions=[...root.versions.filter(version=>version.scope!==scope),...control.versions.map(version=>({...version,scope}))];
+      root.workflowScopes={...root.workflowScopes,LINES:control.workflow!};
+      return root;
+    }
     if(firstUse){
       const flow=control.workflow;
       if(!firstOperation||!flow||!Object.hasOwn(flow.receipts,firstOperation))throw new DraftConflict('LINES_FIRST_USE_BEGIN_REQUIRED',409);
@@ -164,8 +176,21 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
     key:'masterDataControl',scope:'master:'+scope,preparedModel:true,permissionOnlyRead:true,approvedHistory:createMasterPageApprovedHistory(page,()=>root),
     async access(request,state,permissions,check=(key:string)=>can(request,state,key)){
       const permissionModule=page==='LINES'?'lines':page.toLowerCase(),exchange=permissions.view&&await check(permissionModule+'.exchange');
-      return {...permissions,import:exchange&&await check('master.import'),export:exchange&&await check('master.export')};
+      rebuildRead=false;rebuildFence=null;
+      if(rebuildOwner&&permissions.view){
+        const actor=await identity(request,state);
+        if(actor&&await rebuildOwner(actor)){
+          rebuildRead=true;
+          if(request.method==='POST'&&permissions.edit&&request.headers.get('Origin')===new URL(request.url).origin&&request.headers.get('Sec-Fetch-Site')==='same-origin')
+            rebuildFence=await linesFirstUseSessionFence(request,actor.id);
+        }
+      }
+      const returns={...permissions,import:exchange&&await check('master.import'),export:exchange&&await check('master.export')};
+      // A draft on this deliberately empty private site is not publishable.
+      if(rebuildRead)return {...returns,submit:false,approve:false,withdraw:false,return:false};
+      return returns;
     },
+    ...(rebuildOwner?{commitFence:()=>rebuildDraft?rebuildFence||{predicate:'0=1',params:[]}:undefined}:{}),
     ...(page==='LINES'&&allowFirstUse?{async prepareFirstUse(){
       const row=await readSharedStateRow();
       if(!row)throw new DraftConflict('MASTER_PAGE_CUTOVER_REQUIRED',409);
@@ -196,12 +221,28 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
       });
     },
     needsReferenceHistory:()=>true,needsFullHistory:()=>true,
-    empty:()=>page === 'LINES' ? {AB:{lines:[]},C:{lines:[]}} : {products:[],categoryGroups:[]},
+    empty:()=>page === 'LINES' ? emptyLines() : {products:[],categoryGroups:[]},
     photoIds:()=>[],photoPrefix:'master/photos/',
     parse(raw,prepared,loadFirstUse=false) {
       if (!['AB','C','LINES'].includes(page)) throw new DraftConflict('SCOPE_INVALID',422);
       root=(prepared || (raw ? JSON.parse(raw) : {})) as Root;
-      firstUse=loadFirstUse;firstOperation=undefined;
+      firstUse=loadFirstUse;firstOperation=undefined;rebuildDraft=false;
+      if(page==='LINES'&&rebuildRead&&(raw===undefined||root?.rebuildFirstUse===rebuildLayout)){
+        if(raw===undefined)root={rebuildFirstUse:rebuildLayout,active:{AB:emptyCatalog(),C:emptyCatalog(),PROCESS:{},LINES:emptyLines()},versions:[]};
+        if(root.pageDraftLayout!==undefined||root.linesDraftLayout!==undefined||!root.active?.AB||!root.active.C||!root.active.PROCESS||!Array.isArray(root.versions))
+          throw new DraftConflict('MASTER_EXISTING_DATA_INVALID',422);
+        if(!Object.hasOwn(root.active,'LINES')&&!root.versions.some(version=>version.scope==='LINES')&&!root.workflowScopes?.LINES)
+          root={...root,active:{...root.active,LINES:emptyLines()}};
+        const versions=root.versions.filter(version=>version.scope===scope),flow=root.workflowScopes?.LINES;
+        if(!sameDraftValue(root.active.LINES,emptyLines())||versions.length!==(flow?1:0)||
+           flow&&(flow.scope!=='master:LINES'||flow.active.id!==null||flow.baseId!==null||!sameDraftValue(flow.active.content,root.active.LINES)||
+             flow.pendingId!==null||flow.cases.length||versions[0]?.id!=='shared-'+flow.generation||versions[0]?.status!=='draft'||
+             versions[0].revision!==flow.revision||!sameDraftValue(versions[0].snapshot,flow.working)))
+          throw new DraftConflict('MASTER_PAGE_OWNER_MISMATCH',409);
+        if(flow)assertMasterPageContent(page,flow.working);
+        rebuildDraft=true;
+        return {page,activeVersionId:null,versions,workflow:flow,references:{},rebuildFirstUse:true};
+      }
       if(firstUse){
         if(!allowFirstUse||page!=='LINES')throw new DraftConflict('MASTER_PAGE_CUTOVER_REQUIRED',409);
         root=currentLinesFirstUse(root) as Root;
@@ -235,12 +276,16 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
     serialize:control=>JSON.stringify(serializeModel(control)),serializeModel,
     projectValues:():Record<string,string>=>({}),
     beforeBegin(_control,_state,begin){
+      if(rebuildDraft&&!rebuildFence)throw new DraftConflict('FORBIDDEN',403);
+      if(rebuildDraft&&!begin)throw new DraftConflict('REBUILD_MASTER_DURABLE_BEGIN_REQUIRED',409);
       if(!firstUse)return;
       if(!begin)throw new DraftConflict('LINES_FIRST_USE_BEGIN_REQUIRED',409);
       if(originalIdentityExists(begin.operationId))throw new DraftConflict('OPERATION_ID_REUSED',409);
       firstOperation=begin.operationId;
     },
     beforeCommand(control,command) {
+      if(rebuildDraft&&!rebuildFence)throw new DraftConflict('FORBIDDEN',403);
+      if(rebuildDraft&&command.action!=='save')throw new DraftConflict('REBUILD_LINES_APPROVAL_NOT_CONFIGURED',409);
       if(firstUse)throw new DraftConflict('LINES_FIRST_USE_BEGIN_REQUIRED',409);
       if (control.workflow && control.workflow.scope !== 'master:'+scope) throw new DraftConflict('MASTER_PAGE_OWNER_MISMATCH',409);
       if (command.action === 'save') assertMasterPageSave(page,command);
@@ -258,17 +303,17 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
         const unavailable=():never=>{throw new DraftConflict('LINES_FIRST_USE_BEGIN_REQUIRED',409);};
         return {...base,activeId:control.activeVersionId,semantic:unavailable,structure:unavailable,validate:unavailable};
       }
-      const topology=snapshot(root,'LINES'),linesOnly=isLinesOnlyMaster(root);
+      const topology=rebuildDraft?root.active.LINES:snapshot(root,'LINES'),linesOnly=isLinesOnlyMaster(root);
       const catalogForValidation=(part:'AB'|'C')=>linesOnly
         ? normalizeMasterSnapshot(approvedMasterPageCatalog(root,part,'full').content,part)
-        : snapshot(root,part);
+        : rebuildDraft?normalizeMasterSnapshot(root.active[part],part):snapshot(root,part);
       const companions={AB:catalogForValidation('AB'),C:catalogForValidation('C')};
       const inactive=page==='LINES'?new Set<string>():inactiveMasterStages((topology[page] as Snapshot).lines);
       // Reuse established catalog/source/reference checks with approved
       // companion content. Validation copies never enter persistence or receipts.
       const validators=scopes.map(part => {
         const legacy=masterWorkflowAdapter(part,{independentTopology:true}),validation=cloneDraft(root);
-        delete validation.pageDraftLayout;delete validation.linesDraftLayout;
+        delete validation.pageDraftLayout;delete validation.linesDraftLayout;delete validation.rebuildFirstUse;
         for(const target of scopes)validation.active[target]={...companions[target],lines:(topology[target] as Snapshot).lines};
         validation.versions=validation.versions.filter(version=>!['AB','C'].includes(version.scope)||!['draft','pending','pending-test'].includes(version.status));
         // Structural validators ignore only this exact fixed case's own link;
@@ -341,7 +386,7 @@ export function masterPageWorkflowAdapter(page:Page,allowFirstUse=false):Workflo
         checkSave:proposed=>checkBindings(control.workflow!.active.content,proposed),
         ...(page!=='LINES'?{checkApproval:checkBindings}:{}),
         validate(content) {
-          validateStructure(content,snapshot(root,page));
+          validateStructure(content,rebuildDraft?topology:snapshot(root,page));
           const issues=page === 'LINES' ? [] : validators.find(row=>row.part === page)!.ctx.validate(validators.find(row=>row.part === page)!.combine(content));
           return issues;
         }};
