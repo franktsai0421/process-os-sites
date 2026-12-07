@@ -32,7 +32,7 @@
     }
     function assertWritable(scope){const lease=readOnlyLeases.get(scope);if(lease&&ownerMatches(lease.owner))throw Object.assign(Error('APPROVED_HISTORY_READ_ONLY'),{notSent:true});}
     function holdReadOnly(scope){const lease={owner:captureOwner()};readOnlyLeases.set(scope,lease);readOwners.delete(scope);return Object.freeze({release(){if(readOnlyLeases.get(scope)===lease)readOnlyLeases.delete(scope);}});}
-    const localScopes=new Set(['AB','C',...(processLocalSave?['PROCESS']:[])]),locals=new Map(),stateRevisions=new Map();let processSaving=false,processSave=null;
+    const localScopes=new Set(['AB','C',...(processLocalSave?['PROCESS']:[])]),locals=new Map(),stateRevisions=new Map(),firstUse=new Set();let processSaving=false,processSave=null;
     const client=scope=>{const actor=host.ProcessSync?.identity?.id;if(!actor)throw Error('LOGIN_REQUIRED');const key=actor+':'+scope;
       if((scope==='PROCESS'||localScopes.has(scope)||pageScopes.has(scope))&&clients.has(key)&&(!ownerMatches(clientOwners.get(key))||clients.get(key).isRuntimeCurrent?.()===false||(localScopes.has(scope)||pageScopes.has(scope))&&clients.get(key).isBeginRuntimeCurrent?.()===false)){clients.delete(key);clientOwners.delete(key);readTokens.delete(key);}
       if(!clients.has(key)){clients.set(key,host.createSharedDraftClient({endpoint:(pageScopes.has(scope)?'/api/master/pages?scope='+pageScopes.get(scope):'/api/master/workflow?scope='+encodeURIComponent(scope))+'&caseMetadata=1',legacyArchive:true,actorId:actor,headers:()=>host.ProcessSync?.platformHeaders?.()||{'Content-Type':'application/json'},...(scope==='PROCESS'?{externalDurableBounded:{scope:'PROCESS'},...(processLocalSave?{durableBegin:true,allowUnknownDeparture:true,guardAccessResults:true,processLocalSave:true}:{})}:localScopes.has(scope)||pageScopes.has(scope)?{durableBegin:true,allowUnknownDeparture:true,guardAccessResults:true}:{})}));if(scope==='PROCESS'||localScopes.has(scope)||pageScopes.has(scope))clientOwners.set(key,captureOwner());}return clients.get(key);
@@ -42,13 +42,15 @@
     function adopt(scope,result){if(!result.control)return;
       if((localScopes.has(scope)||pageScopes.has(scope))&&Number.isSafeInteger(result.revision)){if(result.revision<(stateRevisions.get(scope)??-1))return;stateRevisions.set(scope,result.revision);}
       const c=result.control;
+      if(c.rebuildFirstUse===true)firstUse.add(scope);
+      else firstUse.delete(scope);
       control.versions=control.versions.filter(v=>v.scope!==scope).concat(c.versions.map(v=>({...v,scope,warnings:v.warnings||[]})));
       const active=c.versions.find(v=>v.id===c.activeVersionId);if(active)control.active[scope]=copy(active.snapshot);
       if((pageScopes.has(scope)||nativeCatalogReferences(scope))&&active?.status==='approved'&&Number.isSafeInteger(result.revision)){
         approvedOwnerReads.set(scope,{owner:captureOwner(),revision:result.revision,content:control.active[scope]});
       }
       if(c.workflow)control.workflowScopes={...control.workflowScopes,[scope]:c.workflow};
-      if(nativeCatalogReferences(scope)){
+      if(nativeCatalogReferences(scope)||c.rebuildFirstUse===true){
         if(Array.isArray(c.references?.lines))approvedLineReferences.set(scope,{owner:captureOwner(),lines:c.references.lines});
         else approvedLineReferences.delete(scope);
       }
@@ -60,7 +62,7 @@
       let result;try{
         const c=client(scope),reference=approvedLineReferences.get(scope);
         // A conditional read cannot repopulate a projection retired with the previous view.
-        const token=nativeCatalogReferences(scope)&&(!reference||!ownerMatches(reference.owner))?'':readTokens.get(key)||(current?current.generation+':'+current.revision:'');
+        const token=(nativeCatalogReferences(scope)||firstUse.has(scope))&&(!reference||!ownerMatches(reference.owner))?'':readTokens.get(key)||(current?current.generation+':'+current.revision:'');
         result=await c.read(token);
       }
       catch(error){if(!ownerMatches(loadOwner)||readOwners.get(scope)!==owner)return{unchanged:true,permissionsChanged:false};throw error;}
@@ -269,6 +271,14 @@
       readOwners.delete(scope);
       readTokens.delete(host.ProcessSync?.identity?.id+':'+scope);
       try{const c=client(scope);if(localScopes.has(scope)&&action==='submit'&&(unsavedLocal(scope)||document.querySelector(scope==='PROCESS'?'#equipment-editor-dialog[open]':'#master-edit-dialog[open]')))throw Error('UNSAVED_CHANGES_SAVE_REQUIRED');if(localScopes.has(scope)&&action==='apply')return stageLocal(scope);if(c.hasUnknown())throw Error('UNKNOWN_OPERATION_CHECK_REQUIRED');
+        if(detail.moduleAction==='rebuild-ab-v1'){
+          const current=flow(scope);
+          if(scope!=='AB'||!firstUse.has(scope)||action!=='save'||!current||current.saved||unsavedLocal(scope))throw Error('REBUILD_AB_EMPTY_DRAFT_REQUIRED');
+          const command=c.prepare(current.generation,'save',{expectedRevision:current.revision,moduleAction:'rebuild-ab-v1',input:detail.input});
+          const result=await c.sendPrepared(command);
+          if(!owned())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');
+          adopt(scope,result);return result;
+        }
         if(localScopes.has(scope)&&action==='save')return await saveLocal(scope,detail);
         if(action==='begin'){const result=await c.begin();if(!owned())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');readOwners.delete(scope);adopt(scope,result);return result;}
         const before=action==='apply'||action==='save'&&(!flow(scope)||document.querySelector('#master-edit-dialog[open]'))?copy(bases.get(scope)||draft(scope)?.snapshot||{}):null,next=action==='apply'?copy(draft(scope)?.snapshot||before):null,generation=generations.get(scope);
@@ -313,6 +323,6 @@
         if(!owned())throw Error('ACCOUNT_CHANGED_REOPEN_REQUIRED');readTokens.delete(actor?.id+':'+scope);await load(scope);if(owned())onChange?.();
       }finally{busy=false;}
     }
-    return{holdReadOnly,routeLines,approvedOwner,refreshRestoredLines,isLocalProcessInsert,localProcess:processLocalSave,localDirty,productReferenceCode,discardLocal,resetReads(){approvedOwnerReads.clear();approvedLineReferences.clear();readOnlyLeases.clear();processSave=null;locals.clear();stateRevisions.clear();readOwners.clear();bases.clear();generations.clear();permissions.clear();readTokens.clear();},client,load,patch,preparePatch,rejectionCapability,hasConfirmedRejection,isConfirmedRejection,finalizeRejected,dispatchPreparedPatch,finishPreparedPatch,sendPreparedPatch,readRecovery,receiptRecovery,execute,submit,review,history,recover,flow,discardRejected:(scope,paths)=>client(scope).discardRejected(paths),renderValidation:(scope,options)=>host.ProcessSync?.identity?.id&&host.renderSharedDraftValidation({...options,client:client(scope),flow:flow(scope),language:document.documentElement.lang==='vi'?'vi':'zh'}),permissions:scope=>permissions.get(scope),busy:()=>busy,adopted:scope=>!!flow(scope),diff};
+    return{holdReadOnly,routeLines,approvedOwner,refreshRestoredLines,isLocalProcessInsert,localProcess:processLocalSave,localDirty,productReferenceCode,discardLocal,resetReads(){approvedOwnerReads.clear();approvedLineReferences.clear();readOnlyLeases.clear();processSave=null;locals.clear();stateRevisions.clear();readOwners.clear();bases.clear();generations.clear();permissions.clear();readTokens.clear();firstUse.clear();},client,load,patch,preparePatch,rejectionCapability,hasConfirmedRejection,isConfirmedRejection,finalizeRejected,dispatchPreparedPatch,finishPreparedPatch,sendPreparedPatch,readRecovery,receiptRecovery,execute,submit,review,history,recover,flow,discardRejected:(scope,paths)=>client(scope).discardRejected(paths),renderValidation:(scope,options)=>host.ProcessSync?.identity?.id&&host.renderSharedDraftValidation({...options,client:client(scope),flow:flow(scope),language:document.documentElement.lang==='vi'?'vi':'zh'}),permissions:scope=>permissions.get(scope),rebuildFirstUse:scope=>firstUse.has(scope),busy:()=>busy,adopted:scope=>!!flow(scope),diff};
   };
 })(window);

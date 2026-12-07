@@ -75,3 +75,12 @@ The existing initial Frank private receipt authorizes this capability to
 prepare the first shared draft, not create an approved baseline. This rollout
 does not enable approval or publication of an initial draft, alter the
 original TEST or add real data. Verification uses only disposable fake rows.
+
+### First AB catalog draft
+The V4 child may contain only the scoped AB draft entry, UI, review workflow,
+tests, guard, and source-profile provenance. Use the separate
+`PROCESS_OS_REBUILD_FIRST_AB_DRAFT_SOURCE_APPROVAL_V1` receipt for the
+exact reviewed private rebuild Site. The AB seed operation may write only to a
+fresh draft by a site owner with create, edit, and save rights. It validates
+references against a saved LINES draft without editing or publishing it. Do
+not put source catalogs in this repository or in a deployment archive.

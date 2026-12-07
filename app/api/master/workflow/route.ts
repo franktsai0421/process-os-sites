@@ -10,6 +10,15 @@ import {masterCatalog,projectMasterCatalog,MasterCatalogLegacyFallback} from '@/
 import {catalogReferences,visibleCatalogReferences} from '@/lib/master-product-references';
 import {effectiveAccess,type AccessUser} from '@/lib/user-access';
 import {assertMasterDocumentRouteAvailable} from '@/lib/master-document-boundary';
+import {env} from 'cloudflare:workers';
+import hosting from '../../../../.openai/hosting.json';
+import {permitsUnconfiguredRebuildCatalog,rebuildOwnerProject} from '@/lib/sites-rebuild-owner.mjs';
+
+function routeAdapter(request:Request,scope:string,legacyArchive=false){
+ const url=new URL(request.url);
+ const rebuild=scope==='AB'&&hosting.project_id===rebuildOwnerProject&&url.origin==='https://process-os-rebuild-draft.franktsai0421.chatgpt.site';
+ return masterWorkflowAdapter(scope,{legacyArchive,...(rebuild?{rebuildOwner:actor=>permitsUnconfiguredRebuildCatalog(env as unknown as Record<string,unknown>,hosting,actor,env.DB)}:{})});
+}
 
 function documentBoundary(request:Request):Response|null{
  try{assertMasterDocumentRouteAvailable(new URL(request.url).searchParams);return null;}
@@ -63,12 +72,12 @@ async function productReferences(request:Request){
   return reply({revision:state.revision,...visibleCatalogReferences(catalogReferences(state.values,[code]),user?effectiveAccess(user,state.values).cells:{})});
  }catch{return reply({error:'REFERENCE_CHECK_UNAVAILABLE'},503);}
 }
-export const GET=async(request:Request)=>documentBoundary(request)||(new URL(request.url).searchParams.has('approvedOnly')?versionedWorkflowRoute(masterWorkflowAdapter(new URL(request.url).searchParams.get('scope')||'',{legacyArchive:true})).GET(request):new URL(request.url).searchParams.has('references')?productReferences(request):new URL(request.url).searchParams.get('catalog')==='effective'
- ?effectiveABCatalog(request):versionedWorkflowRoute(masterWorkflowAdapter(new URL(request.url).searchParams.get('scope')||'',{legacyArchive:['operationId','history','caseId','legacyHistory','legacyVersionId','versionId','uiHistory','reviewMetadata'].some(key=>new URL(request.url).searchParams.has(key))})).GET(request));
+export const GET=async(request:Request)=>documentBoundary(request)||(new URL(request.url).searchParams.has('approvedOnly')?versionedWorkflowRoute(routeAdapter(request,new URL(request.url).searchParams.get('scope')||'',true)).GET(request):new URL(request.url).searchParams.has('references')?productReferences(request):new URL(request.url).searchParams.get('catalog')==='effective'
+ ?effectiveABCatalog(request):versionedWorkflowRoute(routeAdapter(request,new URL(request.url).searchParams.get('scope')||'', ['operationId','history','caseId','legacyHistory','legacyVersionId','versionId','uiHistory','reviewMetadata'].some(key=>new URL(request.url).searchParams.has(key)))).GET(request));
 export const POST=async(request:Request)=>{
  const boundary=documentBoundary(request);if(boundary)return boundary;
  const scope=new URL(request.url).searchParams.get('scope')||'';
- const response=await versionedWorkflowRoute(masterWorkflowAdapter(scope)).POST(request);
+ const response=await versionedWorkflowRoute(routeAdapter(request,scope)).POST(request);
  if(response.status!==409)return response;
  const body=await response.clone().json() as {error:string;details?:ReturnType<typeof stageReferences>;requestId?:string};
  if(body.error!=='STAGE_IN_USE')return response;
