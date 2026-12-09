@@ -2,6 +2,8 @@ import {loginIntent} from '@/lib/login-destination.mjs';
 import LoginClient from './login-client';
 import './login.css';
 
+export const metadata = { title: "中控系統正式站" };
+
 type LoginSearchParams=Record<string,string|string[]|undefined>;
 
 export default async function LoginPage({searchParams}:{searchParams:Promise<LoginSearchParams>}){
